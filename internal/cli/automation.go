@@ -343,11 +343,15 @@ func consentTimeoutError(ctxErr, lastErr error) error {
 	return fmt.Errorf("%w: last propagation probe failed", ctxErr)
 }
 
-// cleanDetail strips ANSI/CSI/OSC escapes and control characters from an
-// untrusted server string, collapses whitespace and caps the result. Only the
-// returned text may reach the terminal or the history log.
-func cleanDetail(s string) string {
+// stripControlSequences removes ANSI/CSI/OSC escape sequences from an
+// untrusted string. With spacesForWhitespace, whitespace control characters
+// become spaces (word boundaries for human-facing detail); otherwise every
+// control character is dropped so URL parameters survive byte-for-byte apart
+// from the escapes. There is deliberately no length cap here: cleanDetail
+// imposes its own cap, while authorization URLs must remain intact.
+func stripControlSequences(s string, spacesForWhitespace bool) string {
 	var b strings.Builder
+	b.Grow(len(s))
 	for i := 0; i < len(s); {
 		c := s[i]
 		switch {
@@ -374,8 +378,9 @@ func cleanDetail(s string) string {
 				i++
 			}
 		case c < 0x20 || c == 0x7f:
-			// Keep word boundaries for whitespace controls; drop the rest.
-			if c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v' {
+			// Keep word boundaries for whitespace controls when requested;
+			// drop the rest (and every control character inside a URL).
+			if spacesForWhitespace && (c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v') {
 				b.WriteByte(' ')
 			}
 			i++
@@ -384,7 +389,15 @@ func cleanDetail(s string) string {
 			i++
 		}
 	}
-	d := strings.Join(strings.Fields(b.String()), " ")
+	return b.String()
+}
+
+// cleanDetail strips ANSI/CSI/OSC escapes and control characters from an
+// untrusted server string, collapses whitespace and caps the result. Only the
+// returned text may reach the terminal or the history log. Never use it on
+// URLs: its 300-rune cap truncates real authorization URLs into invalid links.
+func cleanDetail(s string) string {
+	d := strings.Join(strings.Fields(stripControlSequences(s, true)), " ")
 	runes := []rune(d)
 	if len(runes) > 300 {
 		d = string(runes[:300])
@@ -450,15 +463,18 @@ func driveFailureMessage(status int, detail string) string {
 
 // safeAuthURI sanitises a server-supplied authorization URL before it can
 // reach the terminal, the browser launcher or the history log. Terminal
-// escapes are stripped first (cleanDetail), then only absolute http(s) URLs
-// are accepted. An empty return means "never display or launch this".
+// escapes are stripped with no length cap, then only absolute http(s) URLs
+// with a host and no userinfo are accepted; the validated string is returned
+// unchanged. An empty return means "never display or launch this". It must
+// NOT go through cleanDetail: its 300-rune cap cuts state/access_type/scope
+// from real Google URLs and makes Google return "Error 400: invalid_request".
 func safeAuthURI(raw string) string {
-	s := cleanDetail(raw)
+	s := stripControlSequences(raw, false)
 	if s == "" {
 		return ""
 	}
 	u, err := url.Parse(s)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
 		return ""
 	}
 	return s

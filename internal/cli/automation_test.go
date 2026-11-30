@@ -619,6 +619,13 @@ func TestDriveMountDefaultStillPrompts(t *testing.T) {
 
 // --- defect 1 (MEDIUM): server-controlled authorization URL ---------------
 
+// realisticGoogleAuthURL is a representative Google OAuth authorization URL:
+// 614 characters, well past cleanDetail's 300-rune cap, with client_id,
+// redirect_uri, scope, a long opaque state, access_type and PKCE parameters.
+// Truncating it mangles state/access_type/scope and Google answers
+// "Error 400: invalid_request (flowName=GeneralOAuthFlow)".
+const realisticGoogleAuthURL = "https://accounts.google.com/o/oauth2/auth?client_id=123456789012-abcdefghijklmnopqrstuvwxyz123456.apps.googleusercontent.com&redirect_uri=https%3A%2F%2Fcolab.research.google.com%2Fdrive%2Foauth2callback&response_type=code&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fdrive.file+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.email&state=7f3a9c21b64e4d0e9a172e5f8b3c6d90-c0lab-drive-consent-flow-2026-11-30-abcdefghijklmnopqrstuvwxyz-0123456789-nonce-9d41f7a2&access_type=offline&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256&prompt=consent&include_granted_scopes=true"
+
 // The UnauthorizedRedirectURI is server-controlled. A URI carrying an OSC 52
 // clipboard-write payload and a CSI erase-screen sequence must be sanitized
 // before it reaches stderr *or* the history event, and non-HTTP(S) schemes must
@@ -629,6 +636,7 @@ func TestDriveAuthURIIsSanitizedAndSchemeChecked(t *testing.T) {
 		name, uri, wantURI string
 	}{
 		{"osc52-and-csi", evilURI, "https://consent.example/auth?next="},
+		{"long-valid-google-url", realisticGoogleAuthURL, realisticGoogleAuthURL},
 		{"javascript-scheme", "javascript:alert(1)", ""},
 		{"file-scheme", "file:///etc/passwd", ""},
 	} {
@@ -701,6 +709,62 @@ func TestDriveAuthURIIsSanitizedAndSchemeChecked(t *testing.T) {
 			}
 			if !found {
 				t.Fatalf("no drive_auth_needed event: %+v", events)
+			}
+		})
+	}
+}
+
+// Regression for the 300-rune cleanDetail cap eating Google's auth URL. There
+// is no upstream equivalent: upstream never truncates the server-supplied URI,
+// so the nearest upstream coverage is
+// tests/test_automation.py::test_show_drive_auth_url_headless_still_prints.
+// safeAuthURI must keep a valid URL byte-for-byte, and showDriveAuthURL must
+// print, return and launch exactly that same string.
+func TestSafeAuthURIPreservesLongValidURL(t *testing.T) {
+	if len(realisticGoogleAuthURL) <= 300 {
+		t.Fatalf("fixture is too short to exercise the truncation bug: %d", len(realisticGoogleAuthURL))
+	}
+	if got := safeAuthURI(realisticGoogleAuthURL); got != realisticGoogleAuthURL {
+		t.Fatalf("safeAuthURI truncated or altered the URL:\n got (%d): %q\nwant (%d): %q", len(got), got, len(realisticGoogleAuthURL), realisticGoogleAuthURL)
+	}
+
+	orig := launchBrowserFunc
+	var launched []string
+	launchBrowserFunc = func(target string) bool {
+		launched = append(launched, target)
+		return true
+	}
+	t.Cleanup(func() { launchBrowserFunc = orig })
+
+	h := newHarness(t)
+	setStreams(h)
+	if got := showDriveAuthURL(h.deps, realisticGoogleAuthURL); got != realisticGoogleAuthURL {
+		t.Fatalf("showDriveAuthURL returned %d chars; want the full %d-char URL", len(got), len(realisticGoogleAuthURL))
+	}
+	if !strings.Contains(h.stderr.String(), realisticGoogleAuthURL) {
+		t.Fatalf("stderr did not contain the full URL: %q", h.stderr.String())
+	}
+	if len(launched) != 1 || launched[0] != realisticGoogleAuthURL {
+		t.Fatalf("launched %d URLs: %q; want exactly [%q]", len(launched), launched, realisticGoogleAuthURL)
+	}
+}
+
+// safeAuthURI is the gate for an untrusted, server-supplied URL. An empty want
+// means "never display or launch": dangerous schemes, no scheme, no host and
+// userinfo spoofing (e.g. "https://accounts.google.com@evil.example/...").
+// Escape sequences are stripped, not rejected, so the cleaned URL is usable.
+func TestSafeAuthURISanitisesUntrustedURLs(t *testing.T) {
+	for _, tc := range []struct{ name, uri, want string }{
+		{"javascript", "javascript:alert(1)", ""},
+		{"data", "data:text/html;base64,PHNjcmlwdD4=", ""},
+		{"scheme-less", "accounts.google.com/o/oauth2/auth?state=xyz", ""},
+		{"host-less", "https:///o/oauth2/auth?state=xyz", ""},
+		{"userinfo-spoof", "https://accounts.google.com@evil.example/auth?state=xyz", ""},
+		{"control-chars-stripped", "https://accounts.google.com/auth?state=\x1b[2J", "https://accounts.google.com/auth?state="},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := safeAuthURI(tc.uri); got != tc.want {
+				t.Fatalf("safeAuthURI(%q) = %q; want %q", tc.uri, got, tc.want)
 			}
 		})
 	}
