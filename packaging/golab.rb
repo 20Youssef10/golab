@@ -3,42 +3,42 @@
 # HONESTY: this formula does NOT build from source and does NOT invent assets.
 # It installs the same signed GitHub Release .tar.gz that install.sh verifies
 # with sha256sum + cosign. The sha256 values below are copied verbatim from the
-# published v0.4.0 checksums.txt (verified reachable at the URLs below).
+# published v0.5.0 checksums.txt (verified reachable at the URLs below).
 # Homebrew's own SHA-256 check is the only gate here; the cosign keyless
 # signature is checked by install.sh / `golab update --install`, not by brew.
 #
 # BUMP CHECKLIST (new annotated v<version> tag first):
 #   1. copy the darwin_{amd64,arm64} and linux_{amd64,arm64} lines from that
 #      release's checksums.txt into the four sha256 fields below;
-#   2. replace every "0.4.0" in this file (version + 4 URLs);
+#   2. replace every "0.5.0" in this file (version + 4 URLs);
 #   3. keep internal/version.Number, packaging/golab.json, the winget files
 #      and packaging/nfpm.yaml on the same version.
 # Validate locally: ruby -c packaging/golab.rb ; brew audit --strict golab.rb
 class Golab < Formula
   desc 'Unofficial Go port of the Google Colab CLI'
   homepage 'https://github.com/20Youssef10/golab'
-  version '0.4.0'
+  version '0.5.0'
   license 'Apache-2.0'
 
   on_macos do
     on_intel do
-      url 'https://github.com/20Youssef10/golab/releases/download/v0.4.0/golab_0.4.0_darwin_amd64.tar.gz'
-      sha256 'fa251d3c6272911faaa0311fecb5cb1bb5ef8f8914fb21dfa49f737f7152fcaa'
+      url 'https://github.com/20Youssef10/golab/releases/download/v0.5.0/golab_0.5.0_darwin_amd64.tar.gz'
+      sha256 'c6d11fbb781c4338f8881af3e1e3d4794b7cff44e939ea32304444d0cabc5b98'
     end
     on_arm do
-      url 'https://github.com/20Youssef10/golab/releases/download/v0.4.0/golab_0.4.0_darwin_arm64.tar.gz'
-      sha256 '947404c361c878438e0ba808b7c02130231545e3b869ce333dbac190d229318f'
+      url 'https://github.com/20Youssef10/golab/releases/download/v0.5.0/golab_0.5.0_darwin_arm64.tar.gz'
+      sha256 'd3ac07c7f8428fc5201377a592a56c2f2cf2701ee5ea602b46ec09e72601d878'
     end
   end
 
   on_linux do
     on_intel do
-      url 'https://github.com/20Youssef10/golab/releases/download/v0.4.0/golab_0.4.0_linux_amd64.tar.gz'
-      sha256 'ff1d218ee0dce37a9ee88a32632322b7f16eeaa024ca135082c4b7c17bc3fda5'
+      url 'https://github.com/20Youssef10/golab/releases/download/v0.5.0/golab_0.5.0_linux_amd64.tar.gz'
+      sha256 'ba5bf2dee8d0a93de7041d8f8b011457001eb5c0ac97b60a025d0045b1074b9f'
     end
     on_arm do
-      url 'https://github.com/20Youssef10/golab/releases/download/v0.4.0/golab_0.4.0_linux_arm64.tar.gz'
-      sha256 'aea6cfbde8e6d48c8f3aee9c9790ff210ea8ba8c117390a1debd536a634a044f'
+      url 'https://github.com/20Youssef10/golab/releases/download/v0.5.0/golab_0.5.0_linux_arm64.tar.gz'
+      sha256 '0fb7a21fbac9075e1b101f2cf13ced6ffacbf4dec67706dd93e44dc674895425'
     end
   end
 
