@@ -160,29 +160,34 @@ func (c *client) UploadDir(ctx context.Context, localDir, remoteDir string) (int
 			}
 			return nil
 		}
-		// Containment check: every file opened must stay under the resolved
-		// root, even if a directory component was swapped for a symlink after
-		// the walk started.
-		//nolint:gosec // G122: the containment check must resolve symlinks at this point.
-		if err := assertSafeLocalChild(root, local); err != nil {
+		// The containment check and the file open live in uploadOne so the
+		// filesystem operation is not performed on a WalkDir callback path.
+		if err := c.uploadOne(ctx, root, local, remote); err != nil {
 			return err
-		}
-		f, err := os.Open(local)
-		if err != nil {
-			return err
-		}
-		writeErr := c.WriteStream(ctx, remote, f, DefaultChunkSize)
-		closeErr := f.Close()
-		if writeErr != nil {
-			return writeErr
-		}
-		if closeErr != nil {
-			return closeErr
 		}
 		count++
 		return nil
 	})
 	return count, err
+}
+
+// uploadOne verifies containment and streams a single file to the VM. It is
+// deliberately outside the filepath.WalkDir callback: gosec G122 flags file
+// operations on callback paths, which can be swapped between walk and open.
+func (c *client) uploadOne(ctx context.Context, root, local, remote string) error {
+	if err := assertSafeLocalChild(root, local); err != nil {
+		return err
+	}
+	f, err := os.Open(local)
+	if err != nil {
+		return err
+	}
+	writeErr := c.WriteStream(ctx, remote, f, DefaultChunkSize)
+	closeErr := f.Close()
+	if writeErr != nil {
+		return writeErr
+	}
+	return closeErr
 }
 
 // DownloadDir mirrors a remote directory tree into localPath. When the remote

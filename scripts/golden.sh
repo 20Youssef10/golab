@@ -37,6 +37,7 @@ normalise() {
     -e 's/\(mode 0[0-7]{3}\)/(mode <MODE>)/g' \
     -e 's#[A-Za-z0-9_./@+-]+/\.colab-cli-oauth-config\.json#<HOME>/.colab-cli-oauth-config.json#g' \
     -e 's#/home/[A-Za-z0-9_.-]+/#/home/<USER>/#g' \
+    -e 's/GOOS=[a-z0-9]+ GOARCH=[a-z0-9]+ termux=(true|false)/GOOS=<OS> GOARCH=<ARCH> termux=<TERMUX>/g' \
     -e 's/\r$//'
 }
 

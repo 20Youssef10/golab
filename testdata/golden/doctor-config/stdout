@@ -5,7 +5,7 @@
     {
       "name": "environment",
       "status": "pass",
-      "detail": "GOOS=linux GOARCH=arm64 termux=true"
+      "detail": "GOOS=<OS> GOARCH=<ARCH> termux=<TERMUX>"
     }
   ]
 }
