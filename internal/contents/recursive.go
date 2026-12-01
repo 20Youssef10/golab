@@ -163,6 +163,7 @@ func (c *client) UploadDir(ctx context.Context, localDir, remoteDir string) (int
 		// Containment check: every file opened must stay under the resolved
 		// root, even if a directory component was swapped for a symlink after
 		// the walk started.
+		//nolint:gosec // G122: the containment check must resolve symlinks at this point.
 		if err := assertSafeLocalChild(root, local); err != nil {
 			return err
 		}

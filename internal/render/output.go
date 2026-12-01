@@ -81,8 +81,8 @@ func Render(stdout, stderr io.Writer, out Output, cfg Config) error {
 			// Match the REPL path: when an image is present, suppress the
 			// generic matplotlib/IPython repr that would otherwise duplicate
 			// the visual as a line of text.
-			if !(hasImage && (strings.Contains(text, "<IPython.core.display.Image") ||
-				strings.Contains(text, "<Figure size"))) {
+			if !hasImage || (!strings.Contains(text, "<IPython.core.display.Image") &&
+				!strings.Contains(text, "<Figure size")) {
 				if _, err := io.WriteString(stdout, san(text)); err != nil {
 					return err
 				}

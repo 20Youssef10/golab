@@ -5,7 +5,7 @@ Global Flags:
       --account string               Use a named account for this invocation (env GOLAB_ACCOUNT)
       --auth string                  Authentication strategy: oauth2 or adc (default "oauth2")
       --budget-profile string        Named golab.yaml budget profile for the guard (default: default; env GOLAB_BUDGET_PROFILE) (default "default")
-  -c, --client-oauth-config string   Path to client OAuth config JSON file (default "/home/z/.colab-cli-oauth-config.json")
+  -c, --client-oauth-config string   Path to client OAuth config JSON file (default "<HOME>/.colab-cli-oauth-config.json")
       --config string                Path to session state file
       --explain[=true|false]         Print a redacted dry-run plan for billable commands and exit
       --logtostderr[=true|false]     Log all output to stderr

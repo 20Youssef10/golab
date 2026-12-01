@@ -33,6 +33,10 @@ normalise() {
     -e 's/\b[0-9a-f]{6}\b/<SESSION>/g' \
     -e 's/(Bearer |token=|X-Colab-Runtime-Proxy-Token: |"access_token"[[:space:]]*:[[:space:]]*")[A-Za-z0-9._-]+/\1<TOKEN>/g' \
     -e 's#/tmp/[^ "'"'"']+#<TMPDIR>#g' \
+    -e 's/"mode": "0[0-7]{3}"/"mode": "<MODE>"/g' \
+    -e 's/\(mode 0[0-7]{3}\)/(mode <MODE>)/g' \
+    -e 's#[A-Za-z0-9_./@+-]+/\.colab-cli-oauth-config\.json#<HOME>/.colab-cli-oauth-config.json#g' \
+    -e 's#/home/[A-Za-z0-9_.-]+/#/home/<USER>/#g' \
     -e 's/\r$//'
 }
 

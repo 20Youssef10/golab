@@ -8,7 +8,7 @@
     {
       "name": "config_dir",
       "path": "<TMPDIR>",
-      "mode": "0775"
+      "mode": "<MODE>"
     }
   ],
   "capabilities": {
@@ -23,7 +23,7 @@
     {
       "severity": "warning",
       "id": "config.dir.mode",
-      "detail": "config_dir is readable/writable by group or others (mode 0775)",
+      "detail": "config_dir is readable/writable by group or others (mode <MODE>)",
       "remediation": "chmod 700 (directories) or chmod 600 (files)"
     },
     {

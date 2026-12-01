@@ -156,10 +156,6 @@ func (c *conn) drain(name string) {
 	}
 }
 
-// drainedFrames reports how many frames were discarded on the unconsumed
-// control/hb channels. It exists for diagnostics and tests.
-func (c *conn) drainedFrames() int64 { return c.drained.Load() }
-
 func (c *conn) ch(name string) chan *Message {
 	if ch := c.channels[name]; ch != nil {
 		return ch

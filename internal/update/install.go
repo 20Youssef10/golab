@@ -287,7 +287,7 @@ func replaceBinary(target string, data []byte, goos string, mode fs.FileMode) er
 		installErr := err
 		// Roll back so the installation is not left without an executable.
 		if rbErr := os.Rename(backup, target); rbErr != nil {
-			return fmt.Errorf("install new executable: %v; rollback also failed: %v; recover manually from %s", installErr, rbErr, backup)
+			return fmt.Errorf("install new executable: %w; rollback also failed: %w; recover manually from %s", installErr, rbErr, backup)
 		}
 		return fmt.Errorf("install new executable: %w", installErr)
 	}
