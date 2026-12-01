@@ -126,8 +126,8 @@ def nav_html(nav: list[dict], current: str) -> str:
             active = " is-active" if item["url"] == current else ""
             parts.append(
                 f'<a class="nav-item{active}" href="{html.escape(relative_url(item["url"]))}"'
-                f'{(" aria-current=\"page\"" if active else "")}>'
-                f'{html.escape(item["title"])}</a>'
+                f"{(' aria-current="page"' if active else '')}>"
+                f"{html.escape(item['title'])}</a>"
             )
         parts.append("</div>")
     parts.append("</nav>")
@@ -175,7 +175,7 @@ def render_page(path: Path, nav: list[dict]) -> dict:
             if excerpt:
                 body = (
                     body.rstrip()
-                    + "\n\n<h2 class=\"canonical-heading\">From the canonical documentation</h2>\n\n"
+                    + '\n\n<h2 class="canonical-heading">From the canonical documentation</h2>\n\n'
                     + excerpt
                 )
 
@@ -205,11 +205,19 @@ def page_html(page: dict, nav: list[dict]) -> str:
         source = (
             '<aside class="source-note">'
             f'<span class="source-note-label">Canonical source</span>'
-            f'<code>{html.escape(page["source_file"])}</code>'
-            + (f' · <a href="{edit}" target="_blank" rel="noreferrer">Edit on GitHub</a>' if edit else "")
+            f"<code>{html.escape(page['source_file'])}</code>"
+            + (
+                f' · <a href="{edit}" target="_blank" rel="noreferrer">Edit on GitHub</a>'
+                if edit
+                else ""
+            )
             + "</aside>"
         )
-    toc = f'<aside class="toc" aria-label="On this page">{page["toc"]}</aside>' if page["toc"] else ""
+    toc = (
+        f'<aside class="toc" aria-label="On this page">{page["toc"]}</aside>'
+        if page["toc"]
+        else ""
+    )
     return f"""<!doctype html>
 <html lang="en" data-base="{html.escape(BASE_URL)}">
 <head>
@@ -217,9 +225,9 @@ def page_html(page: dict, nav: list[dict]) -> str:
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <title>{html.escape(title)} · {SITE_TITLE}</title>
-  <meta name="description" content="{html.escape(strip_html(page['lede'] or page['text'])[:180])}">
+  <meta name="description" content="{html.escape(strip_html(page["lede"] or page["text"])[:180])}">
   <link rel="icon" href="{relative_url('assets/favicon.svg')}" type="image/svg+xml">
-  <link rel="stylesheet" href="{relative_url('assets/css/site.css')}">
+  <link rel="stylesheet" href="{relative_url("assets/css/site.css")}">
   <script>
     (function () {{
       try {{
@@ -233,8 +241,8 @@ def page_html(page: dict, nav: list[dict]) -> str:
   <a class="skip-link" href="#main">Skip to content</a>
   <div class="progress" aria-hidden="true"><span id="progress-bar"></span></div>
   <header class="site-header">
-    <a class="brand" href="{relative_url('/')}">
-      <span class="brand-mark" aria-hidden="true">&gt;_</span>
+    <a class="brand" href="{relative_url("/")}">
+      <img class="brand-mark" src="{relative_url('assets/favicon.svg')}" alt="" aria-hidden="true">
       <span class="brand-text">golab<span class="brand-dot">.</span><span class="brand-sub">docs</span></span>
     </a>
     <button class="search-trigger" type="button" data-search-open aria-label="Search documentation">
@@ -265,7 +273,7 @@ def page_html(page: dict, nav: list[dict]) -> str:
         <h1>{html.escape(title)}</h1>
         {lede}
         {source}
-        {page['content']}
+        {page["content"]}
       </article>
       {toc}
       <footer class="site-footer">
@@ -282,7 +290,7 @@ def page_html(page: dict, nav: list[dict]) -> str:
     </div>
     <div class="search-results" id="search-results" role="listbox" aria-label="Search results"></div>
   </dialog>
-  <script src="{relative_url('assets/js/site.js')}" defer></script>
+  <script src="{relative_url("assets/js/site.js")}" defer></script>
 </body>
 </html>
 """
@@ -354,7 +362,7 @@ def main() -> int:
                 "title": "Page not found",
                 "lede": "The page you were looking for does not exist.",
                 "url": "/404/",
-                "content": '<p>Use the search or the navigation to find what you need.</p>',
+                "content": "<p>Use the search or the navigation to find what you need.</p>",
                 "toc": "",
                 "text": "",
                 "source_file": "",
