@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/20Youssef10/golab/internal/agentinstall"
@@ -170,6 +172,193 @@ type doctorInput struct {
 }
 
 type compatInput struct{}
+
+// lsInput drives the read-only colab_ls tool.
+type lsInput struct {
+	Session *string `json:"session,omitempty" jsonschema:"Session to inspect; omit to resolve the current session"`
+	Path    *string `json:"path,omitempty" jsonschema:"Remote directory path; CLI default content"`
+}
+
+// budgetInput drives the read-only colab_budget tool. It reports a decision
+// and never allocates.
+type budgetInput struct {
+	Profile     *string  `json:"profile,omitempty" jsonschema:"Optional golab.yaml profile file"`
+	ProfileName *string  `json:"profile_name,omitempty" jsonschema:"Named profile inside golab.yaml"`
+	MaxBalance  *float64 `json:"max_balance,omitempty" jsonschema:"Minimum compute-unit balance to keep in reserve"`
+	MaxHourly   *float64 `json:"max_hourly,omitempty" jsonschema:"Advisory maximum compute units per hour"`
+	Enforce     bool     `json:"enforce,omitempty" jsonschema:"Return a non-zero exit when the decision is denied"`
+}
+
+// auditInput drives the read-only local security audit.
+type auditInput struct{}
+
+// stateInput drives the read-only state migration report. --apply is
+// deliberately not exposed: the MCP surface never rewrites sessions.json.
+type stateInput struct{}
+
+// logInput drives the read-only session event history view. Following is not
+// exposed so every tool call terminates.
+type logInput struct {
+	Session   *string `json:"session,omitempty" jsonschema:"Session whose history is read; omit to list sessions with history"`
+	EventType *string `json:"event_type,omitempty" jsonschema:"Only events of this type"`
+	Lines     *int    `json:"lines,omitempty" jsonschema:"Return at most this many trailing events"`
+}
+
+// uploadInput drives the mutating colab_upload tool.
+type uploadInput struct {
+	Session   *string `json:"session,omitempty" jsonschema:"Session receiving the file(s)"`
+	Local     string  `json:"local" jsonschema:"Local file or directory path on the host"`
+	Remote    string  `json:"remote" jsonschema:"Remote destination path under /content"`
+	Recursive bool    `json:"recursive,omitempty" jsonschema:"Upload a directory recursively"`
+	Confirm   bool    `json:"confirm,omitempty" jsonschema:"Required: upload writes remote state"`
+}
+
+func (in uploadInput) isConfirmed() bool { return in.Confirm }
+
+// downloadInput drives the mutating colab_download tool.
+type downloadInput struct {
+	Session   *string `json:"session,omitempty" jsonschema:"Session containing the remote path"`
+	Remote    string  `json:"remote" jsonschema:"Remote file or directory path"`
+	Local     string  `json:"local" jsonschema:"Local destination path"`
+	Recursive bool    `json:"recursive,omitempty" jsonschema:"Download a directory recursively"`
+	Confirm   bool    `json:"confirm,omitempty" jsonschema:"Required: download writes local state"`
+}
+
+func (in downloadInput) isConfirmed() bool { return in.Confirm }
+
+// rmInput drives the destructive colab_rm tool.
+type rmInput struct {
+	Session *string `json:"session,omitempty" jsonschema:"Session containing the remote path"`
+	Path    string  `json:"path" jsonschema:"Remote path to remove"`
+	Confirm bool    `json:"confirm,omitempty" jsonschema:"Required: deletion cannot be undone"`
+}
+
+func (in rmInput) isConfirmed() bool { return in.Confirm }
+
+// restartKernelInput drives colab_restart_kernel.
+type restartKernelInput struct {
+	Session *string `json:"session,omitempty" jsonschema:"Session whose kernel is restarted"`
+	Confirm bool    `json:"confirm,omitempty" jsonschema:"Required: restarting discards in-memory kernel state"`
+}
+
+func (in restartKernelInput) isConfirmed() bool { return in.Confirm }
+
+// envFreezeInput drives colab_env_freeze, which writes a local lockfile after
+// probing the session's Python environment.
+type envFreezeInput struct {
+	Session *string `json:"session,omitempty" jsonschema:"Session to probe"`
+	Out     string  `json:"out" jsonschema:"Local lockfile destination path"`
+	Confirm bool    `json:"confirm,omitempty" jsonschema:"Required: freeze writes a local file"`
+}
+
+func (in envFreezeInput) isConfirmed() bool { return in.Confirm }
+
+// attachInput drives colab_attach, which adopts browser-created runtimes into
+// local session records without allocating.
+type attachInput struct {
+	Runtime *string `json:"runtime,omitempty" jsonschema:"Runtime name (runtimes/r-...), id or endpoint; required unless all or refresh is set"`
+	Session *string `json:"session,omitempty" jsonschema:"Local session name (only with runtime)"`
+	All     bool    `json:"all,omitempty" jsonschema:"Import every discovered Web UI runtime not already attached"`
+	Refresh bool    `json:"refresh,omitempty" jsonschema:"Refresh proxy token, URL and expiry of attached runtimes"`
+	Confirm bool    `json:"confirm,omitempty" jsonschema:"Required: attach changes local session state"`
+}
+
+func (in attachInput) isConfirmed() bool { return in.Confirm }
+
+// syncInput drives colab_sync. Dry-run is the default and needs no
+// confirmation; --apply writes and is confirm-gated.
+type syncInput struct {
+	Session   *string `json:"session,omitempty" jsonschema:"Session to sync with"`
+	Local     string  `json:"local" jsonschema:"Local directory path"`
+	Remote    string  `json:"remote" jsonschema:"Remote directory path (relative to the VM workspace)"`
+	Direction *string `json:"direction,omitempty" jsonschema:"Sync direction: up, down or both (default both)"`
+	Apply     bool    `json:"apply,omitempty" jsonschema:"Perform the planned changes (default false: dry-run)"`
+	Delete    bool    `json:"delete,omitempty" jsonschema:"Allow deletions of files missing on the other side"`
+	Confirm   bool    `json:"confirm,omitempty" jsonschema:"Required when apply is true"`
+}
+
+func (in syncInput) isConfirmed() bool { return in.Confirm }
+
+func (in syncInput) gate() error {
+	if in.Direction != nil {
+		switch strings.ToLower(*in.Direction) {
+		case "up", "down", "both":
+		default:
+			return errors.New("colab_sync direction must be up, down or both")
+		}
+	}
+	if !in.Apply {
+		return nil
+	}
+	return requireConfirm("colab_sync", in)
+}
+
+// installInput drives colab_install, which installs Python packages on the VM.
+type installInput struct {
+	Session     *string  `json:"session,omitempty" jsonschema:"Session whose environment is changed"`
+	Packages    []string `json:"packages,omitempty" jsonschema:"Package specifiers passed to pip/uv"`
+	Requirement *string  `json:"requirement,omitempty" jsonschema:"Local requirements file uploaded and installed"`
+	Confirm     bool     `json:"confirm,omitempty" jsonschema:"Required: install mutates the remote environment"`
+}
+
+func (in installInput) isConfirmed() bool { return in.Confirm }
+
+// drivemountInput drives colab_drivemount.
+type drivemountInput struct {
+	Session        *string `json:"session,omitempty" jsonschema:"Session in which Drive is mounted"`
+	Path           *string `json:"path,omitempty" jsonschema:"Mount path; CLI default /content/drive"`
+	WaitForConsent bool    `json:"wait_for_consent,omitempty" jsonschema:"Wait for the browser consent handshake"`
+	Confirm        bool    `json:"confirm,omitempty" jsonschema:"Required: mounting changes remote state and may open a browser consent flow"`
+}
+
+func (in drivemountInput) isConfirmed() bool { return in.Confirm }
+
+// detachInput drives colab_detach: submit a run that survives the CLI process.
+type detachInput struct {
+	Script    string   `json:"script" jsonschema:"Local Python script or .ipynb path to execute on a fresh VM"`
+	Session   *string  `json:"session,omitempty" jsonschema:"Ephemeral session name"`
+	GPU       *string  `json:"gpu,omitempty" jsonschema:"GPU accelerator variant: T4, L4, G4, H100 or A100"`
+	TPU       *string  `json:"tpu,omitempty" jsonschema:"TPU accelerator variant: V5E1 or V6E1"`
+	HighMem   bool     `json:"high_mem,omitempty" jsonschema:"Request a high-RAM machine shape"`
+	TTL       *string  `json:"ttl,omitempty" jsonschema:"Local session lifetime as a Go duration, e.g. 2h"`
+	TTLAction *string  `json:"ttl_action,omitempty" jsonschema:"On expiry: warn (default) or stop"`
+	Env       []string `json:"env,omitempty" jsonschema:"Environment variables in KEY=VALUE form; do not put secrets here"`
+	Confirm   bool     `json:"confirm,omitempty" jsonschema:"Required: a detached run allocates a billable VM"`
+}
+
+func (in detachInput) isConfirmed() bool { return in.Confirm }
+
+// bundleRecordInput drives the local-only colab_bundle_record tool.
+type bundleRecordInput struct {
+	Out         string   `json:"out" jsonschema:"Destination manifest path"`
+	Root        *string  `json:"root,omitempty" jsonschema:"Local root used to store relative input paths"`
+	Files       []string `json:"files,omitempty" jsonschema:"Local input files to hash into the manifest"`
+	Env         []string `json:"env,omitempty" jsonschema:"Environment inputs in KEY=VALUE form; secret-shaped keys are rejected"`
+	Accelerator *string  `json:"accelerator,omitempty" jsonschema:"Recorded accelerator (default NONE)"`
+	Variant     *string  `json:"variant,omitempty" jsonschema:"Recorded variant (default DEFAULT)"`
+	Shape       *string  `json:"shape,omitempty" jsonschema:"Recorded machine shape (default STANDARD)"`
+	Confirm     bool     `json:"confirm,omitempty" jsonschema:"Required: record writes a local manifest"`
+}
+
+func (in bundleRecordInput) isConfirmed() bool { return in.Confirm }
+
+// bundleVerifyInput drives colab_bundle_verify. Re-checking the environment
+// allocates a fresh VM, so --env is confirm-gated.
+type bundleVerifyInput struct {
+	Manifest  string  `json:"manifest" jsonschema:"Local manifest path to verify"`
+	FilesRoot *string `json:"files_root,omitempty" jsonschema:"Local root for re-hashing recorded input files"`
+	Env       bool    `json:"env,omitempty" jsonschema:"Re-check the recorded environment in a FRESH VM (billable)"`
+	Confirm   bool    `json:"confirm,omitempty" jsonschema:"Required when env is true"`
+}
+
+func (in bundleVerifyInput) isConfirmed() bool { return in.Confirm }
+
+func (in bundleVerifyInput) gate() error {
+	if in.Env {
+		return requireConfirm("colab_bundle_verify", in)
+	}
+	return nil
+}
 
 // updateInput drives colab_update. "check" is read-only; "install" verifies
 // and installs a signed release and is gated.
@@ -391,6 +580,75 @@ func registerTools(s *mcp.Server, r *Runner, cfg Config) {
 		return invocation{command: "compat", flags: []string{"report", "--json"}}
 	})
 
+	register(s, r, &mcp.Tool{
+		Name:        "colab_ls",
+		Description: "Read-only: list remote files in a session directory. Nothing is written on the VM.",
+		Annotations: readOnly("List remote files"),
+	}, nil, func(in lsInput) invocation {
+		f := newFlags()
+		strFlag(&f, "session", ptrStr(in.Session))
+		inv := invocation{command: "ls", flags: f}
+		if p := ptrStr(in.Path); p != "" {
+			inv.positional = []string{p}
+		}
+		return inv
+	})
+
+	register(s, r, &mcp.Tool{
+		Name:        "colab_budget",
+		Description: "Read-only: report an advisory compute-unit budget decision. Never allocates and never computes a price.",
+		Annotations: readOnly("Report a budget decision"),
+	}, nil, func(in budgetInput) invocation {
+		f := newFlags()
+		strFlag(&f, "profile", ptrStr(in.Profile))
+		strFlag(&f, "profile-name", ptrStr(in.ProfileName))
+		floatFlag(&f, "max-balance", in.MaxBalance)
+		floatFlag(&f, "max-hourly", in.MaxHourly)
+		boolFlag(&f, "enforce", in.Enforce)
+		boolFlag(&f, "json", true)
+		return invocation{command: "budget", flags: f}
+	})
+
+	register(s, r, &mcp.Tool{
+		Name:        "colab_audit",
+		Description: "Read-only local security audit: credential storage, file modes and cached security state. No request is issued and no credential value is printed.",
+		Annotations: readOnly("Run the local security audit"),
+	}, nil, func(auditInput) invocation {
+		return invocation{command: "audit", flags: []string{"--json"}}
+	})
+
+	register(s, r, &mcp.Tool{
+		Name:        "colab_state",
+		Description: "Read-only: report the local sessions.json schema migration. The MCP surface never applies migrations or rewrites session state.",
+		Annotations: readOnly("Report local state schema"),
+	}, nil, func(stateInput) invocation {
+		return invocation{command: "state", flags: []string{"migrate", "--json", "--dry-run"}}
+	})
+
+	register(s, r, &mcp.Tool{
+		Name:        "colab_log",
+		Description: "Read-only: read session event history. This tool never follows the log, so it always terminates.",
+		Annotations: readOnly("Read session event history"),
+	}, nil, func(in logInput) invocation {
+		f := newFlags()
+		strFlag(&f, "session", ptrStr(in.Session))
+		strFlag(&f, "event-type", ptrStr(in.EventType))
+		intFlag(&f, "lines", in.Lines)
+		return invocation{command: "log", flags: f}
+	})
+
+	register(s, r, &mcp.Tool{
+		Name:        "colab_bundle_verify",
+		Description: "Verify a local provenance manifest. Read-only by default; env=true re-checks the environment in a FRESH billable VM and requires confirm:true.",
+		Annotations: mutating("Verify a provenance manifest"),
+	}, func(in bundleVerifyInput) error { return in.gate() }, func(in bundleVerifyInput) invocation {
+		f := newFlags()
+		f = append(f, "verify")
+		strFlag(&f, "files-root", ptrStr(in.FilesRoot))
+		boolFlag(&f, "env", in.Env)
+		return invocation{command: "bundle", flags: f, positional: []string{in.Manifest}}
+	})
+
 	// Mutating tools: explicit confirm:true gate, destructiveHint=true.
 	register(s, r, &mcp.Tool{
 		Name:        "colab_reap",
@@ -513,6 +771,156 @@ func registerTools(s *mcp.Server, r *Runner, cfg Config) {
 		return invocation{command: "resume", flags: f}
 	})
 
+	register(s, r, &mcp.Tool{
+		Name:        "colab_upload",
+		Description: "MUTATING: upload a local file or directory to a session. Requires confirm:true because it writes remote state.",
+		Annotations: mutating("Upload a local path"),
+	}, func(in uploadInput) error { return requireConfirm("colab_upload", in) }, func(in uploadInput) invocation {
+		f := newFlags()
+		strFlag(&f, "session", ptrStr(in.Session))
+		boolFlag(&f, "recursive", in.Recursive)
+		return invocation{command: "upload", flags: f, positional: []string{in.Local, in.Remote}}
+	})
+
+	register(s, r, &mcp.Tool{
+		Name:        "colab_download",
+		Description: "MUTATING: download a remote file or directory to the local machine. Requires confirm:true because it writes local state.",
+		Annotations: mutating("Download a remote path"),
+	}, func(in downloadInput) error { return requireConfirm("colab_download", in) }, func(in downloadInput) invocation {
+		f := newFlags()
+		strFlag(&f, "session", ptrStr(in.Session))
+		boolFlag(&f, "recursive", in.Recursive)
+		return invocation{command: "download", flags: f, positional: []string{in.Remote, in.Local}}
+	})
+
+	register(s, r, &mcp.Tool{
+		Name:        "colab_rm",
+		Description: "DESTRUCTIVE: remove a remote file. Requires confirm:true; this cannot be undone.",
+		Annotations: mutating("Remove a remote file"),
+	}, func(in rmInput) error { return requireConfirm("colab_rm", in) }, func(in rmInput) invocation {
+		f := newFlags()
+		strFlag(&f, "session", ptrStr(in.Session))
+		return invocation{command: "rm", flags: f, positional: []string{in.Path}}
+	})
+
+	register(s, r, &mcp.Tool{
+		Name:        "colab_restart_kernel",
+		Description: "DESTRUCTIVE: restart a session's Jupyter kernel, discarding in-memory state. Requires confirm:true.",
+		Annotations: mutating("Restart a kernel"),
+	}, func(in restartKernelInput) error { return requireConfirm("colab_restart_kernel", in) }, func(in restartKernelInput) invocation {
+		f := newFlags()
+		strFlag(&f, "session", ptrStr(in.Session))
+		return invocation{command: "restart-kernel", flags: f}
+	})
+
+	register(s, r, &mcp.Tool{
+		Name:        "colab_env_freeze",
+		Description: "MUTATING: probe a session's Python environment and write a deterministic local lockfile. Requires confirm:true because a local file is written.",
+		Annotations: mutating("Freeze a session environment"),
+	}, func(in envFreezeInput) error { return requireConfirm("colab_env_freeze", in) }, func(in envFreezeInput) invocation {
+		f := newFlags()
+		f = append(f, "freeze")
+		strFlag(&f, "session", ptrStr(in.Session))
+		strFlag(&f, "out", in.Out)
+		return invocation{command: "env", flags: f}
+	})
+
+	register(s, r, &mcp.Tool{
+		Name:        "colab_attach",
+		Description: "MUTATING: adopt browser-created runtimes as local sessions without allocating. Requires confirm:true because local session state changes.",
+		Annotations: mutating("Attach browser runtimes"),
+	}, func(in attachInput) error { return requireConfirm("colab_attach", in) }, func(in attachInput) invocation {
+		f := newFlags()
+		strFlag(&f, "runtime", ptrStr(in.Runtime))
+		strFlag(&f, "session", ptrStr(in.Session))
+		boolFlag(&f, "all", in.All)
+		boolFlag(&f, "refresh", in.Refresh)
+		return invocation{command: "attach", flags: f}
+	})
+
+	register(s, r, &mcp.Tool{
+		Name:        "colab_sync",
+		Description: "Sync a local directory with a VM directory. DRY-RUN BY DEFAULT: previews the plan without writing. Setting apply=true performs the sync and requires confirm:true.",
+		Annotations: mutating("Sync directories"),
+	}, func(in syncInput) error { return in.gate() }, func(in syncInput) invocation {
+		f := newFlags()
+		strFlag(&f, "session", ptrStr(in.Session))
+		strFlag(&f, "direction", ptrStr(in.Direction))
+		if in.Apply {
+			boolFlag(&f, "apply", true)
+		} else {
+			boolFlag(&f, "dry-run", true)
+		}
+		boolFlag(&f, "delete", in.Delete)
+		return invocation{command: "sync", flags: f, positional: []string{in.Local, in.Remote}}
+	})
+
+	register(s, r, &mcp.Tool{
+		Name:        "colab_install",
+		Description: "MUTATING: install Python packages (or a requirements file) on a session's VM. Requires confirm:true because the remote environment changes.",
+		Annotations: mutating("Install Python packages"),
+	}, func(in installInput) error { return requireConfirm("colab_install", in) }, func(in installInput) invocation {
+		f := newFlags()
+		strFlag(&f, "session", ptrStr(in.Session))
+		strFlag(&f, "requirement", ptrStr(in.Requirement))
+		return invocation{command: "install", flags: f, positional: in.Packages}
+	})
+
+	register(s, r, &mcp.Tool{
+		Name:        "colab_drivemount",
+		Description: "MUTATING: mount Google Drive in a session, optionally waiting for browser consent. Requires confirm:true because remote state changes.",
+		Annotations: mutating("Mount Google Drive"),
+	}, func(in drivemountInput) error { return requireConfirm("colab_drivemount", in) }, func(in drivemountInput) invocation {
+		f := newFlags()
+		strFlag(&f, "session", ptrStr(in.Session))
+		boolFlag(&f, "wait-for-consent", in.WaitForConsent)
+		inv := invocation{command: "drivemount", flags: f}
+		if p := ptrStr(in.Path); p != "" {
+			inv.positional = []string{p}
+		}
+		return inv
+	})
+
+	register(s, r, &mcp.Tool{
+		Name:        "colab_detach",
+		Description: "BILLABLE: submit a detached run on a fresh VM that survives the CLI process. Requires confirm:true; observe it with colab_jobs and colab_logs.",
+		Annotations: mutating("Submit a detached run"),
+	}, func(in detachInput) error {
+		if strings.TrimSpace(in.Script) == "" {
+			return errors.New("script is required")
+		}
+		return requireConfirm("colab_detach", in)
+	}, func(in detachInput) invocation {
+		f := newFlags()
+		f = append(f, "--detach")
+		strFlag(&f, "session", ptrStr(in.Session))
+		strFlag(&f, "gpu", ptrStr(in.GPU))
+		strFlag(&f, "tpu", ptrStr(in.TPU))
+		boolFlag(&f, "high-mem", in.HighMem)
+		strFlag(&f, "ttl", ptrStr(in.TTL))
+		strFlag(&f, "ttl-action", ptrStr(in.TTLAction))
+		arrayFlag(&f, "env", in.Env)
+		boolFlag(&f, "json", true)
+		return invocation{command: "run", flags: f, positional: []string{in.Script}}
+	})
+
+	register(s, r, &mcp.Tool{
+		Name:        "colab_bundle_record",
+		Description: "MUTATING (local only): write a deterministic provenance manifest for local inputs. Requires confirm:true because a local file is written; no VM is allocated.",
+		Annotations: mutating("Record a provenance manifest"),
+	}, func(in bundleRecordInput) error { return requireConfirm("colab_bundle_record", in) }, func(in bundleRecordInput) invocation {
+		f := newFlags()
+		f = append(f, "record")
+		strFlag(&f, "out", in.Out)
+		strFlag(&f, "root", ptrStr(in.Root))
+		arrayFlag(&f, "file", in.Files)
+		arrayFlag(&f, "env", in.Env)
+		strFlag(&f, "accelerator", ptrStr(in.Accelerator))
+		strFlag(&f, "variant", ptrStr(in.Variant))
+		strFlag(&f, "shape", ptrStr(in.Shape))
+		return invocation{command: "bundle", flags: f}
+	})
+
 	// Update (check is read-only; install is gated and mutates the local binary).
 	register(s, r, &mcp.Tool{
 		Name:        "colab_update",
@@ -566,6 +974,7 @@ func registerTools(s *mcp.Server, r *Runner, cfg Config) {
 // registerDirect registers a tool whose handler operates locally (no golab
 // subprocess), sharing the same gate/schema/error conventions as register.
 func registerDirect[In any, Out any](s *mcp.Server, tool *mcp.Tool, gate func(In) error, run func(context.Context, In) (Out, error)) {
+	applyEnumConstraints(tool, reflect.TypeFor[In]())
 	mcp.AddTool(s, tool, func(ctx context.Context, _ *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
 		if gate != nil {
 			if err := gate(in); err != nil {
@@ -578,10 +987,68 @@ func registerDirect[In any, Out any](s *mcp.Server, tool *mcp.Tool, gate func(In
 	})
 }
 
+// toolEnums lists JSON-Schema enum constraints for tool inputs whose value
+// domain is closed. The CLI still validates at runtime; publishing the enum
+// lets MCP clients offer valid choices and reject typos before a subprocess
+// is ever started.
+var toolEnums = map[string]map[string][]any{
+	"colab_new": {
+		"gpu":        {"T4", "L4", "G4", "H100", "A100"},
+		"tpu":        {"V5E1", "V6E1"},
+		"ttl_action": {"warn", "stop"},
+	},
+	"colab_wait": {
+		"for": {"kernel", "idle", "ready"},
+	},
+	"colab_update": {
+		"action": {"", "check", "install"},
+	},
+	"colab_install_mcp": {
+		"mode":      {"", "auto", "manual"},
+		"transport": {"", "stdio", "http"},
+	},
+	"colab_sync": {
+		"direction": {"up", "down", "both"},
+	},
+	"colab_run": {
+		"gpu": {"T4", "L4", "G4", "H100", "A100"},
+		"tpu": {"V5E1", "V6E1"},
+	},
+	"colab_detach": {
+		"gpu":        {"T4", "L4", "G4", "H100", "A100"},
+		"tpu":        {"V5E1", "V6E1"},
+		"ttl_action": {"warn", "stop"},
+	},
+}
+
+// applyEnumConstraints installs a pre-inferred input schema with enum values
+// merged in. The SDK would otherwise infer an identical schema without the
+// closed value domains.
+func applyEnumConstraints(tool *mcp.Tool, t reflect.Type) {
+	enums, ok := toolEnums[tool.Name]
+	if !ok || tool.InputSchema != nil {
+		return
+	}
+	schema, err := jsonschema.ForType(t, &jsonschema.ForOptions{})
+	if err != nil || schema == nil {
+		return // the SDK falls back to its own inference
+	}
+	for name, values := range enums {
+		if schema.Properties == nil {
+			continue
+		}
+		if p := schema.Properties[name]; p != nil {
+			p.Enum = values
+		}
+	}
+	tool.InputSchema = schema
+}
+
 // register wires a typed handler: input validation and schema inference are
 // performed by the official SDK, confirm gating by us, and errors are returned
 // as tool errors so the SDK sets isError with a redacted message.
 func register[In any](s *mcp.Server, r *Runner, tool *mcp.Tool, gate func(In) error, build func(In) invocation) {
+	applyEnumConstraints(tool, reflect.TypeFor[In]())
 	mcp.AddTool(s, tool, func(ctx context.Context, _ *mcp.CallToolRequest, in In) (*mcp.CallToolResult, ToolOutput, error) {
 		if gate != nil {
 			if err := gate(in); err != nil {
@@ -589,6 +1056,18 @@ func register[In any](s *mcp.Server, r *Runner, tool *mcp.Tool, gate func(In) er
 			}
 		}
 		out, err := r.Run(ctx, tool.Name, build(in))
+		if err != nil {
+			var ae *AgentError
+			if errors.As(err, &ae) {
+				// A CLI error event is a real tool failure, but the events that
+				// preceded it are diagnostics the agent needs. Return an
+				// isError result that keeps both the message and the partial
+				// output instead of discarding them as "malformed output".
+				res := &mcp.CallToolResult{IsError: true}
+				res.Content = append(res.Content, &mcp.TextContent{Text: ae.Error()})
+				return res, out, nil
+			}
+		}
 		return nil, out, err
 	})
 }
@@ -616,7 +1095,7 @@ func newFlags() []string { return make([]string, 0, 8) }
 // be parsed as another flag, and user strings remain a single argv element.
 func strFlag(dst *[]string, name, value string) {
 	if value != "" {
-		*dst = append(*dst, name+"="+value)
+		*dst = append(*dst, "--"+name+"="+value)
 	}
 }
 

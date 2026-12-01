@@ -40,9 +40,10 @@ func openURL(target string) bool { return openBrowser(target) }
 
 func payCommand() *cobra.Command {
 	return &cobra.Command{
-		Use:   "pay",
-		Short: "Open the Colab sign-up page to manage compute units",
-		Args:  noArgs,
+		Use:         "pay",
+		Annotations: map[string]string{noTTLEnforcementAnnotation: "true"},
+		Short:       "Open the Colab sign-up page to manage compute units",
+		Args:        noArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			d := depsOf(cmd)
 			fmt.Fprintf(d.Stderr, "[colab] Opening %s...\n", payURL)
@@ -189,10 +190,11 @@ func printWhoami(ctx context.Context, d *app.Deps, provider, token, endpoint str
 
 func whoamiCommand() *cobra.Command {
 	return &cobra.Command{
-		Use:    "whoami",
-		Short:  "Print the active credentials' identity, scopes and expiry",
-		Hidden: true,
-		Args:   noArgs,
+		Use:         "whoami",
+		Annotations: map[string]string{noTTLEnforcementAnnotation: "true"},
+		Short:       "Print the active credentials' identity, scopes and expiry",
+		Hidden:      true,
+		Args:        noArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			d := depsOf(cmd)
 			token, err := accessTokenFromAuth(cmd.Context(), d)
@@ -207,6 +209,7 @@ func whoamiCommand() *cobra.Command {
 func printResourceCommand(use string, hidden bool, content string) *cobra.Command {
 	return &cobra.Command{
 		Use: use, Short: "Print bundled documentation", Hidden: hidden, Args: noArgs,
+		Annotations: map[string]string{noTTLEnforcementAnnotation: "true"},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			fmt.Fprintln(depsOf(cmd).Stdout, strings.TrimSpace(content))
 			return nil
@@ -233,7 +236,8 @@ func publicAPIPrerequisites(ctx context.Context, d *app.Deps) doctor.Prerequisit
 func testPublicAPICommand() *cobra.Command {
 	return &cobra.Command{
 		Use: "test-public-api", Short: "Probe Public and Tunnel API access",
-		Hidden: true, Args: noArgs,
+		Annotations: map[string]string{noTTLEnforcementAnnotation: "true"},
+		Hidden:      true, Args: noArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			d := depsOf(cmd)
 			client, err := d.ColabClient(cmd.Context())

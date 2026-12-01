@@ -120,9 +120,6 @@ func IsStdinTTY() bool { return tty(os.Stdin.Fd(), "COLAB_TEST_STDIN_TTY") }
 // IsStdoutTTY reports whether stdout is a terminal.
 func IsStdoutTTY() bool { return tty(os.Stdout.Fd(), "COLAB_TEST_TTY") }
 
-// IsStderrTTY reports whether stderr is a terminal.
-func IsStderrTTY() bool { return tty(os.Stderr.Fd(), "COLAB_TEST_STDERR_TTY") }
-
 func tty(fd uintptr, env string) bool {
 	// The COLAB_TEST_*_TTY overrides are a test-only escape hatch. A release
 	// binary has no "test.v" flag, so an untrusted environment variable must

@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -20,6 +21,9 @@ import (
 
 const (
 	ttyPrompt = ">>> "
+	// maxHistoryEntries bounds the persisted REPL history. The in-memory list
+	// used to grow without limit for the lifetime of a session.
+	maxHistoryEntries = 1000
 )
 
 // ttyFrontend implements P1: a raw-mode, multi-line Python REPL with history,
@@ -33,6 +37,10 @@ type ttyFrontend struct {
 	orig        *term.State
 	onRestore   func() // test hook, invoked after restoring the console mode
 	restoreOnce sync.Once
+	// prevLines is the number of terminal lines the previous redraw occupied.
+	// It lets a shrinking multi-line buffer move the cursor back to the prompt
+	// before clearing, instead of leaving stale lines on screen.
+	prevLines int
 }
 
 // NewTTY builds an interactive frontend. Raw mode is only armed when stdin is
@@ -48,8 +56,8 @@ func NewTTY(in io.Reader, out, errOut io.Writer, opts ...Option) (Frontend, erro
 	f := &ttyFrontend{
 		baseFrontend: baseFrontend{
 			in:          in,
-			out:         lockWriter(out),
-			errOut:      lockWriter(errOut),
+			out:         lockWriter(SanitizeWriter(out)),
+			errOut:      lockWriter(SanitizeWriter(errOut)),
 			renderer:    o.rendererOrDefault(),
 			outputImage: o.outputImage,
 			log:         o.logger(),
@@ -84,6 +92,12 @@ func (f *ttyFrontend) Run(ctx context.Context, k Kernel) error {
 		r:      f.in,
 		raw:    f.rawEnabled,
 		redraw: f.makeRedraw(color),
+	}
+	// Persistence is tied to real interactive raw mode; tests and piped
+	// frontends never touch the user's history file.
+	if f.rawEnabled {
+		ed.history = loadREPLHistory()
+		ed.histIdx = len(ed.history)
 	}
 	events := ed.Events(sigCtx)
 
@@ -208,18 +222,25 @@ func (f *ttyFrontend) prompt() {
 // makeRedraw rebuilds the current input line in place, colourising it when the
 // terminal supports colour. Enter/Alt-Enter/Ctrl-J and history navigation all
 // route through this callback.
+//
+// The cursor is left at the end of the last line of the buffer. Earlier code
+// cleared only the current line and then used CUF to move to a column computed
+// from the *first* line, which overshot by one column and mis-positioned
+// multi-line and CJK input.
 func (f *ttyFrontend) makeRedraw(color bool) func(string) {
 	return func(line string) {
 		shown := line
 		if color {
 			shown = HighlightPython(line)
 		}
-		first := shown
-		if i := strings.IndexByte(shown, '\n'); i >= 0 {
-			first = shown[:i]
+		lines := strings.Split(shown, "\n")
+		if f.prevLines > 1 {
+			fmt.Fprintf(f.out, "\x1b[%dA", f.prevLines-1)
 		}
-		col := len(ttyPrompt) + visibleRunes(first) + 1
-		fmt.Fprintf(f.out, "\r\x1b[2K%s%s\r\x1b[%dC", ttyPrompt, shown, col)
+		// Clear from the prompt line to the end of the screen, then print the
+		// whole buffer. The terminal leaves the cursor after the final rune.
+		fmt.Fprintf(f.out, "\r\x1b[J%s%s", ttyPrompt, shown)
+		f.prevLines = len(lines)
 	}
 }
 
@@ -335,6 +356,10 @@ func (e *lineEditor) rawEvents(ctx context.Context, ch chan<- editorEvent) {
 			code := string(buf)
 			if code != "" && (len(e.history) == 0 || e.history[len(e.history)-1] != code) {
 				e.history = append(e.history, code)
+				if len(e.history) > maxHistoryEntries {
+					e.history = append([]string(nil), e.history[len(e.history)-maxHistoryEntries:]...)
+				}
+				saveREPLHistory(e.history)
 			}
 			clear()
 			ch <- editorEvent{kind: eventSubmit, code: code}
@@ -441,4 +466,45 @@ func decodeRune(br *bufio.Reader, first byte) rune {
 		_, _ = br.ReadByte()
 	}
 	return r
+}
+
+// loadREPLHistory reads the persisted history, keeping at most the newest
+// maxHistoryEntries lines. A missing or unreadable file simply starts empty.
+func loadREPLHistory() []string {
+	dir, err := platform.HistoryDir()
+	if err != nil {
+		return nil
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "repl_history"))
+	if err != nil {
+		return nil
+	}
+	lines := strings.Split(strings.TrimRight(string(data), "\n"), "\n")
+	if len(lines) == 1 && lines[0] == "" {
+		return nil
+	}
+	if len(lines) > maxHistoryEntries {
+		lines = lines[len(lines)-maxHistoryEntries:]
+	}
+	return lines
+}
+
+// saveREPLHistory persists the capped history with owner-only permissions.
+// Failures are ignored: history is a convenience, never a correctness
+// requirement, and must not break an interactive session.
+func saveREPLHistory(entries []string) {
+	dir, err := platform.HistoryDir()
+	if err != nil {
+		return
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return
+	}
+	path := filepath.Join(dir, "repl_history")
+	tmp := path + ".tmp"
+	data := []byte(strings.Join(entries, "\n") + "\n")
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return
+	}
+	_ = os.Rename(tmp, path)
 }

@@ -536,6 +536,5 @@ func releaseFromFixture(t *testing.T, artifact []byte, checksum string) *Release
 		Checksum:     checksum,
 		SignatureURL: "https://github.com/" + testOwner + "/" + testRepo + "/download/" + bundleAssetName,
 		SBOMURL:      "https://github.com/" + testOwner + "/" + testRepo + "/download/" + sbomAssetName,
-		PublishedAt:  time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
 	}
 }

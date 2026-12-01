@@ -53,7 +53,10 @@ func runDetached(cmd *cobra.Command, args []string, ttl time.Duration) error {
 		return usagef("[colab] run --detach supports Python scripts only; use 'golab run' for notebooks.")
 	}
 	forwarded, inlineEnv := extractInlineEnv(args[1:])
-	envVars, err := parseEnvVars(append(append([]string(nil), inlineEnv...), inlineEnvFromFlags(cmd)...))
+	// Match the foreground path's precedence: --env flags first, then inline
+	// KEY=VALUE positionals, so the last assignment wins identically in both
+	// modes (previously detached runs inverted the order).
+	envVars, err := parseEnvVars(append(append([]string(nil), inlineEnvFromFlags(cmd)...), inlineEnv...))
 	if err != nil {
 		return err
 	}
@@ -124,7 +127,7 @@ func runDetached(cmd *cobra.Command, args []string, ttl time.Duration) error {
 	// The launcher cell is short-lived: it starts the detached remote child and
 	// returns. We DO wait for this cell (not the child) so a submission failure
 	// is surfaced, then close the local socket. The VM stays allocated.
-	_, err = kernel.Execute(ctx, launcher, runtime.ExecOptions{IdleTimeout: 30 * time.Second})
+	_, err = kernel.Execute(ctx, launcher, runtime.ExecOptions{IdleTimeout: 30 * time.Second, StoreHistory: runtime.StoreHistoryDisabled()})
 	closeErr := kernel.Close()
 	if err != nil || closeErr != nil {
 		teardown(context.Background(), d, name, s, "detach_failed")
@@ -288,7 +291,7 @@ func jobsCommand() *cobra.Command {
 
 // logsCommand reads a run's remote log; -f follows with bounded polling.
 func logsCommand() *cobra.Command {
-	var follow bool
+	var follow, untilExit bool
 	var interval time.Duration
 	var maxIterations int
 	cmd := &cobra.Command{
@@ -335,10 +338,12 @@ func logsCommand() *cobra.Command {
 			if interval <= 0 {
 				interval = time.Second
 			}
-			if maxIterations <= 0 {
+			if untilExit {
+				maxIterations = 0 // 0 means "until the run's exit file appears"
+			} else if maxIterations <= 0 {
 				maxIterations = 30
 			}
-			for i := 0; i < maxIterations; i++ {
+			for i := 0; maxIterations == 0 || i < maxIterations; i++ {
 				timer := time.NewTimer(interval)
 				select {
 				case <-cmd.Context().Done():
@@ -363,6 +368,7 @@ func logsCommand() *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVarP(&follow, "follow", "f", false, "Follow the log with bounded polling")
+	cmd.Flags().BoolVar(&untilExit, "until-exit", false, "Follow until the run's exit file appears (ignores --max)")
 	cmd.Flags().DurationVar(&interval, "interval", time.Second, "Poll interval when following")
 	cmd.Flags().IntVar(&maxIterations, "max", 30, "Maximum follow iterations (bounded)")
 	return cmd

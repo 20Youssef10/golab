@@ -1,56 +1,122 @@
-# Generated from internal/mcpserver/tools.go on 2026-11-28 (25 allow-listed tools).
+_comment: Generated from internal/mcpserver/tools.go for v0.5.0 (42 tools).
 tools:
-  - group: "Read-only (15)"
-    items:
-      - name: colab_sessions
-        summary: "Read-only: list active Colab sessions. Does not allocate, stop or modify anything."
-      - name: colab_status
-        summary: "Read-only: show the status of one local session, or the current session when name is omitted. No state is changed."
-      - name: colab_usage
-        summary: "Read-only: show the account compute-unit usage rate and balance. No state is changed."
-      - name: colab_cost
-        summary: "Read-only: report compute-unit cost samples for the requested window. No state is changed."
-      - name: colab_ps
-        summary: "Read-only: snapshot kernel processes of a session. No state is changed."
-      - name: colab_cat
-        summary: "Read-only: print a remote file from a session. Nothing is written on the VM."
-      - name: colab_tail
-        summary: "Read-only: read trailing lines of a remote file. This tool never follows the file, so it terminates."
-      - name: colab_grep
-        summary: "Read-only: search files on the VM for a pattern and return matching lines. No state is changed."
-      - name: colab_du
-        summary: "Read-only: report remote disk usage for a path. No state is changed."
-      - name: colab_find
-        summary: "Read-only: locate files by name on the VM. No state is changed."
-      - name: colab_logs
-        summary: "Read-only: read the log of a detached run. This tool does not follow the log, so it terminates."
-      - name: colab_wait
-        summary: "Read-only: wait for a session to reach kernel, idle or ready state. Polls the existing session; does not allocate."
-      - name: colab_jobs
-        summary: "Read-only: list detached runs with status, exit code and duration. Starts nothing and holds nothing open."
-      - name: colab_doctor
-        summary: "Read-only local diagnostics: report config, auth, API, update and wire state. This tool never applies fixes, never runs live probes and never edits files."
-      - name: colab_compat
-        summary: "Read-only: compare the local command surface against the embedded snapshot. Uses a local snapshot only; makes no network claim."
-  - group: "Requires confirm: true (10)"
-    items:
-      - name: colab_update
-        summary: "Check for a newer signed golab release (action=check, read-only) or verify and install it in place (action=install, requires confirm:true). Never accepts or handles tokens."
-      - name: colab_install_mcp
-        summary: "Install the golab MCP server config for one or more AI agents (opencode, claude-code, cursor, gemini, codex, vscode, or all). dry_run defaults to true; mode=manual returns the snippet and writes nothing; dry_run:false in auto mode requires confirm:true and never stores credentials."
-      - name: colab_install_skills
-        summary: "Install the two portable Agent Skills into the unified dir, a specific agent dir, the project dir, or all targets. Only known skill trees are copied; traversal and unknown targets are rejected. dry_run defaults to true; copying requires confirm:true."
-      - name: colab_reap
-        summary: "Prune stale local session records. DRY-RUN BY DEFAULT (dry_run=true): previews changes without mutation. Setting dry_run=false deletes records and requires confirm:true."
-      - name: colab_new
-        summary: "BILLABLE: allocate a new Colab runtime (optionally with GPU/TPU or high memory). Requires confirm:true; the new VM changes external state."
-      - name: colab_exec
-        summary: "MUTATING: execute Python code in a session. Code is passed on stdin, never in argv or shell. Requires confirm:true because it runs code on a remote VM."
-      - name: colab_run
-        summary: "BILLABLE: run a local Python script on a fresh VM, then release it unless keep is set. Requires confirm:true; all flags precede the script path so no user string is forwarded as a flag."
-      - name: colab_stop
-        summary: "DESTRUCTIVE: release a runtime and discard its state, or all sessions when all is set. Requires confirm:true; this cannot be undone."
-      - name: colab_fetch
-        summary: "MUTATING: download an HTTPS URL onto the VM, optionally verifying a SHA-256 digest. Requires confirm:true because it writes remote state."
-      - name: colab_resume
-        summary: "MUTATING: resume an interrupted execution in a session (re-runs remote code). Requires confirm:true."
+- group: Read-only (20)
+  items:
+  - name: colab_sessions
+    summary: 'Read-only: list active Colab sessions. Does not allocate, stop or modify anything.'
+  - name: colab_status
+    summary: 'Read-only: show the status of one local session, or the current session when name is omitted.
+      No state is changed.'
+  - name: colab_usage
+    summary: 'Read-only: show the account compute-unit usage rate and balance. No state is changed.'
+  - name: colab_cost
+    summary: 'Read-only: report compute-unit cost samples for the requested window. No state is changed.'
+  - name: colab_ps
+    summary: 'Read-only: snapshot kernel processes of a session. No state is changed.'
+  - name: colab_cat
+    summary: 'Read-only: print a remote file from a session. Nothing is written on the VM.'
+  - name: colab_tail
+    summary: 'Read-only: read trailing lines of a remote file. This tool never follows the file, so it
+      terminates.'
+  - name: colab_grep
+    summary: 'Read-only: search files on the VM for a pattern and return matching lines. No state is changed.'
+  - name: colab_du
+    summary: 'Read-only: report remote disk usage for a path. No state is changed.'
+  - name: colab_find
+    summary: 'Read-only: locate files by name on the VM. No state is changed.'
+  - name: colab_logs
+    summary: 'Read-only: read the log of a detached run. This tool does not follow the log, so it terminates.'
+  - name: colab_wait
+    summary: 'Read-only: wait for a session to reach kernel, idle or ready state. Polls the existing session;
+      does not allocate.'
+  - name: colab_jobs
+    summary: 'Read-only: list detached runs with status, exit code and duration. Starts nothing and holds
+      nothing open.'
+  - name: colab_doctor
+    summary: 'Read-only local diagnostics: report config, auth, API, update and wire state. This tool
+      never applies fixes, never runs live probes and never edits files.'
+  - name: colab_compat
+    summary: 'Read-only: compare the local command surface against the embedded snapshot. Uses a local
+      snapshot only; makes no network claim.'
+  - name: colab_ls
+    summary: 'Read-only: list remote files in a session directory. Nothing is written on the VM.'
+  - name: colab_budget
+    summary: 'Read-only: report an advisory compute-unit budget decision. Never allocates and never computes
+      a price.'
+  - name: colab_audit
+    summary: 'Read-only local security audit: credential storage, file modes and cached security state.
+      No request is issued and no credential value is printed.'
+  - name: colab_state
+    summary: 'Read-only: report the local sessions.json schema migration. The MCP surface never applies
+      migrations or rewrites session state.'
+  - name: colab_log
+    summary: 'Read-only: read session event history. This tool never follows the log, so it always terminates.'
+  - name: colab_bundle_verify
+    summary: Verify a local provenance manifest. Read-only by default; env=true re-checks the environment
+      in a FRESH billable VM and requires confirm:true.
+  - name: colab_update
+    summary: 'Check for a newer signed golab release (action=check, read-only) or verify and install it
+      in place (action=install). Install is gated: requires confirm:true. Never accepts or handles tokens.'
+- group: Confirm-gated (22)
+  items:
+  - name: colab_reap
+    summary: 'Prune stale local session records. DRY-RUN BY DEFAULT (dry_run=true): previews changes without
+      mutation. Setting dry_run=false deletes records and requires confirm:true.'
+  - name: colab_new
+    summary: 'BILLABLE: allocate a new Colab runtime (optionally with GPU/TPU or high memory). Requires
+      confirm:true; the new VM changes external state.'
+  - name: colab_exec
+    summary: 'MUTATING: execute Python code in a session. Code is passed on stdin, never in argv or shell.
+      Requires confirm:true because it runs code on a remote VM.'
+  - name: colab_run
+    summary: 'BILLABLE: run a local Python script on a fresh VM, then release it unless keep is set. Requires
+      confirm:true; all flags precede the script path so no user string is forwarded as a flag.'
+  - name: colab_stop
+    summary: 'DESTRUCTIVE: release a runtime and discard its state, or all sessions when all is set. Requires
+      confirm:true; this cannot be undone.'
+  - name: colab_fetch
+    summary: 'MUTATING: download an HTTPS URL onto the VM, optionally verifying a SHA-256 digest. Requires
+      confirm:true because it writes remote state.'
+  - name: colab_resume
+    summary: 'MUTATING: resume an interrupted execution in a session (re-runs remote code). Requires confirm:true.'
+  - name: colab_upload
+    summary: 'MUTATING: upload a local file or directory to a session. Requires confirm:true because it
+      writes remote state.'
+  - name: colab_download
+    summary: 'MUTATING: download a remote file or directory to the local machine. Requires confirm:true
+      because it writes local state.'
+  - name: colab_rm
+    summary: 'DESTRUCTIVE: remove a remote file. Requires confirm:true; this cannot be undone.'
+  - name: colab_restart_kernel
+    summary: 'DESTRUCTIVE: restart a session''s Jupyter kernel, discarding in-memory state. Requires confirm:true.'
+  - name: colab_env_freeze
+    summary: 'MUTATING: probe a session''s Python environment and write a deterministic local lockfile.
+      Requires confirm:true because a local file is written.'
+  - name: colab_attach
+    summary: 'MUTATING: adopt browser-created runtimes as local sessions without allocating. Requires
+      confirm:true because local session state changes.'
+  - name: colab_sync
+    summary: 'Sync a local directory with a VM directory. DRY-RUN BY DEFAULT: previews the plan without
+      writing. Setting apply=true performs the sync and requires confirm:true.'
+  - name: colab_install
+    summary: 'MUTATING: install Python packages (or a requirements file) on a session''s VM. Requires
+      confirm:true because the remote environment changes.'
+  - name: colab_drivemount
+    summary: 'MUTATING: mount Google Drive in a session, optionally waiting for browser consent. Requires
+      confirm:true because remote state changes.'
+  - name: colab_detach
+    summary: 'BILLABLE: submit a detached run on a fresh VM that survives the CLI process. Requires confirm:true;
+      observe it with colab_jobs and colab_logs.'
+  - name: colab_bundle_record
+    summary: 'MUTATING (local only): write a deterministic provenance manifest for local inputs. Requires
+      confirm:true because a local file is written; no VM is allocated.'
+  - name: colab_install_mcp
+    summary: Install the golab MCP server config for one or more AI agents (opencode, claude-code, cursor,
+      gemini, codex, vscode, or all). dry_run defaults to true (preview only); mode=manual returns the
+      exact snippet and writes nothing. Setting dry_run:false in auto mode writes config files and requires
+      confirm:true. Never stores credentials; env is always empty.
+  - name: colab_install_skills
+    summary: Install the two portable golab Agent Skills into the unified dir, a specific agent dir, the
+      project dir, or all targets. Only the known colab-mcp and golab-operations trees are copied; traversal
+      and unknown targets are rejected. dry_run defaults to true (preview only); setting dry_run:false
+      copies files and requires confirm:true.

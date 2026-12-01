@@ -129,7 +129,7 @@ func parseProbeOutputs(outs []runtime.Output) (*envlock.Lockfile, error) {
 // probeEnvironment executes the static probe on a kernel. No user string is
 // interpolated into the code and no raw kernel output reaches the terminal.
 func probeEnvironment(ctx context.Context, d *app.Deps, k runtime.Kernel, accelerator string) (*envlock.Lockfile, error) {
-	res, err := k.Execute(ctx, envlock.ProbeCode(), runtime.ExecOptions{IdleTimeout: 30 * time.Second})
+	res, err := k.Execute(ctx, envlock.ProbeCode(), runtime.ExecOptions{IdleTimeout: 30 * time.Second, StoreHistory: runtime.StoreHistoryDisabled()})
 	if err != nil {
 		return nil, err
 	}
@@ -145,7 +145,7 @@ func probeEnvironment(ctx context.Context, d *app.Deps, k runtime.Kernel, accele
 // through the existing `uv pip install --system -r` automation. It returns the
 // observed probe so `run --bundle` can reuse it instead of probing twice.
 func applyLockfile(ctx context.Context, d *app.Deps, s *state.Session, k runtime.Kernel, lock *envlock.Lockfile) (*envlock.Lockfile, error) {
-	res, err := executeTracked(ctx, d, s, k, envlock.ProbeCode(), runtime.ExecOptions{IdleTimeout: 30 * time.Second})
+	res, err := executeTracked(ctx, d, s, k, envlock.ProbeCode(), runtime.ExecOptions{IdleTimeout: 30 * time.Second, StoreHistory: runtime.StoreHistoryDisabled()})
 	if err != nil {
 		return nil, err
 	}
@@ -170,7 +170,7 @@ func applyLockfile(ctx context.Context, d *app.Deps, s *state.Session, k runtime
 			return current, exitf(1, "[colab] Could not upload lockfile requirements: %s", logx.Redact(err.Error()))
 		}
 		code := buildInstallCode([]string{"-r", "/" + lockRequirementsRemote})
-		res, err := executeTracked(ctx, d, s, k, code, runtime.ExecOptions{IdleTimeout: 5 * time.Minute})
+		res, err := executeTracked(ctx, d, s, k, code, runtime.ExecOptions{IdleTimeout: 5 * time.Minute, StoreHistory: runtime.StoreHistoryDisabled()})
 		if err != nil {
 			return current, err
 		}

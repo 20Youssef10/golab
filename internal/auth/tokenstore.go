@@ -237,47 +237,50 @@ func (f *fileStore) Load() ([]byte, error) {
 	return out, err
 }
 
+// readPrivateFile reads a credential file with the same symlink/FIFO and
+// TOCTOU refusal as the token store. It is shared by the legacy token.json
+// import path so the one-time migration cannot be fed by a planted symlink.
+func readPrivateFile(path string) ([]byte, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%w: %s is not a regular file", ErrUnsafeTokenFile, path)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	after, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !after.Mode().IsRegular() || !os.SameFile(info, after) {
+		return nil, fmt.Errorf("%w: %s changed while being read", ErrUnsafeTokenFile, path)
+	}
+	if err := platform.MakePrivate(path); err != nil {
+		return nil, err
+	}
+	if runtime.GOOS != "windows" {
+		final, err := os.Lstat(path)
+		if err != nil {
+			return nil, err
+		}
+		if got := final.Mode().Perm(); got&0o077 != 0 {
+			return nil, fmt.Errorf("%w: %s mode %o is not owner-only", ErrUnsafeTokenFile, path, got)
+		}
+	}
+	return data, nil
+}
+
 // loadLocked refuses a token path that is not a regular owner-owned file.
 // Reading through a symlink (or from a FIFO/device) would let a planted path
 // supply arbitrary credential material. The mode is validated and repaired
 // after a successful read so a loose file is self-healed rather than leaving
 // the user signed out. No token bytes ever reach an error or log.
 func (f *fileStore) loadLocked() ([]byte, error) {
-	info, err := os.Lstat(f.path)
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("%w: %s is not a regular file", ErrUnsafeTokenFile, f.path)
-	}
-	data, err := os.ReadFile(f.path)
-	if err != nil {
-		return nil, err
-	}
-	// Close the Lstat→ReadFile window: the file actually read must still be
-	// the regular file we validated, not a symlink swapped in meanwhile.
-	after, err := os.Lstat(f.path)
-	if err != nil {
-		return nil, err
-	}
-	if !after.Mode().IsRegular() || !os.SameFile(info, after) {
-		return nil, fmt.Errorf("%w: %s changed while being read", ErrUnsafeTokenFile, f.path)
-	}
-	// Re-apply the owner-only mode after a successful read (a no-op on
-	// Windows, where ACLs are the real control).
-	if err := platform.MakePrivate(f.path); err != nil {
-		return nil, err
-	}
-	if runtime.GOOS != "windows" {
-		final, err := os.Lstat(f.path)
-		if err != nil {
-			return nil, err
-		}
-		if got := final.Mode().Perm(); got&0o077 != 0 {
-			return nil, fmt.Errorf("%w: %s mode %o is not owner-only", ErrUnsafeTokenFile, f.path, got)
-		}
-	}
-	return data, nil
+	return readPrivateFile(f.path)
 }
 
 func (f *fileStore) Save(data []byte) error {
@@ -317,7 +320,28 @@ func (f *fileStore) saveLocked(data []byte) error {
 		return err
 	}
 	// Defensive: some filesystems ignore the temp file's mode on rename.
-	return os.Chmod(f.path, 0o600)
+	if err := os.Chmod(f.path, 0o600); err != nil {
+		return err
+	}
+	// The rename is not durable until the parent directory entry is
+	// fsynced; without this a crash can lose the credential write even
+	// though the file contents were synced.
+	_ = syncParentDir(filepath.Dir(f.path))
+	return nil
+}
+
+// syncParentDir best-effort fsyncs a directory. Windows refuses directory
+// fsync on some filesystems, so failures there are ignored.
+func syncParentDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = d.Close() }()
+	if err := d.Sync(); err != nil && runtime.GOOS != "windows" {
+		return err
+	}
+	return nil
 }
 
 func (f *fileStore) Delete() error {

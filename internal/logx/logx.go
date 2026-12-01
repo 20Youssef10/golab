@@ -83,11 +83,10 @@ func redactAttr(groups []string, a slog.Attr) slog.Attr {
 	return a
 }
 
-// isSensitiveKey matches credential-bearing slog keys. The key is normalised
-// (lower-cased with separators removed) so snake_case, kebab-case, camelCase and
-// SCREAMING_SNAKE spellings of the same field are all covered — callers do not
-// have to agree on a naming convention to stay safe.
-func isSensitiveKey(key string) bool {
+// IsSensitiveKey reports whether a payload key is credential-bearing. It is
+// the single canonical table for structured redaction across logx, history,
+// bundle and auditsec; callers should not maintain their own copies.
+func IsSensitiveKey(key string) bool {
 	k := strings.ToLower(key)
 	k = strings.NewReplacer("_", "", "-", "", ".", "").Replace(k)
 	switch k {
@@ -96,11 +95,29 @@ func isSensitiveKey(key string) bool {
 		"xgoogcolabtoken", "xcolabtoken", "xcolabsshtoken",
 		"token", "accesstoken", "refreshtoken", "idtoken", "sessiontoken",
 		"clientsecret", "secret", "code", "authcode", "verifier",
-		"codeverifier", "password", "passwd", "assertion":
+		"codeverifier", "password", "passwd", "assertion",
+		"apikey", "credential", "credentials", "privatekey", "key":
 		return true
 	}
 	return false
 }
+
+// IsSensitivePayloadKey reports whether a structured payload key is
+// credential-bearing. Unlike IsSensitiveKey it does not treat the bare key
+// "code" as a secret: history and notebook payloads legitimately store the
+// user's Python code under that key. OAuth authorization codes use auth_code.
+func IsSensitivePayloadKey(key string) bool {
+	if strings.EqualFold(strings.NewReplacer("_", "", "-", "", ".", "").Replace(key), "code") {
+		return false
+	}
+	return IsSensitiveKey(key)
+}
+
+// isSensitiveKey matches credential-bearing slog keys. The key is normalised
+// (lower-cased with separators removed) so snake_case, kebab-case, camelCase and
+// SCREAMING_SNAKE spellings of the same field are all covered — callers do not
+// have to agree on a naming convention to stay safe.
+func isSensitiveKey(key string) bool { return IsSensitiveKey(key) }
 
 func isSecret(v any) bool {
 	_, ok := v.(Secret)

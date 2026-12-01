@@ -194,7 +194,7 @@ func attachAll(cmd *cobra.Command, d *app.Deps, assignments []colabapi.ListedAss
 
 // attachRefresh re-reads a fresh List and updates only transport credentials,
 // hardware labels and expiry. Kernel/session ids and TTL metadata are kept.
-func attachRefresh(cmd *cobra.Command, d *app.Deps, assignments []colabapi.ListedAssignment, want string) error {
+func attachRefresh(d *app.Deps, assignments []colabapi.ListedAssignment, want string) error {
 	local, err := d.Store.List()
 	if err != nil {
 		return err
@@ -288,7 +288,7 @@ func attachCommand() *cobra.Command {
 				return attachAll(cmd, d, assignments)
 			}
 			if refresh {
-				return attachRefresh(cmd, d, assignments, runtime)
+				return attachRefresh(d, assignments, runtime)
 			}
 			a, ok := findAttachRuntime(runtime, assignments)
 			if !ok {

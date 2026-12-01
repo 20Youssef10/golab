@@ -88,7 +88,7 @@ type Report struct {
 	Findings     []Finding      `json:"findings"`
 }
 
-var sensitiveKeyRE = regexp.MustCompile(`(?i)"(client_secret|refresh_token|access_token|authorization|cookie|password|code_verifier)"\s*:`)
+var sensitiveKeyRE = regexp.MustCompile(`(?i)"(client_secret|refresh_token|access_token|id_token|session_token|authorization|proxy_authorization|cookie|set_cookie|password|passwd|code_verifier|verifier|token|secret|api[_-]?key|credential|private[_-]?key)"\s*:`)
 
 // Audit inspects the local configuration. It never contacts Google, never
 // probes the keyring and never reads a token value into a finding.

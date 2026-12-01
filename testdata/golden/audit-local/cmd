@@ -1,0 +1,2 @@
+rm -rf /tmp/golab-golden && mkdir -p /tmp/golab-golden
+COLAB_CONFIG_DIR=/tmp/golab-golden $BIN audit --json

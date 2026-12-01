@@ -25,8 +25,8 @@ func NewPiped(in io.Reader, out, errOut io.Writer, opts ...Option) Frontend {
 	}
 	return &pipedFrontend{baseFrontend: baseFrontend{
 		in:          in,
-		out:         lockWriter(out),
-		errOut:      lockWriter(errOut),
+		out:         lockWriter(SanitizeWriter(out)),
+		errOut:      lockWriter(SanitizeWriter(errOut)),
 		renderer:    o.rendererOrDefault(),
 		outputImage: o.outputImage,
 		log:         o.logger(),

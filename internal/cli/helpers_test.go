@@ -187,7 +187,7 @@ func (h *testHarness) assignAndStore(t *testing.T, name string, req colabapi.Ass
 	s := state.Session{
 		Name: name, Endpoint: res.Endpoint, URL: h.kernel.URL(),
 		Token: res.RuntimeProxyInfo.Token, TokenExpiresAt: &expiry,
-		Variant: string(req.Variant), Accelerator: acc, MachineShape: shapeLabel(req.Shape),
+		Variant: string(req.Variant), Accelerator: acc, MachineShape: shapeLabelString(req.Shape.String()),
 	}
 	if err := h.deps.Store.Put(s); err != nil {
 		t.Fatal(err)

@@ -95,9 +95,10 @@ func updateCommand() *cobra.Command {
 	var install bool
 	var verifyOnly, checksumFile, signatureFile, sbomFile string
 	cmd := &cobra.Command{
-		Use:   "update",
-		Short: "Check for a newer version (and optionally install it)",
-		Args:  noArgs,
+		Use:         "update",
+		Annotations: map[string]string{noTTLEnforcementAnnotation: "true"},
+		Short:       "Check for a newer version (and optionally install it)",
+		Args:        noArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			d := depsOf(cmd)
 			cfg, err := d.UpdateConfig(cmd.Context())

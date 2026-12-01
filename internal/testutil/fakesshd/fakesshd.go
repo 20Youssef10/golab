@@ -157,13 +157,6 @@ func (s *Server) Close() error {
 	return s.ln.Close()
 }
 
-// Requests returns a snapshot of all captured upgrade requests.
-func (s *Server) Requests() []CapturedRequest {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return append([]CapturedRequest(nil), s.requests...)
-}
-
 // LastRequest returns the most recently captured request, or nil.
 func (s *Server) LastRequest() *CapturedRequest {
 	s.mu.Lock()

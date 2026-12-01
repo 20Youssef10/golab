@@ -8,9 +8,10 @@ Colab VMs, so security reports are taken seriously.
 
 | Version | Supported |
 |---|---|
-| 0.1.x | ✅ Supported (security fixes on the latest patch release) |
-| 0.1.0-alpha.x and earlier pre-releases | ❌ Not supported |
-| Development snapshots / `main` | Best effort — please test against the latest release first |
+| 0.5.x | ✅ Supported (security fixes on the latest patch release) |
+| 0.4.x | ⚠️ Best effort for 90 days after 0.5.0, then unsupported |
+| 0.1.x – 0.3.x | ❌ Not supported (upgrade with `golab update --install`) |
+| Pre-releases and development snapshots / `main` | Best effort — please test against the latest release first |
 
 Once v1.0 ships, this project supports the latest minor line and the previous
 minor for security fixes.

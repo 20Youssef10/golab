@@ -47,7 +47,7 @@ func killStaleSSHd(ctx context.Context, d *app.Deps, s state.Session) {
 	}
 	defer func() { _ = kernel.Close() }()
 	if _, err := kernel.Execute(kctx, staleSSHDKillCode, runtime.ExecOptions{
-		IdleTimeout: staleSSHDKillTimeout,
+		IdleTimeout: staleSSHDKillTimeout, StoreHistory: runtime.StoreHistoryDisabled(),
 	}); err != nil {
 		fmt.Fprintf(d.Stderr, "[colab] --force: failed to kill sshd: %s\n", logx.Redact(err.Error()))
 	}

@@ -1,6 +1,6 @@
 # Conformance ledger — golab vs google-colab-cli 0.8.x+HEAD
 
-> **Date:** 2026-11-27 · **Status:** ledger with one recorded billable CPU live
+> **Date:** 2026-12-02 · **Status:** ledger with one recorded billable CPU live
 > pass, honest accounting.
 > Fakes are **not** live proof (AGENTS.md §3). A billable CPU e2e pass on
 > 2026-11-26/27 is recorded (§6), but it did not cover OAuth, Drive, interactive
@@ -15,7 +15,7 @@
 |---|---|---|---|
 | **L1 Unit** | every PR, 6 OSes, `-race` | ✅ | 664 `Test*`/`Fuzz*` functions in 103 `_test.go` files across 23 packages (25 total in `go list ./...`); `ci.yml` runs `go vet` + `go test -race -count=1` on 6 runners. |
 | **L2 Component (fakes)** | fakecolab / fakekernel / fakesshd scenario | 🟡 | All three fakes exist with fault injection; the full `new→exec→upload→download→ls→rm→stop` scenario is split across package tests, not one entry point. |
-| **L3 Golden** | fixtures + normalisation + `DELTAS.yaml` + `-update` | 🔴 → 🟡 | `scripts/golden.sh` harness and `testdata/golden/README.md` added; **zero scenario fixtures**. `scripts/golden.sh --scenario wire` secret-scan works once a human supplies `testdata/wire/*.json`. |
+| **L3 Golden** | fixtures + normalisation + `DELTAS.yaml` + `-update` | 🟡 | **Eight byte-exact fixtures** checked in: `version`, `help-version`, `readme`, `skill`, `compat-report`, `audit-local`, `state-report`, `doctor-config`. `make golden` runs them in CI; `--scenario wire` still needs human-supplied redacted captures. |
 | **L4 Differential** | Python ↔ Go via intercepting proxy, ≥40 scenarios | 🔴 → 🟡 | `scripts/differential.sh` skeleton (help/version + normalisation + diff); proxy/CA bootstrap and 38 scenarios are TODO (external tooling + human account). |
 | **L5 Live e2e** | real CPU runtime, throw-away account, sweeper | 🟡 | `.github/workflows/live-e2e.yml` has manual dispatch, `LIVE_E2E_ENABLED=false` default, secrets gate, concurrency 1, GET-only default, 60-min sweeper and a final emptiness check. A billable CPU pass ran 2026-11-26/27 (allocation, `new`/`run`, VM inspection, detach, `reap`, `cost`, GET-only trace capture, sweeper; final `golab sessions` empty) and found/fixed two Tier 2 path/decoding bugs. Not a full matrix: see §6. |
 | **L6 Platform** | QEMU + Termux + devices + Windows consoles | 🟡 | `qemu-smoke.yml` and `termux-nightly.yml` skeletons added (disabled by default); no real runner/device proof. Tier-1 per-OS acceptance (docs/04 §9) has no recorded pass. |
@@ -280,6 +280,25 @@ runs. "Closed" applies to the specific check named, not to the whole layer.
    / `sign` split (see item 5).
 
 ## Change log
+
+- 2026-12-02 — **v0.5.0 hardening and parity release.** MCP server grows from
+  25 to 42 tools; the `strFlag` defect that broke 17 tools is fixed and pinned
+  by argv-level tests; streamable HTTP gains optional bearer-token auth and
+  refuses wildcard binds without explicit opt-in; error events preserve prior
+  output. Runtime fixes: `control`/`hb` drain, 32 MiB live-output byte cap,
+  attach dial-failure shutdown, chunked-upload token refresh wiring,
+  `store_history:false` for internal snippets, deterministic retired-socket
+  close. CLI fixes: detach flag honesty and env precedence, TTY redraw/CJK,
+  persisted capped REPL history, negative-timeout rejection, `logs
+  --until-exit`, `wait --interval`, annotation-driven TTL suppression.
+  Notebook/rendering: v3 rejection, YAML inf/nan, list-form MIME, GIF,
+  matplotlib suppression, tail byte-range reads, envelope line anchoring,
+  fetch filename sanitisation, symlinked-root upload. Security: auth URL pin,
+  legacy import hardening, proxy-mode `accept-new`, token dir fsync, unified
+  redaction keys, all-platform update rollback with preserved mode,
+  agentinstall backup failure, release-build agent gate, single agent socket.
+  Release assets reduced from 97 to 49 by removing the redundant standalone
+  MCP archive. Golden fixtures added; CI branch filters verified as `[main]`.
 
 - 2026-11-28 — **Live distribution and feature verification on billable CPU VMs.**
   Distribution methods checked from a clean Colab VM against published v0.3.0

@@ -51,7 +51,7 @@ func (r *runtimeImpl) Attach(ctx context.Context, target Target, opts AttachOpti
 		return nil, errors.New("runtime target has no URL")
 	}
 	rest := newREST(target, r.cfg)
-	kernelID, err := r.resolve(ctx, rest, target.KernelID)
+	kernelID, created, err := r.resolve(ctx, rest, target.KernelID)
 	if err != nil {
 		return nil, err
 	}
@@ -70,7 +70,19 @@ func (r *runtimeImpl) Attach(ctx context.Context, target Target, opts AttachOpti
 		wsConn = newConn(ws, r.cfg.Logger, r.cfg.FrameObserver)
 		return nil
 	}); err != nil {
-		return nil, err
+		// If this Attach created (or adopted an orphan) the kernel and the
+		// channels dial then fails permanently, shut it down best-effort so a
+		// billable runtime is not left running with no owner. A cached kernel
+		// that already existed is left untouched: another process may own it.
+		if created {
+			shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			if serr := rest.lifecycle(shutdownCtx, "shutdown", kernelID); serr != nil && r.cfg.Logger != nil {
+				r.cfg.Logger.Warn("attach: dial failed and kernel shutdown also failed",
+					"kernel_id", kernelID, "error", serr)
+			}
+			cancel()
+		}
+		return nil, fmt.Errorf("attach: dial kernel channels (kernel %s): %w", kernelID, err)
 	}
 
 	if opts.OnKernelStarted != nil {
@@ -90,13 +102,15 @@ func (r *runtimeImpl) Attach(ctx context.Context, target Target, opts AttachOpti
 }
 
 // resolve applies the stale-id recovery of docs/02 §3.2. A 404 from GET is a
-// normal "gone" answer: create a new kernel and always return its id.
+// normal "gone" answer: create a new kernel and always return its id. The
+// boolean reports whether this call created (or adopted an orphan) the kernel,
+// so Attach can clean it up if the channels dial subsequently fails.
 //
 // Creation is deliberately kept out of the generic retry: a create POST that
 // times out client-side may already have landed server-side. Blindly replaying
 // it leaves an orphan and allocates a second billable runtime (defect §3.17).
 // The idempotent GET inspect still uses retry unchanged.
-func (r *runtimeImpl) resolve(ctx context.Context, rest *restClient, cachedID string) (string, error) {
+func (r *runtimeImpl) resolve(ctx context.Context, rest *restClient, cachedID string) (string, bool, error) {
 	if cachedID != "" {
 		var id string
 		err := r.retry(ctx, func() error {
@@ -110,22 +124,22 @@ func (r *runtimeImpl) resolve(ctx context.Context, rest *restClient, cachedID st
 			return nil
 		})
 		if err != nil {
-			return "", err
+			return "", false, err
 		}
 		if id != "" {
-			return id, nil
+			return id, false, nil
 		}
 		// The cached id is gone (404); fall through and create a replacement.
 	}
 
 	id, err := r.createWithReconcile(ctx, rest)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	if id == "" {
-		return "", fmt.Errorf("attach: no kernel id resolved")
+		return "", false, fmt.Errorf("attach: no kernel id resolved")
 	}
-	return id, nil
+	return id, true, nil
 }
 
 // createWithReconcile creates a kernel, retrying timeouts only after checking

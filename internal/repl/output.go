@@ -80,7 +80,7 @@ func (f *baseFrontend) writeOutput(o Output) {
 // the best text MIME type is rendered.
 func (f *baseFrontend) writeDisplayData(data map[string]string) {
 	imageShown := false
-	for _, mime := range []string{"image/png", "image/jpeg"} {
+	for _, mime := range []string{"image/png", "image/jpeg", "image/gif"} {
 		b64, ok := data[mime]
 		if !ok || b64 == "" {
 			continue
@@ -130,8 +130,11 @@ func (f *baseFrontend) saveImage(mime, b64 string) error {
 	path := f.outputImage
 	if path == "" {
 		ext := "png"
-		if mime == "image/jpeg" {
+		switch mime {
+		case "image/jpeg":
 			ext = "jpeg"
+		case "image/gif":
+			ext = "gif"
 		}
 		tmp, err := os.CreateTemp(platform.TempDir(), "colab-*."+ext)
 		if err != nil {

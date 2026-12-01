@@ -19,8 +19,8 @@ import (
 // Limits keep a single tool result bounded without dropping the beginning of
 // a diagnostic, which is where the actionable part normally lives.
 const (
-	maxOutputBytes = 64 << 10
-	maxDiagBytes   = 4 << 10
+	maxOutputRunes = 64 << 10
+	maxDiagRunes   = 4 << 10
 )
 
 // invocation is a pre-validated argv fragment. Values are always separate
@@ -31,6 +31,23 @@ type invocation struct {
 	flags      []string
 	positional []string
 	stdin      string
+}
+
+// AgentError is a semantic failure reported by the CLI as an agentout
+// "error" event. It is distinct from a malformed document: the events that
+// preceded it remain available in ToolOutput.Output so an agent can read the
+// diagnostics that led to the failure instead of retrying blindly.
+type AgentError struct {
+	Tool     string
+	Text     string
+	ExitCode int
+}
+
+func (e *AgentError) Error() string {
+	if e.Text == "" {
+		return fmt.Sprintf("golab %s: error event", e.Tool)
+	}
+	return fmt.Sprintf("golab %s: %s", e.Tool, e.Text)
 }
 
 // ToolOutput is the typed, structured result shared by every tool. It never
@@ -99,27 +116,46 @@ func (r *Runner) Run(ctx context.Context, tool string, inv invocation) (ToolOutp
 	cmd.Stderr = &stderr
 	runErr := cmd.Run()
 
-	diagnostics := truncate(logx.Redact(stderr.String()), maxDiagBytes)
+	diagnostics := truncate(logx.Redact(stderr.String()), maxDiagRunes)
 	out.Diagnostics = diagnostics
-	text, parseErr := decodeEvents(stdout.Bytes())
-	if parseErr != nil {
-		return out, fmt.Errorf("golab %s: malformed structured output: %w", tool, parseErr)
+	text, eventErr := decodeEvents(stdout.Bytes())
+	if eventErr != nil {
+		var parseErr *malformedOutputError
+		if errors.As(eventErr, &parseErr) {
+			return out, fmt.Errorf("golab %s: malformed structured output: %w", tool, parseErr)
+		}
 	}
-	out.Output = truncate(text, maxOutputBytes)
+	out.Output = truncate(text, maxOutputRunes)
 
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return out, fmt.Errorf("golab %s: cancelled: %w", tool, ctxErr)
+	}
+
+	code := 0
+	if runErr != nil {
+		code = 1
+		var ee *exec.ExitError
+		if errors.As(runErr, &ee) {
+			code = ee.ExitCode()
+		}
+	}
+	out.ExitCode = code
+
+	// A documented "error" event is a real tool failure, not malformed output:
+	// surface it with the events that preceded it still attached.
+	if eventErr != nil {
+		var ae *AgentError
+		if errors.As(eventErr, &ae) {
+			ae.Tool = tool
+			ae.ExitCode = code
+			return out, ae
+		}
+		return out, eventErr
 	}
 	if runErr == nil {
 		return out, nil
 	}
 
-	code := 1
-	var ee *exec.ExitError
-	if errors.As(runErr, &ee) {
-		code = ee.ExitCode()
-	}
-	out.ExitCode = code
 	msg := strings.TrimSpace(diagnostics)
 	if msg == "" {
 		msg = strings.TrimSpace(out.Output)
@@ -127,12 +163,21 @@ func (r *Runner) Run(ctx context.Context, tool string, inv invocation) (ToolOutp
 	if msg == "" {
 		msg = runErr.Error()
 	}
-	return out, fmt.Errorf("golab %s exited with status %d: %s", tool, code, truncate(msg, maxDiagBytes))
+	return out, fmt.Errorf("golab %s exited with status %d: %s", tool, code, truncate(msg, maxDiagRunes))
 }
+
+// malformedOutputError marks a document that is not a valid golab/1 agentout
+// event stream. It is kept distinct from AgentError so the runner never calls
+// a legitimate CLI error "malformed".
+type malformedOutputError struct{ err error }
+
+func (e *malformedOutputError) Error() string { return e.err.Error() }
+func (e *malformedOutputError) Unwrap() error { return e.err }
 
 // decodeEvents parses the documented agentout "golab/1" document and joins
 // its output/info events. Free-form text gets a defensive redaction pass even
-// though agentout already redacts it at the CLI boundary.
+// though agentout already redacts it at the CLI boundary. A semantic "error"
+// event is returned as an *AgentError after the events that preceded it.
 func decodeEvents(raw []byte) (string, error) {
 	raw = bytes.TrimSpace(raw)
 	if len(raw) == 0 {
@@ -143,10 +188,10 @@ func decodeEvents(raw []byte) (string, error) {
 		Events []agentout.Event `json:"events"`
 	}
 	if err := json.Unmarshal(raw, &doc); err != nil {
-		return "", fmt.Errorf("invalid agentout JSON: %w", err)
+		return "", &malformedOutputError{err: fmt.Errorf("invalid agentout JSON: %w", err)}
 	}
 	if doc.Schema != "" && doc.Schema != agentout.Schema {
-		return "", fmt.Errorf("unexpected schema %q", doc.Schema)
+		return "", &malformedOutputError{err: fmt.Errorf("unexpected schema %q", doc.Schema)}
 	}
 	parts := make([]string, 0, len(doc.Events))
 	for _, ev := range doc.Events {
@@ -154,7 +199,7 @@ func decodeEvents(raw []byte) (string, error) {
 		case "output", "info":
 			parts = append(parts, logx.Redact(ev.Text))
 		case "error":
-			return strings.Join(parts, "\n"), errors.New(logx.Redact(ev.Text))
+			return strings.Join(parts, "\n"), &AgentError{Text: logx.Redact(ev.Text)}
 		}
 	}
 	return strings.Join(parts, "\n"), nil

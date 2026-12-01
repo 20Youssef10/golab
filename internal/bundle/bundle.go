@@ -30,7 +30,7 @@ var (
 
 const schema = "golab/bundle/1"
 
-var secretKeyRE = regexp.MustCompile(`(?i)(token|secret|password|passwd|authorization|cookie|verifier|credential|api[_-]?key)`)
+var secretKeyRE = regexp.MustCompile(`(?i)(token|secret|password|passwd|authorization|cookie|verifier|credential|api[_-]?key|private[_-]?key|key)`)
 
 // File is one local input to a bundle. Path must be relative to the bundle
 // root; Content is hashed and never written to the manifest.

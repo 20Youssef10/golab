@@ -8,6 +8,142 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Breaking changes are defined as changes to the CLI surface, flag semantics,
 on-disk schema or persisted token format (per AGENTS.md).
 
+## [0.5.0] - 2026-12-02
+
+### Added
+
+- **MCP parity wave: 42 tools (was 25).** New read-only tools `colab_ls`,
+  `colab_budget`, `colab_audit`, `colab_state`, `colab_log` and
+  `colab_bundle_verify`; new confirm-gated tools `colab_upload`,
+  `colab_download`, `colab_rm`, `colab_restart_kernel`, `colab_env_freeze`,
+  `colab_attach`, `colab_sync`, `colab_install`, `colab_drivemount`,
+  `colab_detach` and `colab_bundle_record`. Tool inputs now publish JSON
+  Schema `enum` constraints for GPU/TPU/TTA/action/mode/direction fields, so
+  clients can reject typos before a subprocess starts.
+- **Authenticated streamable-HTTP MCP transport.** `golab-mcp --auth-token`
+  (or `GOLAB_MCP_AUTH_TOKEN`) requires `Authorization: Bearer <token>` with a
+  constant-time comparison; wildcard binds require both `--allow-interfaces`
+  and a token; the default bind is `127.0.0.1:8080`; only `/mcp` is mounted
+  plus `/healthz`. This closes the unauthenticated-RCE-shaped exposure of the
+  previous `:8080` default.
+- **First golden fixtures (L3).** Eight byte-exact local/read-only scenarios
+  (`version`, `help-version`, `readme`, `skill`, `compat-report`,
+  `audit-local`, `state-report`, `doctor-config`) are checked in under
+  `testdata/golden/` and run by `make golden` in CI.
+- **REPL history persistence and editing.** History is capped at 1,000 entries
+  and persisted to `<history dir>/repl_history` (0600) across sessions; the
+  redraw now positions the cursor at the end of the last line, counts CJK
+  runes as two columns, and clears stale multi-line input correctly.
+- **`logs --until-exit`** follows a detached run until its exit file appears,
+  instead of silently stopping after the 30-iteration bound.
+- **`wait --interval`** makes the poll interval configurable like every other
+  poller (default 500 ms).
+
+### Fixed
+
+- **Critical: MCP string flags were emitted without `--`.** `strFlag` produced
+  `session=vm` instead of `--session=vm`, so 17 of 25 tools failed whenever a
+  string option was set. The fix is one line; the regression net is a
+  table-driven argv test plus a hardened fake that exercises every string
+  option. Verified against the real CLI parser.
+- **MCP error events were mislabeled "malformed output".** A documented
+  `golab/1` `error` event now returns an `isError` tool result that preserves
+  the events that preceded it, so agents keep the diagnostics that caused the
+  failure.
+- **`run --detach` silently dropped ten flags.** `--secret`, `--env-file`,
+  `--lockfile`, `-p`, `--params-file`, `--bundle`, `--out`, `--timeout`,
+  `--json`, `--output-image` and `--ttl` without `--detach` are now rejected
+  with an actionable message; `--env` precedence now matches the foreground
+  path (flags first, inline `KEY=VALUE` last).
+- **WebSocket reader could stall forever.** `control` and `hb` frames had no
+  consumer; after 256 such frames the single reader blocked permanently. A
+  drain goroutine now discards and counts them, and retired sockets are closed
+  deterministically instead of waiting for the finalizer.
+- **Attach could orphan a billable kernel.** If the channels dial failed after
+  a create, the kernel id was known only locally. Attach now shuts the kernel
+  down best-effort and includes the id in the error.
+- **Live output window was count-bounded only.** 1,024 multi-megabyte images
+  could retain gigabytes for one Execute. The accumulator is now bounded by
+  32 MiB as well as count, and `Result.Truncated` / a stderr warning surface
+  dropped outputs instead of silently losing them.
+- **Chunked-upload token refresh was never wired.** `app.ContentsFor` now sets
+  the refresher, so an upload that outlives the proxy token picks up a renewed
+  one (upstream PR #272 parity).
+- **TTY redraw overshot the cursor by one column**, used only the first line
+  of a multi-line buffer and counted CJK runes as one column.
+- **Notebook v3 silently executed zero cells.** `nb.Parse` now rejects
+  nbformat != 4 with an actionable `nbformatupgrade` hint.
+- **YAML `inf`/`nan` parameters emitted invalid Python.** They now become
+  `float('inf')`, `float('-inf')` and `float('nan')`.
+- **List-form MIME values were dropped** (common `text/plain` form) and GIF
+  images were rejected; both are now rendered/saved.
+- **`exec` and `repl` disagreed on matplotlib repr suppression**; `exec` now
+  suppresses the generic `<Figure size …>` repr when an image is present.
+- **`tail -f` had a T1/T2 offset race** (appended bytes could be skipped) and
+  spoofable envelopes; it now reads an exact byte range and requires markers
+  to occupy a whole line.
+- **`fetch https://h/f.tar.gz?sig=abc` wrote a file named
+  `f.tar.gz?sig=abc`**; the destination now derives from the URL path only.
+- **`UploadDir` on a symlinked root uploaded zero files**; the root is now
+  resolved before the walk and every file is containment-checked.
+- **History append was O(n²)** because each event rewrote the whole log. It is
+  now an fsynced append-only line under the cross-process lock; a corrupt tail
+  still refuses to append.
+- **Structured output could be polluted by the OAuth prompt.** In
+  `--output json|ndjson`, the "Enter the authorization code:" prompt now goes
+  to stderr.
+- Negative `--timeout` no longer silently means "no limit" on `exec`, `run`,
+  `resume`, `ps` and `tail`; zero remains the explicit "no limit" spelling.
+
+### Security
+
+- **OAuth consent URL is pinned** to `https://accounts.google.com/o/oauth2/auth`;
+  a malicious `-c` config can no longer send the consent page to a lookalike.
+- **Legacy `token.json` import** now applies the same symlink/FIFO/TOCTOU
+  refusal as the token store.
+- **Generated OpenSSH config no longer disables host-key checking.** It emits
+  `StrictHostKeyChecking accept-new` and a real `UserKnownHostsFile` instead of
+  `StrictHostKeyChecking no` + `/dev/null`, restoring TOFU pinning for
+  `--proxy-mode` users.
+- **Token-file rename is now durable** (parent-directory fsync after rename).
+- **Redaction key tables are unified** around `logx.IsSensitiveKey`; history
+  uses the payload variant that does not treat the user's Python `code` field
+  as a secret. Bundle and audit regexes now cover `api_key`, `credential`,
+  `private_key` and bare `token`.
+- **Self-update rollback is real on every platform.** The old executable is
+  moved aside before install and restored on failure; a failed rollback now
+  names the backup path instead of leaving no binary silently. The installed
+  file's mode is preserved instead of forcing 0755.
+- **`agentinstall.atomicWrite` aborts when the `.bak` backup cannot be
+  written**, instead of silently breaking its documented restore guarantee.
+- **`COLAB_TESTING=1` can no longer disable the SSH agent in a release
+  binary**; only the Go test binary (`-test.v`) honours `COLAB_TEST_AGENT`.
+- **Agent sockets are opened once per process** instead of 1–3 times per key
+  resolve, closing a bounded descriptor leak.
+- **`update.Check` decides "already current" before fetching checksums**,
+  removing a wasted round-trip on every throttled check.
+
+### Changed
+
+- **Release assets reduced from 97 to 49.** The redundant standalone
+  `golab-mcp_<version>_<os>_<arch>` archive set is gone: every platform archive
+  already contains both `golab` and `golab-mcp`, so the second copy doubled
+  signatures, SBOMs and checksum lines without giving users a different binary.
+  The updater's `golab_*` asset parsing is unchanged and remains unambiguous.
+- `history` no longer writes a `.bak` file; the append-only JSONL design keeps
+  the same crash safety with O(1) appends.
+- `--ttl` is now rejected on foreground `run` instead of being ignored.
+
+### Documentation
+
+- README, docs index, FAQ, migration guide, usage guide, security policy and
+  release guide rewritten for v0.5.0 with verified evidence, corrected asset
+  counts and the new MCP surface.
+- The documentation site was rebuilt from scratch: a static generator replaces
+  Jekyll, with a new responsive shell, command-palette search, collapsible
+  navigation, reading progress, copy-to-clipboard, dark/light themes and an
+  accessible mobile drawer. No third-party JavaScript or network fonts.
+
 ## [0.4.0] - 2026-11-28
 
 ### Added
@@ -701,7 +837,9 @@ remote-path scans. **Live Colab e2e is still human-gated** per AGENTS.md.
 
 - Audit baseline: initial Go port, audit reports AUDIT-00…04, canonical module path.
 
-[Unreleased]: https://github.com/20Youssef10/golab/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/20Youssef10/golab/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/20Youssef10/golab/compare/v0.4.0...v0.5.0
+[0.4.0]: https://github.com/20Youssef10/golab/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/20Youssef10/golab/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/20Youssef10/golab/compare/v0.1.9...v0.2.0
 [0.1.9]: https://github.com/20Youssef10/golab/compare/v0.1.8...v0.1.9

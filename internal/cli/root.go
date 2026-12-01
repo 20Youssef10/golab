@@ -110,6 +110,12 @@ func NewRootCommand(in io.Reader, out, errOut io.Writer) *cobra.Command {
 					UsePublicAPI:          &usePublic,
 					Account:               opts.account,
 				}
+				// In structured mode stdout is a machine-readable stream. The
+				// interactive OAuth code prompt must go to stderr or it
+				// corrupts the document before the first event is emitted.
+				if opts.outputFormat == "json" || opts.outputFormat == "ndjson" {
+					cfg.PromptWriter = cmd.ErrOrStderr()
+				}
 				d, err = newAppDeps(cmd.Context(), cfg)
 				if err != nil {
 					return mapError(err)
@@ -147,7 +153,7 @@ func NewRootCommand(in io.Reader, out, errOut io.Writer) *cobra.Command {
 			// suppressed read-only diagnostics: those must never mutate state
 			// or stop an expired session before inspecting it (e.g. doctor
 			// --fix must still see the insecure mode it is meant to remediate).
-			if !explainRequested(cmd) && !suppressed(cmd.Name()) {
+			if !explainRequested(cmd) && !suppressed(cmd) {
 				checkExpiredSessions(ctx, d)
 			}
 			return nil
@@ -252,7 +258,7 @@ func autoUpdateNotice(ctx context.Context, d *app.Deps, cmd *cobra.Command) func
 	}
 	// A piped `ssh` (ProxyCommand or `-- CMD`) must keep stdout byte-exact and
 	// must not pay for an unrelated network check.
-	if suppressed(invoked) || (invoked == "ssh" && !platform.IsStdoutTTY()) || d.SettingsStore == nil {
+	if suppressed(cmd) || (invoked == "ssh" && !platform.IsStdoutTTY()) || d.SettingsStore == nil {
 		return nil
 	}
 	cfg, err := d.UpdateConfig(ctx)
@@ -275,15 +281,14 @@ func autoUpdateNotice(ctx context.Context, d *app.Deps, cmd *cobra.Command) func
 	})
 }
 
-func suppressed(command string) bool {
-	switch command {
-	case "update", "version", "log", "pay", "help", "url", "whoami",
-		"test-public-api", "readme", "README", "skill", "SKILL",
-		"doctor", "audit", "budget", "trace", "compat", "state":
-		return true
-	default:
-		return false
-	}
+// noTTLEnforcementAnnotation marks commands that must never trigger the
+// root-level session-expiry enforcement. It is command metadata rather than a
+// hand-maintained name list: the annotation lives next to the command and is
+// visible to anyone reading its constructor.
+const noTTLEnforcementAnnotation = "golab:no-ttl-enforcement"
+
+func suppressed(cmd *cobra.Command) bool {
+	return cmd != nil && cmd.Annotations[noTTLEnforcementAnnotation] == "true"
 }
 
 // resolvePublicAPI honours an explicit flag over the COLAB_CLI_PUBLIC_API

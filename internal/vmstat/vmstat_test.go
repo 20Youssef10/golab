@@ -35,7 +35,8 @@ func TestBuildPSCodeCollectsAllSectionsInOneSnippet(t *testing.T) {
 func TestBuildTailCodeUsesByteOffsetAndBoundsOutput(t *testing.T) {
 	code := BuildTailCode("/content/app.log", 10, 4096, false)
 	for _, want := range []string{
-		JSONBegin, "json.loads", `"tail", "-c"`, "offset + 1", "str(start)", "1048576",
+		JSONBegin, "json.loads", "4096", "1048576",
+		"open(path, \"rb\")", "f.seek(start)", "size - start",
 	} {
 		if !strings.Contains(code, want) {
 			t.Fatalf("tail snippet missing %q:\n%s", want, code)
@@ -46,8 +47,10 @@ func TestBuildTailCodeUsesByteOffsetAndBoundsOutput(t *testing.T) {
 		t.Fatalf("tail offset was not passed as JSON data:\n%s", code)
 	}
 	initial := BuildTailCode("/content/app.log", 10, 0, true)
-	if !strings.Contains(initial, `"-n"`) || !strings.Contains(initial, `str(n)`) {
-		t.Fatalf("initial tail should use tail -n N:\n%s", initial)
+	for _, want := range []string{"initial", "true", "lines[-n:]", "splitlines()"} {
+		if !strings.Contains(initial, want) {
+			t.Fatalf("initial tail snippet missing %q:\n%s", want, initial)
+		}
 	}
 }
 

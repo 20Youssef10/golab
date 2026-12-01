@@ -142,8 +142,12 @@ func (k *kernel) execute(ctx context.Context, code *string, j *journal, opts Exe
 	defer k.conn.clearActive()
 
 	if code != nil {
+		storeHistory := true
+		if opts.StoreHistory != nil {
+			storeHistory = *opts.StoreHistory
+		}
 		request := newMessage("execute_request", "shell", k.sessionID, MessageHeader{}, map[string]any{
-			"code": *code, "silent": false, "store_history": true,
+			"code": *code, "silent": false, "store_history": storeHistory,
 			"user_expressions": map[string]any{}, "allow_stdin": opts.AllowStdin,
 			"stop_on_error": true,
 		})
@@ -317,7 +321,7 @@ executeLoop:
 	k.deleteJournal(msgID)
 
 	content := reply.contentMap()
-	result := &Result{Outputs: acc.Outputs(), Status: str(content["status"])}
+	result := &Result{Outputs: acc.Outputs(), Status: str(content["status"]), Truncated: acc.Dropped()}
 	if v, ok := content["execution_count"].(float64); ok {
 		n := int(v)
 		result.ExecutionCount = &n

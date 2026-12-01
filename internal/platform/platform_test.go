@@ -57,7 +57,6 @@ func TestTTYOverridesOnlyInTestBinary(t *testing.T) {
 	}{
 		{"stdin", func(v string) { t.Setenv("COLAB_TEST_STDIN_TTY", v) }, IsStdinTTY},
 		{"stdout", func(v string) { t.Setenv("COLAB_TEST_TTY", v) }, IsStdoutTTY},
-		{"stderr", func(v string) { t.Setenv("COLAB_TEST_STDERR_TTY", v) }, IsStderrTTY},
 	}
 
 	// In the test binary the overrides are honoured.

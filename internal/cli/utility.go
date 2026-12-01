@@ -26,9 +26,10 @@ func urlCommand() *cobra.Command {
 	var name, host string
 	var open bool
 	cmd := &cobra.Command{
-		Use:   "url",
-		Short: "Print a browser URL that connects to an existing session",
-		Args:  noArgs,
+		Use:         "url",
+		Annotations: map[string]string{noTTLEnforcementAnnotation: "true"},
+		Short:       "Print a browser URL that connects to an existing session",
+		Args:        noArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			d := depsOf(cmd)
 			if err := validateSessionName(name); err != nil {
@@ -64,9 +65,10 @@ func logCommand() *cobra.Command {
 	var lines int
 	var follow bool
 	cmd := &cobra.Command{
-		Use:   "log",
-		Short: "Manage and view session history logs",
-		Args:  noArgs,
+		Use:         "log",
+		Annotations: map[string]string{noTTLEnforcementAnnotation: "true"},
+		Short:       "Manage and view session history logs",
+		Args:        noArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			d := depsOf(cmd)
 			if err := validateSessionName(name); err != nil {
@@ -228,9 +230,10 @@ func printHistoryEvent(d *app.Deps, e history.Event) {
 
 func versionCommand() *cobra.Command {
 	return &cobra.Command{
-		Use:   "version",
-		Short: "Show the version of the Colab CLI",
-		Args:  noArgs,
+		Use:         "version",
+		Annotations: map[string]string{noTTLEnforcementAnnotation: "true"},
+		Short:       "Show the version of the Colab CLI",
+		Args:        noArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			fmt.Fprintln(depsOf(cmd).Stdout, version.String())
 			return nil
@@ -240,8 +243,9 @@ func versionCommand() *cobra.Command {
 
 func helpCommand() *cobra.Command {
 	return &cobra.Command{
-		Use:   "help [COMMAND]",
-		Short: "Show help for a command",
+		Use:         "help [COMMAND]",
+		Annotations: map[string]string{noTTLEnforcementAnnotation: "true"},
+		Short:       "Show help for a command",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			d := depsOf(cmd)
 			root := cmd.Root()

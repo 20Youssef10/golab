@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
@@ -19,6 +18,7 @@ import (
 
 	"github.com/20Youssef10/golab/internal/agentout"
 	"github.com/20Youssef10/golab/internal/app"
+	"github.com/20Youssef10/golab/internal/history"
 	"github.com/20Youssef10/golab/internal/logx"
 	"github.com/20Youssef10/golab/internal/nb"
 	"github.com/20Youssef10/golab/internal/platform"
@@ -46,7 +46,7 @@ func attachSession(ctx context.Context, d *app.Deps, name string) (*state.Sessio
 	if err != nil {
 		return nil, nil, pruneLost(d, s.Name, err)
 	}
-	if _, err := kernel.Execute(ctx, contentPrelude, runtime.ExecOptions{IdleTimeout: 30 * time.Second}); err != nil {
+	if _, err := kernel.Execute(ctx, contentPrelude, runtime.ExecOptions{IdleTimeout: 30 * time.Second, StoreHistory: runtime.StoreHistoryDisabled()}); err != nil {
 		_ = kernel.Close()
 		return nil, nil, pruneLost(d, s.Name, err)
 	}
@@ -58,6 +58,16 @@ func timeoutOption(seconds float64) time.Duration {
 		return 0
 	}
 	return time.Duration(seconds * float64(time.Second))
+}
+
+// validateTimeout rejects a negative --timeout. Zero explicitly disables the
+// idle limit; a negative value has no documented meaning and previously made
+// the limit silently disappear.
+func validateTimeout(seconds float64) error {
+	if seconds < 0 {
+		return usagef("[colab] --timeout must not be negative (0 disables the limit).")
+	}
+	return nil
 }
 
 type codeBlock struct {
@@ -112,14 +122,8 @@ func readCodeBlocks(d *app.Deps, file string) ([]codeBlock, *nb.Notebook, error)
 // output: empty/None/integer codes are silent, and only a non-integer value
 // is the message CPython would print to stderr (without the "%tb" banner).
 func systemExitMessage(value string) (message string, quiet bool) {
-	v := strings.TrimSpace(value)
-	if v == "" || v == "None" {
-		return "", true
-	}
-	if _, err := strconv.Atoi(strings.Trim(v, `"'`)); err == nil {
-		return "", true
-	}
-	return v, false
+	_, message, quiet = parseSystemExit(value)
+	return message, quiet
 }
 
 // execOutputHook renders a cell's outputs. SystemExit is translated back to
@@ -323,6 +327,9 @@ func execCommand() *cobra.Command {
 		Args:  noArgs,
 		RunE: func(cmd *cobra.Command, args []string) (runErr error) {
 			d := depsOf(cmd)
+			if err := validateTimeout(timeout); err != nil {
+				return err
+			}
 			if err := validateSessionName(name); err != nil {
 				return err
 			}
@@ -475,6 +482,7 @@ func execCommand() *cobra.Command {
 						return e
 					}
 				}
+				warnTruncated(d, res)
 				// Redact before anything is persisted or echoed: history, the
 				// saved notebook and every output hook share these copies.
 				safeOutputs := red.Outputs(res.Outputs)
@@ -518,10 +526,9 @@ func sourceLabel(file string) string {
 
 // replKernel adapts runtime.Kernel to repl.Kernel and records execution events.
 type replKernel struct {
-	kernel      runtime.Kernel
-	d           *app.Deps
-	name        string
-	outputImage string
+	kernel runtime.Kernel
+	d      *app.Deps
+	name   string
 }
 
 func (k *replKernel) Execute(ctx context.Context, code string, opts repl.ExecOptions) (repl.Result, error) {
@@ -537,8 +544,11 @@ func (k *replKernel) Execute(ctx context.Context, code string, opts repl.ExecOpt
 				Data: map[string]string{},
 			}
 			for mime, value := range o.Data {
-				if s, ok := value.(string); ok {
-					converted.Data[mime] = s
+				switch v := value.(type) {
+				case string:
+					converted.Data[mime] = v
+				case []byte:
+					converted.Data[mime] = string(v)
 				}
 			}
 			opts.OutputHook(converted)
@@ -600,7 +610,7 @@ func replCommand() *cobra.Command {
 				repl.WithOutputImage(outputImage),
 				repl.WithLogger(d.Log),
 			}
-			rk := &replKernel{kernel: kernel, d: d, name: s.Name, outputImage: outputImage}
+			rk := &replKernel{kernel: kernel, d: d, name: s.Name}
 			if !platform.IsStdinTTY() {
 				setRunning(d, s, running("repl(stdin)"))
 				setLastExecution(d, s, "stdin", nil)
@@ -613,7 +623,7 @@ func replCommand() *cobra.Command {
 			}
 			setRunning(d, s, running("repl"))
 			defer setRunning(d, s, nil)
-			writeEvent(d, s.Name, "repl_started", map[string]any{})
+			writeEvent(d, s.Name, history.EventReplStarted, map[string]any{})
 			frontend, err := repl.NewTTY(d.Stdin, d.Stdout, d.Stderr, opts...)
 			if err != nil {
 				return err

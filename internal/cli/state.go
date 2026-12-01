@@ -13,9 +13,10 @@ import (
 // and no network access are involved.
 func NewStateCommand() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "state",
-		Short: "Inspect and migrate local state schema",
-		Args:  noArgs,
+		Use:         "state",
+		Annotations: map[string]string{noTTLEnforcementAnnotation: "true"},
+		Short:       "Inspect and migrate local state schema",
+		Args:        noArgs,
 	}
 	var dryRun, apply, asJSON bool
 	migrate := &cobra.Command{

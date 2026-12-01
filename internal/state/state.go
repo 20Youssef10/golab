@@ -176,21 +176,6 @@ func MatchAssignment(sess Session, endpoint, runtimeName string) bool {
 		(runtimeName != "" && sess.RuntimeName == runtimeName)
 }
 
-// FindByRuntimeName locates a persisted session by its Public API runtime name.
-func (s *Store) FindByRuntimeName(name string) (*Session, bool) {
-	sessions, err := s.List()
-	if err != nil || name == "" {
-		return nil, false
-	}
-	for _, sess := range sessions {
-		if sess.RuntimeName == name {
-			found := sess
-			return &found, true
-		}
-	}
-	return nil, false
-}
-
 // Put inserts or replaces a session.
 func (s *Store) Put(v Session) error {
 	if err := ValidateName(v.Name); err != nil {

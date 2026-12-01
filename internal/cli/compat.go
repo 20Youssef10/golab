@@ -22,9 +22,10 @@ var compatFetch = func(ctx context.Context, cfg compat.FetchConfig) (compat.Snap
 // CLI source and never writes unless --out is given.
 func NewCompatCommand() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "compat",
-		Short: "Compare the CLI surface against a local snapshot",
-		Args:  noArgs,
+		Use:         "compat",
+		Annotations: map[string]string{noTTLEnforcementAnnotation: "true"},
+		Short:       "Compare the CLI surface against a local snapshot",
+		Args:        noArgs,
 	}
 	var asJSON bool
 	var snapshotPath string

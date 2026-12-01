@@ -6,3 +6,6 @@
 colab.log
 sessions.json
 settings.json
+
+# Generated documentation site
+docs-site/_site/

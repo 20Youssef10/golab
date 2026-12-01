@@ -117,8 +117,6 @@ func SkillsFS() fs.FS {
 	return sub
 }
 
-func readEmbedded(name string) ([]byte, error) { return fs.ReadFile(SkillsFS(), name) }
-
 // ---------- MCP config installation ----------
 
 // InstallMCP writes (or previews) the golab MCP entry for the requested
@@ -483,8 +481,15 @@ func atomicWrite(p string, data []byte, dirSync func(string) error) (backup stri
 	if info, statErr := os.Stat(p); statErr == nil {
 		mode = info.Mode().Perm()
 		backup = p + ".bak"
-		if previous, readErr := os.ReadFile(p); readErr == nil {
-			_ = os.WriteFile(backup, previous, mode)
+		// The .bak guarantee is part of the documented contract: a failed
+		// backup must abort the write instead of silently leaving the user
+		// without a restore point.
+		previous, readErr := os.ReadFile(p)
+		if readErr != nil {
+			return "", fmt.Errorf("read previous config for backup: %w", readErr)
+		}
+		if writeErr := os.WriteFile(backup, previous, mode); writeErr != nil {
+			return "", fmt.Errorf("write config backup: %w", writeErr)
 		}
 	} else if !os.IsNotExist(statErr) {
 		return "", statErr

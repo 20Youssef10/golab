@@ -1,5 +1,5 @@
-# Persistent navigation tree. Every url must match a Jekyll page.url.
-# Validate with: python3 docs-site/tools/check-nav.py
+# Persistent navigation tree. Every url must match a page `url:` in pages/*.md.
+# The generator validates it and fails the build on a missing page.
 - title: Overview
   items:
     - title: Overview & status
@@ -28,7 +28,7 @@
   items:
     - title: Two planes, two credentials
       url: /architecture/
-    - title: MCP server (25 tools)
+    - title: MCP server (42 tools)
       url: /mcp/
     - title: Agent Skills
       url: /skills/

@@ -37,6 +37,11 @@ var bundledOAuthConfig []byte
 // stored token blob cannot change it (defect 2.6).
 const canonicalTokenURI = "https://oauth2.googleapis.com/token"
 
+// canonicalAuthURI is the only consent-page endpoint a release build may
+// send a user to. A malicious -c config could otherwise point the consent
+// page at a lookalike that harvests the pasted code.
+const canonicalAuthURI = "https://accounts.google.com/o/oauth2/auth"
+
 type clientConfig struct {
 	ClientID     string
 	ClientSecret string
@@ -129,6 +134,7 @@ type oauth2Provider struct {
 	logger      *slog.Logger
 	stderr      io.Writer
 	stdout      io.Writer
+	prompt      io.Writer // where the "Enter the authorization code:" prompt goes
 	stdin       *bufio.Reader
 	tokenHTTP   *http.Client
 	httpTimeout time.Duration
@@ -175,7 +181,10 @@ func (p *oauth2Provider) loadClientConfig() (clientConfig, error) {
 	}
 	authURI := details.AuthURI
 	if authURI == "" {
-		authURI = "https://accounts.google.com/o/oauth2/auth"
+		authURI = canonicalAuthURI
+	}
+	if !allowedAuthURI(authURI) {
+		return clientConfig{}, fmt.Errorf("%w: auth URI must be %q", ErrInsecureTokenURI, canonicalAuthURI)
 	}
 	return clientConfig{
 		ClientID:     details.ClientID,
@@ -192,6 +201,29 @@ func (p *oauth2Provider) loadClientConfig() (clientConfig, error) {
 // (extra path, port, userinfo, query) cannot slip through.
 func allowedTokenURI(raw string) bool {
 	if raw == canonicalTokenURI {
+		return true
+	}
+	if flag.CommandLine.Lookup("test.v") == nil {
+		return false
+	}
+	u, err := url.Parse(raw)
+	if err != nil || !strings.EqualFold(u.Scheme, "http") {
+		return false
+	}
+	if u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
+		return false
+	}
+	host := u.Hostname()
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.IsLoopback()
+	}
+	return strings.EqualFold(host, "localhost")
+}
+
+// allowedAuthURI pins the consent page to Google's published URL. The only
+// exception is a loopback HTTP server in the Go test binary (httptest fakes).
+func allowedAuthURI(raw string) bool {
+	if raw == canonicalAuthURI {
 		return true
 	}
 	if flag.CommandLine.Lookup("test.v") == nil {
@@ -348,7 +380,7 @@ func (p *oauth2Provider) runRemoteFlow(ctx context.Context, conf *oauth2.Config)
 	fmt.Fprintln(p.stderr)
 	fmt.Fprintln(p.stderr, "After approving, Google will display an authorization code.")
 
-	fmt.Fprint(p.stdout, "Enter the authorization code: ")
+	fmt.Fprint(p.prompt, "Enter the authorization code: ")
 	line, readErr := p.stdin.ReadString('\n')
 	if readErr != nil && !errors.Is(readErr, io.EOF) {
 		return nil, nil, safeWrap("oauth2: reading authorization code", readErr)
@@ -488,7 +520,9 @@ func (p *oauth2Provider) save(old storedToken, tok *oauth2.Token, granted, reque
 // deleted only after a successful write to the new store.
 func (p *oauth2Provider) importLegacy() (*storedToken, error) {
 	path := filepath.Join(p.cfg.ConfigDir, LegacyTokenFileName)
-	data, err := os.ReadFile(path)
+	// Use the same symlink/FIFO/TOCTOU refusal as the token store: a planted
+	// token.json must not inject credential material into the new store.
+	data, err := readPrivateFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}

@@ -19,6 +19,7 @@ import (
 
 	"github.com/20Youssef10/golab/internal/app"
 	"github.com/20Youssef10/golab/internal/contents"
+	"github.com/20Youssef10/golab/internal/logx"
 	"github.com/20Youssef10/golab/internal/platform"
 )
 
@@ -59,7 +60,7 @@ func lsCommand() *cobra.Command {
 			}
 			model, err := c.List(cmd.Context(), remote)
 			if err != nil {
-				return exitf(1, "[colab] Error: %s", err)
+				return exitf(1, "[colab] Error: %s", logx.Redact(err.Error()))
 			}
 			if model.Type != "directory" {
 				fmt.Fprintln(d.Stdout, model.Name)
@@ -105,7 +106,7 @@ func rmCommand() *cobra.Command {
 				return err
 			}
 			if err := c.Delete(cmd.Context(), args[0]); err != nil {
-				return exitf(1, "[colab] Error: %s", err)
+				return exitf(1, "[colab] Error: %s", logx.Redact(err.Error()))
 			}
 			writeEvent(d, session, "file_operation", map[string]any{"op": "rm", "path": args[0]})
 			fmt.Fprintf(d.Stderr, "[colab] Deleted %s\n", args[0])
@@ -147,7 +148,7 @@ func uploadCommand() *cobra.Command {
 			if info.IsDir() {
 				count, err := c.UploadDir(cmd.Context(), local, remote)
 				if err != nil {
-					return exitf(1, "[colab] Upload failed: %s", err)
+					return exitf(1, "[colab] Upload failed: %s", logx.Redact(err.Error()))
 				}
 				writeEvent(d, session, "file_operation", map[string]any{
 					"op": "upload", "local": local, "remote": remote,
@@ -162,7 +163,7 @@ func uploadCommand() *cobra.Command {
 			}
 			defer func() { _ = f.Close() }()
 			if err := c.WriteStream(cmd.Context(), remote, f, contents.DefaultChunkSize); err != nil {
-				return exitf(1, "[colab] Upload failed: %s", err)
+				return exitf(1, "[colab] Upload failed: %s", logx.Redact(err.Error()))
 			}
 			writeEvent(d, session, "file_operation", map[string]any{
 				"op": "upload", "local": local, "remote": remote,
@@ -196,7 +197,7 @@ func downloadCommand() *cobra.Command {
 			if recursive {
 				count, err := c.DownloadDir(cmd.Context(), remote, local)
 				if err != nil {
-					return exitf(1, "[colab] Download failed: %s", err)
+					return exitf(1, "[colab] Download failed: %s", logx.Redact(err.Error()))
 				}
 				writeEvent(d, session, "file_operation", map[string]any{
 					"op": "download", "remote": remote, "local": local,
@@ -221,9 +222,9 @@ func downloadCommand() *cobra.Command {
 			}
 			if err != nil {
 				if errors.Is(err, contents.ErrIsDirectory) {
-					return exitf(1, "[colab] Download failed: %s. Use -r/--recursive to download directories.", err)
+					return exitf(1, "[colab] Download failed: %s. Use -r/--recursive to download directories.", logx.Redact(err.Error()))
 				}
-				return exitf(1, "[colab] Download failed: %s", err)
+				return exitf(1, "[colab] Download failed: %s", logx.Redact(err.Error()))
 			}
 			if err := platform.MakePrivate(tmpPath); err != nil {
 				return err
@@ -311,7 +312,7 @@ func editCommand() *cobra.Command {
 			if err != nil && !errors.Is(err, contents.ErrNotFound) {
 				// Δ12: unlike upstream, a non-404 error must never lead to an
 				// empty buffer being uploaded over the real remote file.
-				return exitf(1, "[colab] Download failed: %s", err)
+				return exitf(1, "[colab] Download failed: %s", logx.Redact(err.Error()))
 			}
 			before, err := fileSHA256(local)
 			if err != nil {
@@ -325,7 +326,7 @@ func editCommand() *cobra.Command {
 			editor := exec.CommandContext(cmd.Context(), parts[0], parts[1:]...)
 			editor.Stdin, editor.Stdout, editor.Stderr = d.Stdin, d.Stdout, d.Stderr
 			if err := editor.Run(); err != nil {
-				return exitf(1, "[colab] Editor failed: %s", err)
+				return exitf(1, "[colab] Editor failed: %s", logx.Redact(err.Error()))
 			}
 			after, err := fileSHA256(local)
 			if err != nil {
@@ -341,7 +342,7 @@ func editCommand() *cobra.Command {
 			}
 			defer func() { _ = src.Close() }()
 			if err := c.WriteStream(cmd.Context(), remote, src, contents.DefaultChunkSize); err != nil {
-				return exitf(1, "[colab] Upload failed: %s", err)
+				return exitf(1, "[colab] Upload failed: %s", logx.Redact(err.Error()))
 			}
 			writeEvent(d, session, "file_operation", map[string]any{"op": "edit", "remote": remote})
 			fmt.Fprintf(d.Stderr, "[colab] Edited and uploaded '%s'\n", remote)

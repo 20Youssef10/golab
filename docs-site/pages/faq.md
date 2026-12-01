@@ -1,11 +1,8 @@
 ---
-layout: default
 title: FAQ
-lede: "Short answers on scopes, sessions, SSH, credentials, releases and what has not been tested live."
+lede: "Short answers on scopes, sessions, SSH, credentials, releases, MCP and what has not been tested live."
+url: /faq/
 source_file: docs/FAQ.md
-source_section: "whole document"
-permalink: /faq/
 ---
 
-{% capture md %}{% include source/faq.md %}{% endcapture %}
-{{ md | markdownify }}
+The canonical FAQ is included below. The site search indexes every question and answer.

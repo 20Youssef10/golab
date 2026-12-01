@@ -471,23 +471,6 @@ func DisplayData(data, metadata map[string]any, displayID string) Step {
 	return Step{MsgType: "display_data", Content: content}
 }
 
-// UpdateDisplayData replaces a previously displayed output in place.
-func UpdateDisplayData(data, metadata map[string]any, displayID string) Step {
-	if data == nil {
-		data = map[string]any{}
-	}
-	if metadata == nil {
-		metadata = map[string]any{}
-	}
-	return Step{MsgType: "update_display_data", Content: map[string]any{
-		"data": data, "metadata": metadata,
-		"transient": map[string]any{"display_id": displayID},
-	}}
-}
-
-// ClearOutput clears all accumulated outputs.
-func ClearOutput() Step { return Step{MsgType: "clear_output", Content: map[string]any{"wait": false}} }
-
 // Error is an error iopub message.
 func Error(ename, evalue string, traceback []string) Step {
 	return Step{MsgType: "error", Content: map[string]any{

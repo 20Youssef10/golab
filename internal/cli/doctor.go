@@ -27,8 +27,9 @@ func NewDoctorCommand() *cobra.Command {
 	var section, fixtures string
 	var timeout time.Duration
 	cmd := &cobra.Command{
-		Use:   "doctor",
-		Short: "Probe Colab connectivity with GET-only, redacting checks",
+		Use:         "doctor",
+		Annotations: map[string]string{noTTLEnforcementAnnotation: "true"},
+		Short:       "Probe Colab connectivity with GET-only, redacting checks",
 		Long: "Doctor reports per-plane reachability without allocating a VM. " +
 			"Live probes are opt-in (--live plus GOLAB_LIVE_PROBES=1) and are disabled " +
 			"when LIVE_E2E_ENABLED=false. It is not a TLS/MITM capture tool.",

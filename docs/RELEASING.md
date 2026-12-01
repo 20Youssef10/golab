@@ -33,7 +33,7 @@
 
 1. Create a release branch off up-to-date `main`.
 2. **Bump the version** in `internal/version/version.go`: update the `Number`
-   constant (e.g. `"0.1.0"` → `"0.1.1"`) and, if needed, `Upstream`. Do not change
+   constant (e.g. `"0.5.0"` → `"0.5.1"`) and, if needed, `Upstream`. Do not change
    `ClientAgent()`'s format — the version suffix is derived from `Number`.
 3. **Update `CHANGELOG.md`**: rename `[Unreleased]` to `[X.Y.Z] - YYYY-MM-DD`
    (Keep a Changelog format), add a fresh empty `[Unreleased]` section above it,
@@ -100,6 +100,17 @@ used for **all** targets, including Windows):
 | `<archive>.sigstore.json` | cosign `sign-blob` keyless bundle for the archive |
 | `<archive>.sbom.sigstore.json` | cosign `attest-blob` DSSE bundle whose predicate is a signed CycloneDX SBOM with in-toto `predicateType` exactly `https://cyclonedx.org/schema/bom-1.5` |
 
+**Asset manifest (v0.5.0 decision).** A release publishes **49 assets**, down
+from 97 at v0.4.0: 13 `golab_<version>_<os>_<arch>.tar.gz` archives, 3 Windows
+`.zip` repacks for winget, one `checksums.txt`, and for each of those 16
+archives one `.sigstore.json` signature and one `.sbom.sigstore.json`
+attestation (32 sidecars). 16 + 32 + 1 = 49. The redundant standalone
+`golab-mcp_<version>_<os>_<arch>` archive set was removed: every platform
+archive already contains both binaries, so the second copy doubled signatures,
+SBOMs and checksum lines without giving users a different binary. The updater's
+anchored `golab_*` asset parsing is unchanged and cannot mistake a hyphenated
+MCP name for a CLI update.
+
 The updater (`internal/update`) requires **all three classes**. A missing or
 invalid SBOM bundle fails with `ErrMissingSBOM`; missing/invalid signature or
 identity material fails closed — there is no unverified fallback. Keep the exact
@@ -117,7 +128,23 @@ producer uses the URI (cosign copies it verbatim) rather than the alias, and the
 unmodified verifier in already-shipped v0.1.6/v0.1.7 binaries accepts the new
 release.
 
-## 4. Updater identity pin
+## 4. Update the distribution pins
+
+After the release workflow publishes `checksums.txt`, pin every external
+channel to the exact signed bytes:
+
+```bash
+python3 scripts/update-packaging.py X.Y.Z
+```
+
+The script fetches the immutable `checksums.txt`, rewrites
+`packaging/golab.rb` (Homebrew), `packaging/golab.json` (Scoop), the three
+winget manifests and `packaging/nfpm.yaml`. A missing platform is a hard
+error, never a guessed hash. Review the diff, commit it to `main`, and open the
+winget-pkgs PR (winget manifests are submitted upstream; Homebrew/Scoop/nfpm
+consumers read this repository's files).
+
+## 5. Updater identity pin
 
 `internal/update/verify.go` verifies Sigstore public-good material (Fulcio CA
 chain, Rekor inclusion proof/SET, signing time, artifact digest) against a
@@ -134,7 +161,7 @@ updating the pin and its tests (`internal/update/assets_test.go`,
 `TestPinnedWorkflowIdentityMatchesGolabRepo`) in the same change. Artifacts
 signed under any other identity are rejected by `golab update --install`.
 
-## 5. Verification steps
+## 6. Verification steps
 
 1. **Asset classes** — confirm the release has all four asset classes from §3
    (the workflow's post-release step already checks this; spot-check manually):
@@ -171,7 +198,7 @@ signed under any other identity are rejected by `golab update --install`.
    in the release notes.
 5. Announce the release only after these checks pass; link the CHANGELOG entry.
 
-## 6. Rollback
+## 7. Rollback
 
 - **Do not delete or force-push a published tag/release.** Users may already
   have downloaded it, and the updater's identity/digest checks depend on the

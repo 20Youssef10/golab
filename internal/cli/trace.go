@@ -15,8 +15,9 @@ func NewTraceCommand() *cobra.Command {
 	var output string
 	var unsafe bool
 	cmd := &cobra.Command{
-		Use:   "trace -- <command> [args]",
-		Short: "Run a command and append a redacted wire trace to an NDJSON file",
+		Use:         "trace -- <command> [args]",
+		Annotations: map[string]string{noTTLEnforcementAnnotation: "true"},
+		Short:       "Run a command and append a redacted wire trace to an NDJSON file",
 		Long: "trace wraps a command with GOLAB_TRACE-style recording. Headers and " +
 			"query values are never written; bodies are reduced to a shape and hash. " +
 			"--unsafe-bodies is UNSAFE: it adds redacted JSON bodies and must be " +

@@ -1,0 +1,11 @@
+{
+  "schema": "golab/doctor/1",
+  "live": false,
+  "checks": [
+    {
+      "name": "environment",
+      "status": "pass",
+      "detail": "GOOS=linux GOARCH=amd64 termux=false"
+    }
+  ]
+}

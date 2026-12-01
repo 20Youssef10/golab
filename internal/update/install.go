@@ -90,7 +90,13 @@ func VerifyAndInstall(ctx context.Context, cfg Config, rel *Release) error {
 	if err != nil {
 		return fmt.Errorf("locate running executable: %w", err)
 	}
-	if err := replaceBinary(target, binary, runtime.GOOS, 0o755); err != nil {
+	// Preserve the installed file's mode instead of forcing 0755: a
+	// system-managed or distro-managed binary should keep its characteristics.
+	mode := fs.FileMode(0o755)
+	if info, statErr := os.Stat(target); statErr == nil {
+		mode = info.Mode().Perm()
+	}
+	if err := replaceBinary(target, binary, runtime.GOOS, mode); err != nil {
 		return fmt.Errorf("replace executable: %w", err)
 	}
 	return nil
@@ -263,31 +269,29 @@ func replaceBinary(target string, data []byte, goos string, mode fs.FileMode) er
 		return fmt.Errorf("close update temp file: %w", err)
 	}
 
-	if goos == "windows" {
-		old := target + ".old"
-		// Remove a stale .old from a previous update first. This is never the
-		// running executable, so it is safe to delete.
-		if err := os.Remove(old); err != nil && !errors.Is(err, os.ErrNotExist) {
+	// Move the current executable aside on every platform, not just Windows:
+	// a failed install can then be rolled back instead of leaving no binary.
+	// CleanupOld removes the backup on the next start.
+	backup := target + ".old"
+	if _, statErr := os.Stat(target); statErr == nil {
+		if err := os.Remove(backup); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("remove stale backup: %w", err)
 		}
-		if err := os.Rename(target, old); err != nil {
+		if err := os.Rename(target, backup); err != nil {
 			return fmt.Errorf("rename running executable to backup: %w", err)
 		}
-		if err := os.Rename(tmpName, target); err != nil {
-			// Roll back so the installation is not left without an executable.
-			_ = os.Rename(old, target)
-			return fmt.Errorf("install new executable: %w", err)
-		}
-		// Best-effort: persist the new directory entry after a successful rename.
-		syncParentDir(dir)
-		return nil
+	} else if !errors.Is(statErr, os.ErrNotExist) {
+		return fmt.Errorf("stat running executable: %w", statErr)
 	}
-
 	if err := os.Rename(tmpName, target); err != nil {
-		return fmt.Errorf("install new executable: %w", err)
+		installErr := err
+		// Roll back so the installation is not left without an executable.
+		if rbErr := os.Rename(backup, target); rbErr != nil {
+			return fmt.Errorf("install new executable: %v; rollback also failed: %v; recover manually from %s", installErr, rbErr, backup)
+		}
+		return fmt.Errorf("install new executable: %w", installErr)
 	}
-	// Best-effort: persist the renamed directory entry so a crash cannot
-	// leave the binary missing even though its data blocks were synced.
+	// Best-effort: persist the new directory entry after a successful rename.
 	syncParentDir(dir)
 	return nil
 }

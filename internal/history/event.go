@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/20Youssef10/golab/internal/logx"
@@ -33,8 +32,7 @@ const (
 	EventDriveAuthNeeded   = "drive_auth_needed"
 	EventDriveAuthSuccess  = "drive_auth_success"
 
-	EventInputRequested = "input_requested"
-	EventReplStarted    = "repl_started"
+	EventReplStarted = "repl_started"
 )
 
 // Event is one JSONL record. Payload is a JSON object whose keys are emitted
@@ -158,14 +156,6 @@ func (e Event) outputs() []map[string]any {
 	return out
 }
 
-var sensitiveKeys = map[string]bool{
-	"token": true, "access_token": true, "refresh_token": true,
-	"client_secret": true, "secret": true, "authorization": true,
-	"cookie": true, "set-cookie": true, "verifier": true,
-	"password": true, "x-colab-runtime-proxy-token": true,
-	"x-goog-colab-token": true,
-}
-
 // redactedPayload marshals a free-form payload and runs logx.Redact over every
 // string value (plus key-based redaction for credential fields). Applying the
 // redactor to string values rather than to the whole JSON document keeps the
@@ -196,7 +186,7 @@ func redactJSONValue(v any) any {
 		return x
 	case map[string]any:
 		for k, value := range x {
-			if sensitiveKeys[strings.ToLower(k)] {
+			if logx.IsSensitivePayloadKey(k) {
 				x[k] = "REDACTED"
 			} else {
 				x[k] = redactJSONValue(value)

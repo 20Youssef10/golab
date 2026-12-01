@@ -1,6 +1,6 @@
 name: docs
 
-# Publish the modular Jekyll site under docs-site/ to GitHub Pages.
+# Build the static documentation site with docs-site/generate.py and publish it to GitHub Pages.
 # Every actions/* ref is pinned to a full commit SHA (docs/08 R-13, AUDIT-03).
 # The deployment environment is "github-pages" (created by GitHub on first use).
 
@@ -24,21 +24,13 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
-      # Site prose is extracted from docs/*.md into Jekyll includes. Fail the
-      # build if a committed excerpt no longer matches its canonical source.
-      - name: Check generated excerpts against canonical docs
-        run: python3 docs-site/tools/sync-sources.py --check
-
+      # ubuntu-latest ships Python 3.12; the site has no other build deps.
+      - run: python3 -m pip install -r docs-site/requirements.txt
+      - run: python3 docs-site/generate.py
       - uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5
-
-      - uses: actions/jekyll-build-pages@44a6e6beabd48582f863aeeb6cb2151cc1716697 # v1
-        with:
-          source: ./docs-site
-          destination: ./_site
-
       - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
         with:
-          path: ./_site
+          path: ./docs-site/_site
 
   deploy:
     runs-on: ubuntu-latest

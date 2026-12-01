@@ -1,0 +1,16 @@
+Usage:
+  golab version [flags]
+
+Global Flags:
+      --account string               Use a named account for this invocation (env GOLAB_ACCOUNT)
+      --auth string                  Authentication strategy: oauth2 or adc (default "oauth2")
+      --budget-profile string        Named golab.yaml budget profile for the guard (default: default; env GOLAB_BUDGET_PROFILE) (default "default")
+  -c, --client-oauth-config string   Path to client OAuth config JSON file (default "/home/z/.colab-cli-oauth-config.json")
+      --config string                Path to session state file
+      --explain[=true|false]         Print a redacted dry-run plan for billable commands and exit
+      --logtostderr[=true|false]     Log all output to stderr
+      --no-public-api[=true|false]   Use the legacy Colab tunnel API instead of the Public API (default true)
+      --output string                Program output format: text, json or ndjson (diagnostics stay on stderr) (default "text")
+      --public-api[=true|false]      Use the Colab Public API instead of the legacy tunnel API
+      --scopes string                OAuth scope set: full (default) or minimal (minimal cannot mount Drive) (default "full")
+      --yes[=true|false]             Assume yes for non-destructive confirmations (never bypasses budget enforcement)

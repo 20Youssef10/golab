@@ -69,9 +69,8 @@ func (f *fakeContents) requests() []recordedRequest {
 
 func testConfig(baseURL string) Config {
 	return Config{
-		BaseURL:     baseURL,
-		Token:       logx.NewSecret(testToken),
-		ClientAgent: "colab-go-test",
+		BaseURL: baseURL,
+		Token:   logx.NewSecret(testToken),
 	}
 }
 
@@ -105,8 +104,7 @@ func assertWire(t *testing.T, req recordedRequest, wantParams int) {
 		t.Errorf("query params = %v, want exactly %d", req.query, wantParams)
 	}
 	// Doc 02 §3.1 / AUDIT-02 F-1 (S-1): for the Contents API the token goes in
-	// the query ONLY, and upstream sends no client-agent header at all. A
-	// supplied ClientAgent is accepted for API compatibility but not emitted.
+	// the query ONLY, and upstream sends no client-agent header at all.
 	for _, h := range []string{
 		"X-Colab-Runtime-Proxy-Token", "Authorization", "X-Goog-Colab-Token",
 		"X-Colab-Client-Agent",

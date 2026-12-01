@@ -61,12 +61,7 @@ func TestVerifyAndInstallExtractsBinaryFromArchive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantNames := []string{"golab"}
-	if runtime.GOOS == "windows" {
-		// A running .exe cannot be overwritten: replaceBinary renames the old
-		// executable to <target>.old and removes it on the next start.
-		wantNames = append(wantNames, "golab.old")
-	}
+	wantNames := []string{"golab", "golab.old"}
 	var names []string
 	for _, e := range entries {
 		names = append(names, e.Name())

@@ -136,9 +136,6 @@ type Option func(*Server)
 // WithXSSI sets the control-plane XSSI prefix; "" disables it.
 func WithXSSI(prefix string) Option { return func(s *Server) { s.xssi = prefix } }
 
-// WithPublicXSSI sets the Public API XSSI prefix.
-func WithPublicXSSI(prefix string) Option { return func(s *Server) { s.publicXSSI = prefix } }
-
 // WithXSRFPrefix sets the prefix of generated XSRF tokens (useful in leak tests).
 func WithXSRFPrefix(prefix string) Option { return func(s *Server) { s.xsrfPrefix = prefix } }
 
@@ -204,32 +201,11 @@ func (s *Server) SetFault(f Fault) {
 	s.faults = append(s.faults, faultState{Fault: f, remaining: n})
 }
 
-// ClearFaults removes all queued faults.
-func (s *Server) ClearFaults() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.faults = nil
-}
-
 // SetPublicXSSI changes the Public API XSSI prefix at runtime; "" disables it.
 func (s *Server) SetPublicXSSI(prefix string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.publicXSSI = prefix
-}
-
-// SetXSRFEnforcement toggles rejection of POSTs with a missing/mismatched token.
-func (s *Server) SetXSRFEnforcement(enforce bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.enforceXSRF = enforce
-}
-
-// SetProxyTokenLifetime sets tokenExpiresInSeconds in assignment responses.
-func (s *Server) SetProxyTokenLifetime(d time.Duration) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.tokenLifetime = d
 }
 
 // SetConsumption configures GET /tun/m/ccu-info.
@@ -244,14 +220,6 @@ func (s *Server) SetRuntimes(runtimes []Runtime) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.runtimes = append([]Runtime(nil), runtimes...)
-}
-
-// SetPublicBody replaces the Public API response body wholesale (XSSI is still
-// added by SetPublicXSSI).
-func (s *Server) SetPublicBody(body string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.publicBody = body
 }
 
 // SetPropagationAuthorizeURL makes credentials-propagation dry runs report an

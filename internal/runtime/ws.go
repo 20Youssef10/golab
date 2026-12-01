@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -71,6 +72,11 @@ type conn struct {
 	activeMu sync.RWMutex
 	active   activeExec
 
+	// drained counts frames discarded on channels with no consumer. A healthy
+	// Colab session should leave it at zero; a non-zero value is diagnostic
+	// evidence that the server sent unexpected control/hb traffic.
+	drained atomic.Int64
+
 	// dialWS reopens the channels socket. When nil, reconnect falls back to
 	// restClient.dialWS with the kernel/session id supplied by the kernel.
 	// Tests inject a fake dialer here.
@@ -88,18 +94,28 @@ type activeExec struct {
 	session string
 }
 
-func firstObserver(observers []func(FrameEvent)) func(FrameEvent) {
-	if len(observers) > 0 {
+func mergeObservers(observers []func(FrameEvent)) func(FrameEvent) {
+	switch len(observers) {
+	case 0:
+		return nil
+	case 1:
 		return observers[0]
+	default:
+		// Multiple observers are all called; silently keeping only the first
+		// made wire tracing and any second consumer mutually exclusive.
+		return func(e FrameEvent) {
+			for _, o := range observers {
+				o(e)
+			}
+		}
 	}
-	return nil
 }
 
 // The variadic observer keeps existing tests and embedders source-compatible.
 func newConn(ws wsConn, logger *slog.Logger, observer ...func(FrameEvent)) *conn {
 	c := &conn{
 		logger:            logger,
-		frameObserver:     firstObserver(observer),
+		frameObserver:     mergeObservers(observer),
 		channels:          map[string]chan *Message{},
 		done:              make(chan struct{}),
 		hookCh:            make(chan hookTask, hookQueueSize),
@@ -115,9 +131,34 @@ func newConn(ws wsConn, logger *slog.Logger, observer ...func(FrameEvent)) *conn
 	for _, name := range []string{"shell", "iopub", "stdin", "control", "hb"} {
 		c.channels[name] = make(chan *Message, channelBuffer)
 	}
+	// control and hb have no consumer by design (the Colab proxy speaks
+	// iopub/shell/stdin). Without a drain, 256 unexpected frames fill the
+	// buffer and permanently block the single reader goroutine. Discard them
+	// and count, so the failure mode is a diagnosable counter rather than a
+	// silent stall.
+	go c.drain("control")
+	go c.drain("hb")
 	c.startGen(ws)
 	return c
 }
+
+// drain discards frames on a channel that has no consumer. It exits when the
+// connection closes; any frames still buffered at that point are released.
+func (c *conn) drain(name string) {
+	ch := c.channels[name]
+	for {
+		select {
+		case <-c.done:
+			return
+		case <-ch:
+			c.drained.Add(1)
+		}
+	}
+}
+
+// drainedFrames reports how many frames were discarded on the unconsumed
+// control/hb channels. It exists for diagnostics and tests.
+func (c *conn) drainedFrames() int64 { return c.drained.Load() }
 
 func (c *conn) ch(name string) chan *Message {
 	if ch := c.channels[name]; ch != nil {
@@ -156,11 +197,21 @@ func (c *conn) startGen(ws wsConn) {
 	// socket during the redial window.
 	c.writeMu.Lock()
 	c.stateMu.Lock()
+	oldWS, oldCancel := c.ws, c.genCancel
 	c.ws = ws
 	c.lost = lost
 	c.genCancel = cancel
 	c.stateMu.Unlock()
 	c.writeMu.Unlock()
+	if oldCancel != nil {
+		oldCancel()
+	}
+	if oldWS != nil && oldWS != ws {
+		// Release the retired socket's file descriptor deterministically
+		// instead of waiting for the finalizer. Close runs off the hot path:
+		// it may block briefly waiting for the peer's close frame.
+		go func() { _ = oldWS.Close(websocket.StatusNormalClosure, "replaced") }()
+	}
 	// Retire this generation when the whole connection is closed. The watcher
 	// exits on cancel too, so reconnect does not leak it.
 	go func() {

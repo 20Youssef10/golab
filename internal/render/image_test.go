@@ -111,8 +111,25 @@ func TestImageDefault(t *testing.T) {
 
 func TestImageUnsupportedFormat(t *testing.T) {
 	var out bytes.Buffer
-	if err := ImageWithConfig(&out, []byte("x"), "image/gif", ImageConfig{TargetPath: filepath.Join(t.TempDir(), "p.gif")}); err == nil {
+	if err := ImageWithConfig(&out, []byte("x"), "image/bmp", ImageConfig{TargetPath: filepath.Join(t.TempDir(), "p.bmp")}); err == nil {
 		t.Fatal("expected error for unsupported format")
+	}
+}
+
+func TestImageGIFUsesFileFallback(t *testing.T) {
+	// GIF has no Kitty transfer type, but it is a valid notebook image and
+	// must be saved to the fallback path instead of rejected.
+	dir := t.TempDir()
+	var out bytes.Buffer
+	gif := filepath.Join(dir, "g.gif")
+	if err := ImageWithConfig(&out, []byte("GIF89a"), "image/gif", ImageConfig{
+		TargetPath: gif, IsTTY: func() bool { return true },
+		Env: func(string) string { return "" },
+	}); err != nil {
+		t.Fatalf("GIF render: %v", err)
+	}
+	if _, err := os.Stat(gif); err != nil {
+		t.Fatalf("GIF fallback not written: %v", err)
 	}
 }
 

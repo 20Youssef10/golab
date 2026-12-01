@@ -14,7 +14,6 @@ import (
 	"github.com/20Youssef10/golab/internal/app"
 	"github.com/20Youssef10/golab/internal/colabapi"
 	"github.com/20Youssef10/golab/internal/logx"
-	"github.com/20Youssef10/golab/internal/platform"
 	"github.com/20Youssef10/golab/internal/state"
 )
 
@@ -485,15 +484,12 @@ func stopCommand() *cobra.Command {
 				}
 				sort.Strings(names)
 				if !assumeYes(cmd) {
-					if !platform.IsStdinTTY() {
-						return usagef("[colab] Refusing to stop all sessions: stdin is not a TTY. " +
-							"Re-run with --yes (or set COLAB_ASSUME_YES=1) to confirm.")
+					ok, err := confirmPrompt(d, fmt.Sprintf("[colab] Stop %d session(s)? [y/N] ", len(local)),
+						"Refusing to stop all sessions: stdin is not a TTY. Re-run with --yes (or set COLAB_ASSUME_YES=1) to confirm.")
+					if err != nil {
+						return err
 					}
-					fmt.Fprintf(d.Stderr, "[colab] Stop %d session(s)? [y/N] ", len(local))
-					var answer string
-					_, _ = fmt.Fscanln(d.Stdin, &answer)
-					answer = strings.ToLower(strings.TrimSpace(answer))
-					if answer != "y" && answer != "yes" {
+					if !ok {
 						fmt.Fprintln(d.Stderr, "[colab] Aborted.")
 						return nil
 					}

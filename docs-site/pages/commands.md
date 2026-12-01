@@ -1,33 +1,23 @@
 ---
-layout: default
-title: Commands map (54)
-lede: "Every top-level command in <code>golab help</code>, grouped by area. Flags and exit codes live in the canonical user guide."
-source_file: docs/05-command-parity.md
-source_section: "Global flags · Deliberate deviations"
-permalink: /commands/
+title: Commands map
+lede: "Every top-level command in `golab help`, grouped by area. Flags and exit codes live in the canonical user guide."
+url: /commands/
+source_file: docs/USAGE.md
+source_heading: 6. Utilities and Go-only extras
 ---
 
-<p>
-  The table below is generated from <code>golab help</code> on
-  <code>{{ site.release }}</code>. Hidden commands (<code>auth</code>, <code>whoami</code>,
-  <code>test-public-api</code>) are intentionally absent from the help list and from
-  this map. For full flags and worked recipes, use the
-  <a href="https://github.com/20Youssef10/golab/blob/main/docs/USAGE.md">user guide</a>.
-</p>
+The command surface is grouped below. Use the site search (`Ctrl K`) to find a command or flag.
 
-{% for group in site.data.commands %}
-<h2>{{ group.group }}</h2>
-<table>
-  <thead><tr><th>Command</th><th>Help summary</th></tr></thead>
-  <tbody>
-    {% for cmd in group.items %}
-    <tr><td><code>golab {{ cmd.name }}</code></td><td>{{ cmd.summary }}</td></tr>
-    {% endfor %}
-  </tbody>
-</table>
-{% endfor %}
-
-<h2>Canonical flag and parity reference</h2>
-
-{% capture md %}{% include source/commands.md %}{% endcapture %}
-{{ md | markdownify }}
+| Area | Commands |
+|---|---|
+| Sessions | `new`, `sessions`, `status`, `stop`, `restart-kernel`, `attach`, `reap`, `use`, `wait` |
+| Execution | `exec`, `repl`, `run`, `resume`, `jobs`, `logs` |
+| VM inspection | `ps`, `cat`, `tail`, `grep`, `du`, `find`, `fetch` |
+| Files | `ls`, `rm`, `upload`, `download`, `edit`, `sync` |
+| Reproducibility | `env freeze`, `bundle record`, `bundle verify`, `run --bundle` |
+| Config & state | `init`, `config`, `use`, `state migrate` |
+| Remote access | `ssh` |
+| Automation | `install`, `drivemount`, `auth` |
+| Account & info | `usage`, `cost`, `url`, `log`, `pay`, `whoami`, `version`, `help`, `completion` |
+| Maintenance | `update`, `doctor`, `compat`, `trace`, `logout`, `readme`, `skill` |
+| Go-only extras | `audit`, `budget`, `agentout` |

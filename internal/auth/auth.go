@@ -107,9 +107,13 @@ type Config struct {
 	ConfigDir string
 
 	Stdin  io.Reader // pasted authorisation code
-	Stdout io.Writer // "Enter the authorization code:" prompt
+	Stdout io.Writer // "Enter the authorization code:" prompt (default)
 	Stderr io.Writer // auth URL and one-line diagnostics ([colab] …)
-	Logger *slog.Logger
+	// PromptWriter overrides where the interactive code prompt is written.
+	// Structured-output callers set it to Stderr so the machine-readable
+	// stdout stream stays byte-clean. Empty means Stdout.
+	PromptWriter io.Writer
+	Logger       *slog.Logger
 
 	// TokenStore overrides the whole tiered store (useful for integration
 	// tests); Keyring overrides just the keyring backend.
@@ -285,11 +289,19 @@ func New(cfg Config) (Provider, error) {
 			tokenHTTP:   &http.Client{Transport: newBaseTransport(), Timeout: cfg.TokenTimeout},
 			httpTimeout: cfg.HTTPTimeout,
 			scopeMode:   cfg.ScopeMode,
+			prompt:      promptWriterFor(cfg),
 		}, nil
 	default:
 		// Unreachable: ParseAuthProvider validated it above.
 		return nil, fmt.Errorf("%w: %q", ErrUnknownProvider, kind)
 	}
+}
+
+func promptWriterFor(cfg Config) io.Writer {
+	if cfg.PromptWriter != nil {
+		return cfg.PromptWriter
+	}
+	return cfg.Stdout
 }
 
 func positiveDuration(v, fallback time.Duration) time.Duration {

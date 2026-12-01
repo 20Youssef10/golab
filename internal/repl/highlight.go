@@ -7,6 +7,7 @@ import (
 	"github.com/alecthomas/chroma/v2/formatters"
 	"github.com/alecthomas/chroma/v2/lexers"
 	"github.com/alecthomas/chroma/v2/styles"
+	"github.com/mattn/go-runewidth"
 )
 
 // HighlightPython colourises a Python source snippet with chroma using the
@@ -37,13 +38,14 @@ func HighlightPython(code string) string {
 	return out.String()
 }
 
-// visibleRunes counts printable runes ignoring SGR/CSI escape sequences, used
-// to position the cursor after a highlighted redraw.
+// visibleRunes counts terminal columns occupied by printable runes, ignoring
+// SGR/CSI escape sequences. East-Asian wide and combining runes are measured
+// with go-runewidth so cursor positioning matches what the terminal renders.
 func visibleRunes(s string) int {
 	n := 0
 	for i := 0; i < len(s); {
 		if s[i] == 0x1b && i+1 < len(s) && s[i+1] == '[' {
-			end, _ := scanCSI(s, i+2)
+			end := scanCSI(s, i+2)
 			if end <= i {
 				end = i + 2
 			}
@@ -54,12 +56,12 @@ func visibleRunes(s string) int {
 			i++
 			continue
 		}
-		_, size := utf8.DecodeRuneInString(s[i:])
+		r, size := utf8.DecodeRuneInString(s[i:])
 		if size <= 0 {
 			size = 1
 		}
 		i += size
-		n++
+		n += runewidth.RuneWidth(r)
 	}
 	return n
 }

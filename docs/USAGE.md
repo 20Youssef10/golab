@@ -144,7 +144,7 @@ golab wait -s train --for idle
 golab wait --for ready               # default
 ```
 
-`--for` accepts `kernel`, `idle` or `ready` (default `ready`); `--timeout SECONDS` defaults to `300`. It polls the existing readiness checks with a bounded deadline and allocates nothing.
+`--for` accepts `kernel`, `idle` or `ready` (default `ready`); `--timeout SECONDS` defaults to `300`; `--interval` sets the poll interval (default `500ms`). It polls the existing readiness checks with a bounded deadline and allocates nothing.
 
 ## 2. Executing code
 
@@ -247,11 +247,12 @@ golab run --detach --ttl 1h train.py     # --ttl is mandatory
 golab jobs                               # status, exit code, duration
 golab logs <ID>                          # remote log
 golab logs <ID> -f --interval 2s --max 30  # bounded follow
+golab logs <ID> -f --until-exit            # follow until the run exits
 ```
 
 The job is a **remote** child process on the VM. There is no local daemon, no keep-alive thread and no WebSocket held open after submission; `jobs`, `logs` and `wait` poll on demand. The VM **stays allocated and billable** until you `golab stop` it.
 
-`--ttl` must be strictly positive (otherwise exit 2). It is written to the VM's `meta.json` and to a small credential-free local manifest and shown by `jobs`. It is now **enforced, not advisory**: the launcher starts a small remote watchdog (own session, `start_new_session=True`) that reads the deadline and a 5-second poll interval from the run metadata. At the deadline it kills the whole process group and records `exit=124` with `ttl-reason=ttl_exceeded`. The watchdog stops the **job**, not the runtime — the VM stays allocated and billable until you `golab stop` it, and a watchdog cannot survive VM reclamation or unassignment. The local manifest can drift from VM reality; a missing remote file is reported as unknown/stale, never as success. Follow mode is bounded by `--interval` × `--max`; remote output is visible only on the next poll. The design, amendment and explicit non-goals are in [ADR-001](adr-001-detached-runs.md). The watchdog is fake-tested; a billable CPU e2e covered `run --detach` + `jobs`/`logs`, but not a deadline expiry (see [CONFORMANCE.md §6](CONFORMANCE.md#6-human-only--external-steps-blocking-done)).
+`--ttl` must be strictly positive (otherwise exit 2) and is rejected on a foreground `run`. Detached runs deliberately reject the flags they cannot honour — `--secret`, `--env-file`, `--lockfile`, `-p`, `--params-file`, `--bundle`, `--out`, `--timeout`, `--json` and `--output-image` — instead of silently dropping them. `--env` precedence matches the foreground path: `--env` flags first, then inline `KEY=VALUE` positionals, so the last assignment wins. It is written to the VM's `meta.json` and to a small credential-free local manifest and shown by `jobs`. It is now **enforced, not advisory**: the launcher starts a small remote watchdog (own session, `start_new_session=True`) that reads the deadline and a 5-second poll interval from the run metadata. At the deadline it kills the whole process group and records `exit=124` with `ttl-reason=ttl_exceeded`. The watchdog stops the **job**, not the runtime — the VM stays allocated and billable until you `golab stop` it, and a watchdog cannot survive VM reclamation or unassignment. The local manifest can drift from VM reality; a missing remote file is reported as unknown/stale, never as success. Follow mode is bounded by `--interval` × `--max` by default; `--until-exit` ignores `--max` and follows until the run's exit file appears (still cancellable with Ctrl-C). Remote output is visible only on the next poll. The design, amendment and explicit non-goals are in [ADR-001](adr-001-detached-runs.md). The watchdog is fake-tested; a billable CPU e2e covered `run --detach` + `jobs`/`logs`, but not a deadline expiry (see [CONFORMANCE.md §6](CONFORMANCE.md#6-human-only--external-steps-blocking-done)).
 
 ### Reproducibility
 
@@ -380,7 +381,7 @@ Both `auth` and `drivemount` are interactive flows that still need a human live 
 | `golab readme` / `golab skill` | Print the bundled project README / agent skill text. Uppercase aliases are hidden. |
 | `golab help [COMMAND]` | Help for a command; unknown names exit 2. |
 | `golab completion bash\|zsh\|fish\|powershell` | Generate shell completion scripts. |
-| `golab version` | `golab 0.4.0 (compatible with google-colab-cli 0.8.x+HEAD)`. |
+| `golab version` | `golab 0.5.0 (compatible with google-colab-cli 0.8.x+HEAD)`. |
 | `golab update [--install] [--verify-only PATH]` | Check GitHub Releases; with `--install`, verify checksums, cosign signature and signed SBOM before replacing the binary. `--verify-only PATH` verifies a **local** artifact (checksum + cosign + SBOM; `--checksums`, `--signature`, `--sbom` override the sibling defaults) without installing anything. |
 | `golab logout` | Clear the local OAuth token, cached proxy tokens and capability probes so you can switch accounts. Under `--auth=adc`, print `gcloud auth application-default revoke` guidance instead. |
 | `golab test-public-api` | *(hidden)* Probe Public and Tunnel API reachability and cache the result. |
@@ -571,58 +572,68 @@ All stdout in the JSON pipeline above is `golab/1` JSON; `[colab] …` progress 
 ## 12. MCP server (`golab-mcp`)
 
 `golab-mcp` is a **separate static binary** that exposes the CLI as a Model
-Context Protocol server. It is not a subcommand of `golab` and is not shipped in
-the release archives yet (see the caveat below).
+Context Protocol server. It ships inside every signed release archive next to
+`golab` (there is no separate MCP archive in v0.5.0).
 
 ```bash
-go install github.com/20Youssef10/golab/cmd/golab-mcp@latest
-
 golab-mcp                                   # stdio transport (default)
 golab-mcp --transport stdio
-golab-mcp --transport http --addr :8080
+golab-mcp --transport http --addr 127.0.0.1:8080 \
+  --auth-token "$(openssl rand -hex 32)"
 golab-mcp --golab-bin /path/to/golab         # binary invoked by tool calls
 ```
 
 | Flag | Default | Meaning |
 |---|---|---|
 | `--transport` | `stdio` | `stdio` for desktop agents, or `http` for streamable HTTP. Any other value exits 2. |
-| `--addr` | `:8080` | HTTP listen address; used only with `--transport http`. |
+| `--addr` | `127.0.0.1:8080` | HTTP listen address; used only with `--transport http`. |
+| `--auth-token` | `GOLAB_MCP_AUTH_TOKEN` | When set, every HTTP request must carry `Authorization: Bearer <token>`. |
+| `--allow-interfaces` | off | Permit a wildcard bind (`0.0.0.0`, `::`, empty host). A wildcard bind also requires `--auth-token`. |
 | `--golab-bin` | `golab` | Path to the `golab` binary that tool calls invoke. A missing binary is a startup warning, not a fatal error: `tools/list` must still work. |
 
 Go's `flag` package accepts both `-flag` and `--flag`; the forms above are
 equivalent. In stdio mode nothing but SDK JSON-RPC is written to stdout — all
 diagnostics go to stderr (`COLAB_DEBUG=1` enables debug logging).
 
-**Tools and safety.** The server exposes 22 allow-listed `colab_*` tools: 15
-read-only (`colab_sessions`, `colab_status`, `colab_usage`, `colab_cost`,
-`colab_ps`, `colab_cat`, `colab_tail`, `colab_grep`, `colab_du`, `colab_find`,
-`colab_logs`, `colab_wait`, `colab_jobs`, `colab_doctor`, `colab_compat`) and 7
-that mutate billable/remote state (`colab_new`, `colab_run`, `colab_exec`,
-`colab_stop`, `colab_reap`, `colab_fetch`, `colab_resume`). There is no shell
-tool, no arbitrary-code tool and no raw-request tool. **Every mutating tool
-requires an explicit `confirm: true` in its arguments**; without it the call
-fails before invoking `golab`. `colab_reap` is dry-run by default — it needs both
-`dry_run: false` and `confirm: true` to delete records. Code for `colab_exec` is
-passed on stdin, never in argv or a shell. Tool errors and output are redacted
-with the same filter as the CLI.
+**Tools and safety.** The server exposes 42 allow-listed `colab_*` tools:
+20 read-only and 22 confirm-gated (some only when a write or billable flag is set). Read-only: `colab_sessions`, `colab_status`,
+`colab_usage`, `colab_cost`, `colab_ps`, `colab_cat`, `colab_tail`,
+`colab_grep`, `colab_du`, `colab_find`, `colab_logs`, `colab_wait`,
+`colab_jobs`, `colab_doctor`, `colab_compat`, `colab_ls`, `colab_budget`,
+`colab_audit`, `colab_state`, `colab_log`, `colab_bundle_verify` (read-only
+unless `env:true`). Mutating/billable: `colab_new`, `colab_run`, `colab_exec`,
+`colab_stop`, `colab_reap`, `colab_fetch`, `colab_resume`, `colab_upload`,
+`colab_download`, `colab_rm`, `colab_restart_kernel`, `colab_env_freeze`,
+`colab_attach`, `colab_sync`, `colab_install`, `colab_drivemount`,
+`colab_detach`, `colab_bundle_record`. There is no shell tool, no
+arbitrary-code tool and no raw-request tool. **Every mutating tool requires an
+explicit `confirm: true`**; without it the call fails before invoking `golab`.
+`colab_reap` and `colab_sync` are dry-run by default; they need both the
+write flag and `confirm: true`. Code for `colab_exec` is passed on stdin, never
+in argv or a shell. Tool inputs publish JSON Schema `enum` constraints for
+closed domains (`gpu`, `tpu`, `ttl_action`, `for`, `action`, `mode`,
+`transport`, `direction`). Tool errors and output are redacted with the same
+filter as the CLI. A CLI `error` event is returned as an `isError` tool result
+that keeps the output preceding it.
 
 **Resources and transport.** Two read-only resources are available:
 `golab://docs/skill` and `golab://docs/usage`. Over HTTP the streamable MCP
-endpoint is `/mcp` (the root `/` is also accepted for client compatibility);
-there is **no** legacy `/sse` endpoint. The implementation uses the official
-[`modelcontextprotocol/go-sdk`](https://github.com/modelcontextprotocol/go-sdk)
-(v1.7.0), which negotiates the protocol version; tests drive both the modern
-handshake and a legacy client requesting `2025-06-18`, confirming the same tool
-list.
+endpoint is `/mcp`; `/healthz` returns 200 for liveness probes and `/` returns a
+404 pointer. There is **no** legacy `/sse` endpoint. The implementation uses the
+official [`modelcontextprotocol/go-sdk`](https://github.com/modelcontextprotocol/go-sdk)
+(v1.7.0), which negotiates the protocol version and applies DNS-rebinding
+protection for loopback binds; tests drive both the modern handshake and a
+legacy client requesting `2025-06-18`.
 
-**Packaging:** as of the v0.4.0 release, `.goreleaser.yaml` builds
-`golab-mcp` alongside `golab` and ships both binaries plus the two Agent Skills
-in every signed archive. `install.sh` / `install.ps1` install both binaries and
-the skills (skip with `--no-skills` / `-NoSkills`); the GHCR image carries them
-too. `golab-mcp` has no separate `update` command — replace it with the next
-signed release archive. `go install …/cmd/golab-mcp@latest` remains available.
-Tool behaviour is covered by fake-backed tests; that is not a claim of live
-Colab proof. See [CONFORMANCE.md §6](CONFORMANCE.md#6-human-only--external-steps-blocking-done).
+**Packaging:** `.goreleaser.yaml` builds `golab-mcp` alongside `golab` and ships
+both binaries plus the two Agent Skills in every signed archive.
+`install.sh` / `install.ps1` install both binaries and the skills (skip with
+`--no-skills` / `-NoSkills`); the GHCR image carries them too. `golab-mcp` has no
+separate `update` command — replace it with the next signed release archive.
+`go install …/cmd/golab-mcp@latest` remains available. Tool behaviour is covered
+by fake-backed tests and argv-level regression tests; that is not a claim of
+live Colab proof. See
+[CONFORMANCE.md §6](CONFORMANCE.md#6-human-only--external-steps-blocking-done).
 
 ## 13. Agent Skills discovery
 

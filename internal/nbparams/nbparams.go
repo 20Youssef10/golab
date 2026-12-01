@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"regexp"
 	"sort"
 	"strconv"
@@ -97,6 +98,17 @@ func pyLiteral(v any, depth int) (string, error) {
 	case uint64:
 		return strconv.FormatUint(x, 10), nil
 	case float64:
+		// strconv emits +Inf/-Inf/NaN, which are not Python literals. YAML's
+		// .inf/.nan and JSON edge cases must become valid float(...) calls.
+		if math.IsInf(x, 1) {
+			return "float('inf')", nil
+		}
+		if math.IsInf(x, -1) {
+			return "float('-inf')", nil
+		}
+		if math.IsNaN(x) {
+			return "float('nan')", nil
+		}
 		return strconv.FormatFloat(x, 'g', -1, 64), nil
 	case []any:
 		parts := make([]string, 0, len(x))

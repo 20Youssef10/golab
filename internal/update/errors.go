@@ -10,7 +10,6 @@ import (
 // Sentinel errors returned by this package. Callers should use errors.Is /
 // errors.As rather than matching strings (docs/03 §5).
 var (
-	ErrDisabled          = errors.New("update checks are disabled")
 	ErrNoRelease         = errors.New("no suitable release found")
 	ErrDowngrade         = errors.New("update would downgrade the installed version")
 	ErrInvalidVersion    = errors.New("invalid version")

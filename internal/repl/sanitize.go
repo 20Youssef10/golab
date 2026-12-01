@@ -281,22 +281,18 @@ func (s *sanitizer) write(dst io.Writer, p []byte) error {
 // scanCSI is the stateless CSI parser used by the highlighter's visibleRunes.
 // The sanitiser itself uses the resumable state machine above; this helper only
 // needs the byte span of a complete CSI in an in-memory highlighted line.
-func scanCSI(s string, start int) (end int, keep bool) {
+func scanCSI(s string, start int) (end int) {
 	i := start
-	keep = true
 	for i < len(s) && s[i] >= 0x30 && s[i] <= 0x3f { // parameter bytes
-		if s[i] == '?' || s[i] == '>' || s[i] == '<' || s[i] == '=' {
-			keep = false
-		}
 		i++
 	}
 	for i < len(s) && s[i] >= 0x20 && s[i] <= 0x2f { // intermediate bytes
 		i++
 	}
 	if i >= len(s) || s[i] < 0x40 || s[i] > 0x7e {
-		return len(s), false // malformed: drop the rest
+		return len(s) // malformed: drop the rest
 	}
-	return i + 1, keep
+	return i + 1
 }
 
 func (s *sanitizer) appendCSI(b byte) {

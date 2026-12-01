@@ -28,6 +28,9 @@ func resumeCommand() *cobra.Command {
 		Args:  noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			d := depsOf(cmd)
+			if err := validateTimeout(timeout); err != nil {
+				return err
+			}
 			if err := validateSessionName(name); err != nil {
 				return err
 			}

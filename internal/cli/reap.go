@@ -4,14 +4,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/20Youssef10/golab/internal/app"
 	"github.com/20Youssef10/golab/internal/logx"
-	"github.com/20Youssef10/golab/internal/platform"
 	"github.com/20Youssef10/golab/internal/state"
 )
 
@@ -134,16 +132,13 @@ func reapCommand() *cobra.Command {
 				return writeReapReport(d, asJSON, &report)
 			}
 			if !dryRun && !assumeYes(cmd) {
-				if !platform.IsStdinTTY() {
-					return usagef("[colab] Refusing to reap without confirmation: stdin is not a TTY. " +
-						"Re-run with --yes (or set COLAB_ASSUME_YES=1) to confirm. Use --dry-run to preview.")
+				ok, err := confirmPrompt(d, fmt.Sprintf("[colab] Unassign %d orphan(s) and prune %d stale local record(s)? [y/N] ",
+					len(report.Orphans), len(eligible)),
+					"Refusing to reap without confirmation: stdin is not a TTY. Re-run with --yes (or set COLAB_ASSUME_YES=1) to confirm. Use --dry-run to preview.")
+				if err != nil {
+					return err
 				}
-				fmt.Fprintf(d.Stderr, "[colab] Unassign %d orphan(s) and prune %d stale local record(s)? [y/N] ",
-					len(report.Orphans), len(eligible))
-				var answer string
-				_, _ = fmt.Fscanln(d.Stdin, &answer)
-				answer = strings.ToLower(strings.TrimSpace(answer))
-				if answer != "y" && answer != "yes" {
+				if !ok {
 					fmt.Fprintln(d.Stderr, "[colab] Aborted.")
 					return nil
 				}

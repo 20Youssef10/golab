@@ -335,7 +335,7 @@ func TestRunNotebookExplainMakesNoPosts(t *testing.T) {
 // buildScriptPayload must surface read failures instead of returning an empty
 // payload that would silently execute as a successful no-op.
 func TestBuildScriptPayloadReadError(t *testing.T) {
-	payload, err := buildScriptPayload(filepath.Join(t.TempDir(), "missing.py"), nil, nil)
+	payload, err := buildScriptPayloadWithSecrets(filepath.Join(t.TempDir(), "missing.py"), nil, nil, nil)
 	if err == nil {
 		t.Fatal("buildScriptPayload returned nil error for an unreadable script")
 	}

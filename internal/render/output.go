@@ -28,6 +28,10 @@ type Output struct {
 type Config struct {
 	// Raw skips Sanitize (the --raw opt-out for advanced users).
 	Raw bool
+	// StreamSanitize is set by RenderAll after wrapping the writers in
+	// SanitizeWriter; Render then skips its per-string pass to avoid
+	// double work (sanitization is idempotent either way).
+	StreamSanitize bool
 	// Markdown enables glamour rendering of text/markdown and text/html.
 	Markdown bool
 	// Width and Theme configure glamour when Markdown is true.
@@ -44,7 +48,7 @@ type Config struct {
 // R-15 sanitiser applied to every untrusted string.
 func Render(stdout, stderr io.Writer, out Output, cfg Config) error {
 	san := func(s string) string {
-		if cfg.Raw {
+		if cfg.Raw || cfg.StreamSanitize {
 			return s
 		}
 		return Sanitize(s)
@@ -61,15 +65,30 @@ func Render(stdout, stderr io.Writer, out Output, cfg Config) error {
 
 	case "display_data", "execute_result", "data":
 		data := out.Data
-		if text := renderTextMime(data, cfg); text != "" {
-			if _, err := io.WriteString(stdout, san(text)); err != nil {
-				return err
-			}
-		}
-		for _, img := range []struct{ mime, format string }{
+		images := []struct{ mime, format string }{
 			{"image/png", "image/png"},
 			{"image/jpeg", "image/jpeg"},
-		} {
+			{"image/gif", "image/gif"},
+		}
+		hasImage := false
+		for _, img := range images {
+			if _, ok := data[img.mime]; ok {
+				hasImage = true
+				break
+			}
+		}
+		if text := renderTextMime(data, cfg); text != "" {
+			// Match the REPL path: when an image is present, suppress the
+			// generic matplotlib/IPython repr that would otherwise duplicate
+			// the visual as a line of text.
+			if !(hasImage && (strings.Contains(text, "<IPython.core.display.Image") ||
+				strings.Contains(text, "<Figure size"))) {
+				if _, err := io.WriteString(stdout, san(text)); err != nil {
+					return err
+				}
+			}
+		}
+		for _, img := range images {
 			v, ok := data[img.mime]
 			if !ok {
 				continue
@@ -105,6 +124,14 @@ func Render(stdout, stderr io.Writer, out Output, cfg Config) error {
 
 // RenderAll renders a batch of outputs in order.
 func RenderAll(stdout, stderr io.Writer, outs []Output, cfg Config) error {
+	// One streaming sanitizer per command keeps scanner state across outputs,
+	// so an escape sequence split over two iopub messages is handled as one
+	// piece instead of being mangled by a stateless per-output pass.
+	if !cfg.Raw && !cfg.StreamSanitize {
+		stdout = SanitizeWriter(stdout)
+		stderr = SanitizeWriter(stderr)
+		cfg.StreamSanitize = true
+	}
 	for _, out := range outs {
 		if err := Render(stdout, stderr, out, cfg); err != nil {
 			return err

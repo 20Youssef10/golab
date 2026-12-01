@@ -92,10 +92,6 @@ func (s *syncWriter) Write(p []byte) (int, error) {
 	return s.w.Write(p)
 }
 
-// inFlight reports writes that have entered Write but not yet left it. Tests
-// use it to prove the monitor was joined before the command returned.
-func (s *syncWriter) inFlight() int64 { return s.active.Load() }
-
 // runCUMonitor joins the sampling goroutine so a run can never leave one behind.
 type runCUMonitor struct {
 	stop     chan struct{}

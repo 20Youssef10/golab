@@ -332,7 +332,7 @@ func TestResolveKeyDefaultScanWarnsOnLoosePrivateKeyPerms(t *testing.T) {
 }
 
 // §4.11: COLAB_TEST_AGENT is a test-only escape hatch. A release-like binary
-// (no "test.v" flag) must ignore it unless COLAB_TESTING=1 opts in explicitly.
+// (no "test.v" flag) must ignore it; COLAB_TESTING must not re-enable it.
 func TestAgentTestEnvGateReleaseBinary(t *testing.T) {
 	t.Setenv("COLAB_TEST_AGENT", "0")
 	t.Setenv("COLAB_TESTING", "")
@@ -346,11 +346,11 @@ func TestAgentTestEnvGateReleaseBinary(t *testing.T) {
 	t.Cleanup(func() { flag.CommandLine = original })
 
 	if suppressAgentForTest() {
-		t.Error("release-like binary honoured COLAB_TEST_AGENT=0 without COLAB_TESTING=1")
+		t.Error("release-like binary honoured COLAB_TEST_AGENT=0")
 	}
 	t.Setenv("COLAB_TESTING", "1")
-	if !suppressAgentForTest() {
-		t.Error("COLAB_TESTING=1 must opt in to the test-only agent control")
+	if suppressAgentForTest() {
+		t.Error("COLAB_TESTING=1 must not re-enable the test-only agent control in a release binary")
 	}
 }
 

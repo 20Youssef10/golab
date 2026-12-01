@@ -76,9 +76,6 @@ func WithRenderer(r Renderer) Option { return func(o *options) { o.renderer = r 
 // images are written to a temporary file (matching upstream).
 func WithOutputImage(path string) Option { return func(o *options) { o.outputImage = path } }
 
-// WithBanner enables or disables the interactive startup banner.
-func WithBanner(on bool) Option { return func(o *options) { o.banner = on } }
-
 // WithLogger sets the logger used for non-fatal diagnostics; nil uses logx.Logger().
 func WithLogger(l *slog.Logger) Option { return func(o *options) { o.log = l } }
 

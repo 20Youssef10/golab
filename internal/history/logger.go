@@ -1,15 +1,14 @@
 package history
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -20,21 +19,12 @@ import (
 	"github.com/20Youssef10/golab/internal/state"
 )
 
-// Logger is a per-session JSONL event log. Construct one with New (default
-// history dir) or NewAt (explicit dir, useful for tests and --config).
+// Logger is a per-session JSONL event log. Construct one with NewAt (an
+// explicit dir, useful for tests and --config).
 type Logger struct {
 	dir  string
 	name string
 	path string
-}
-
-// New returns a logger for name in the platform history directory.
-func New(name string) (*Logger, error) {
-	dir, err := platform.HistoryDir()
-	if err != nil {
-		return nil, err
-	}
-	return NewAt(dir, name)
 }
 
 // NewAt returns a logger for name under dir, creating the directory if
@@ -80,8 +70,10 @@ func (l *Logger) Append(eventType string, payload any) error {
 	return l.AppendContext(ctx, eventType, payload)
 }
 
-// AppendContext adds one event, locking across processes and rewriting the
-// log atomically (temp file, fsync, rename) like internal/state.
+// AppendContext adds one event under the cross-process lock. The log is
+// append-only: each event is a single write to the existing file followed by
+// fsync, so a long session costs O(1) per event instead of rewriting the whole
+// history (the previous implementation was O(n²) over a session).
 func (l *Logger) AppendContext(ctx context.Context, eventType string, payload any) error {
 	body, err := redactedPayload(payload)
 	if err != nil {
@@ -93,13 +85,72 @@ func (l *Logger) AppendContext(ctx context.Context, eventType string, payload an
 		Payload:   body,
 	}
 	return l.locked(ctx, func() error {
-		events, err := readHistory(l.path)
-		if err != nil {
+		if err := ensureAppendable(l.path); err != nil {
 			return err
 		}
-		events = append(events, event)
-		return writeHistory(l.path, events)
+		return appendHistory(l.path, event)
 	})
+}
+
+// ensureAppendable refuses to extend a file whose tail is corrupt. It inspects
+// only the last 64 KiB, so the O(1) append cost is preserved even for very
+// long logs; earlier corruption is surfaced by Read, while this check prevents
+// an append from silently concatenating onto a truncated line.
+func ensureAppendable(path string) error {
+	f, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	const window = 64 << 10
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if info.Size() == 0 {
+		return nil
+	}
+	offset := int64(0)
+	if info.Size() > window {
+		offset = info.Size() - window
+	}
+	if _, err := f.Seek(offset, io.SeekStart); err != nil {
+		return err
+	}
+	tail, err := io.ReadAll(f)
+	if err != nil {
+		return err
+	}
+	if offset > 0 {
+		// Drop the first, possibly partial, line.
+		if i := bytes.IndexByte(tail, '\n'); i >= 0 {
+			tail = tail[i+1:]
+		} else {
+			tail = nil
+		}
+	}
+	if len(tail) == 0 {
+		return nil
+	}
+	if tail[len(tail)-1] != '\n' {
+		return fmt.Errorf("%w: %s: last line is incomplete", ErrCorrupt, path)
+	}
+	lines := bytes.Split(tail, []byte("\n"))
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := bytes.TrimSpace(lines[i])
+		if len(line) == 0 {
+			continue
+		}
+		var event Event
+		if err := json.Unmarshal(line, &event); err != nil {
+			return fmt.Errorf("%w: %s: last line is malformed: %w", ErrCorrupt, path, err)
+		}
+		break
+	}
+	return nil
 }
 
 // Read returns all events in chronological order. It uses a 10 s lock
@@ -169,56 +220,41 @@ func readHistory(path string) ([]Event, error) {
 	if err != nil {
 		return nil, err
 	}
-	scan := bufio.NewScanner(bytes.NewReader(b))
-	scan.Buffer(make([]byte, 64*1024), 16*1024*1024)
+	lines := bytes.Split(b, []byte("\n"))
 	var out []Event
-	lineNo := 0
-	for scan.Scan() {
-		lineNo++
-		line := bytes.TrimSpace(scan.Bytes())
+	for i, raw := range lines {
+		line := bytes.TrimSpace(raw)
 		if len(line) == 0 {
 			continue
 		}
 		var event Event
 		if err := json.Unmarshal(line, &event); err != nil {
-			return nil, fmt.Errorf("%w: %s:%d: %w", ErrCorrupt, path, lineNo, err)
+			// A crash between write and fsync can leave a partial final line.
+			// Ignore only that case (last line, no trailing newline); any
+			// other corruption is still reported loudly.
+			if i == len(lines)-1 && !bytes.HasSuffix(b, []byte("\n")) {
+				break
+			}
+			return nil, fmt.Errorf("%w: %s:%d: %w", ErrCorrupt, path, i+1, err)
 		}
 		out = append(out, event)
-	}
-	if err := scan.Err(); err != nil {
-		return nil, err
 	}
 	return out, nil
 }
 
-func writeHistory(path string, events []Event) error {
-	var buf bytes.Buffer
-	for _, event := range events {
-		b, err := json.Marshal(event)
-		if err != nil {
-			return err
-		}
-		buf.Write(b)
-		buf.WriteByte('\n')
-	}
-	return atomicWrite(path, buf.Bytes())
-}
-
-// atomicWrite writes to a temp file in the same directory, fsyncs, keeps a
-// .bak of the last good file and renames into place (docs/03 ADR-004).
-func atomicWrite(path string, data []byte) error {
-	dir := filepath.Dir(path)
-	f, err := os.CreateTemp(dir, ".golab-history-tmp-*")
+// appendHistory appends one JSON line and fsyncs it. The caller holds the
+// cross-process lock, so concurrent appends cannot interleave partial lines.
+func appendHistory(path string, event Event) error {
+	b, err := json.Marshal(event)
 	if err != nil {
 		return err
 	}
-	tmp := f.Name()
-	defer func() { _ = os.Remove(tmp) }()
-	if err := f.Chmod(0o600); err != nil {
-		_ = f.Close()
+	b = append(b, '\n')
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
 		return err
 	}
-	if _, err := f.Write(data); err != nil {
+	if _, err := f.Write(b); err != nil {
 		_ = f.Close()
 		return err
 	}
@@ -226,15 +262,5 @@ func atomicWrite(path string, data []byte) error {
 		_ = f.Close()
 		return err
 	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	if _, err := os.Stat(path); err == nil && runtime.GOOS != "windows" {
-		_ = os.Link(path, path+".bak")
-		_ = platform.MakePrivate(path + ".bak")
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		return err
-	}
-	return platform.MakePrivate(path)
+	return f.Close()
 }

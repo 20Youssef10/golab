@@ -105,8 +105,8 @@ func runAutomation(ctx context.Context, d *app.Deps, spec automationSpec) error 
 	reader := bufio.NewReader(d.Stdin)
 	var renderErr error
 	opts := runtime.ExecOptions{
-		IdleTimeout: spec.timeout,
-		AllowStdin:  spec.allowStdin,
+		IdleTimeout: spec.timeout, StoreHistory: runtime.StoreHistoryDisabled(),
+		AllowStdin: spec.allowStdin,
 		OnOutput: func(o runtime.Output) {
 			if e := renderOne(d, o, ""); e != nil && renderErr == nil {
 				renderErr = e

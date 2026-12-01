@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -68,9 +69,7 @@ func ResolveKeyWithWriter(identity string, warn io.Writer) (KeyMaterial, error) 
 	// Agent keys come before key files, matching ADR-005.
 	if signers := agentSigners(); len(signers) > 0 {
 		line := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(signers[0].PublicKey())))
-		typ, err := PublicKeyType(line)
-		if err == nil {
-			_ = typ
+		if _, err := PublicKeyType(line); err == nil {
 			return KeyMaterial{PublicLine: line, Source: "agent", Signers: signers}, nil
 		}
 	}
@@ -329,12 +328,23 @@ func sshReadString(b []byte, off *int) ([]byte, error) {
 // agentSignersHook is a test seam; production code always leaves it nil.
 var agentSignersHook func() []ssh.Signer
 
+// agentSignersOnce caches the agent connection for the process lifetime.
+// ResolveKey may ask for agent signers up to three times per call; dialing
+// SSH_AUTH_SOCK each time leaked one descriptor per call. OpenSSH itself
+// keeps one connection open, and the agent's key set does not change during
+// a single CLI invocation.
+var (
+	agentSignersOnce   sync.Once
+	agentSignersCached []ssh.Signer
+)
+
 // suppressAgentForTest reports whether the test-only COLAB_TEST_AGENT control
-// is active. It requires a Go test binary ("test.v") or an explicit
-// COLAB_TESTING=1 opt-in: an ambient environment variable must not be able to
-// flip agent behaviour in a release binary (§4.11).
+// is active. It requires a Go test binary ("test.v"): an ambient environment
+// variable must not be able to flip agent behaviour in a release binary
+// (§4.11). COLAB_TESTING is deliberately not an escape hatch here, matching
+// allowedTokenURI's release-build-only rule.
 func suppressAgentForTest() bool {
-	if flag.CommandLine.Lookup("test.v") == nil && os.Getenv("COLAB_TESTING") != "1" {
+	if flag.CommandLine.Lookup("test.v") == nil {
 		return false
 	}
 	return os.Getenv("COLAB_TEST_AGENT") == "0"
@@ -347,6 +357,11 @@ func agentSigners() []ssh.Signer {
 	if suppressAgentForTest() {
 		return nil
 	}
+	agentSignersOnce.Do(func() { agentSignersCached = dialAgentSigners() })
+	return agentSignersCached
+}
+
+func dialAgentSigners() []ssh.Signer {
 	var out []ssh.Signer
 	for _, s := range systemAgentSigners() {
 		line := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(s.PublicKey())))

@@ -33,7 +33,6 @@ type Release struct {
 	Checksum     string
 	SignatureURL string
 	SBOMURL      string
-	PublishedAt  time.Time
 }
 
 // Config carries the pinned release source and the caller-owned state needed
@@ -71,11 +70,10 @@ type githubAsset struct {
 }
 
 type githubRelease struct {
-	TagName     string        `json:"tag_name"`
-	HTMLURL     string        `json:"html_url"`
-	PublishedAt time.Time     `json:"published_at"`
-	Prerelease  bool          `json:"prerelease"`
-	Assets      []githubAsset `json:"assets"`
+	TagName    string        `json:"tag_name"`
+	HTMLURL    string        `json:"html_url"`
+	Prerelease bool          `json:"prerelease"`
+	Assets     []githubAsset `json:"assets"`
 }
 
 // Check performs a throttled release check. The returned boolean reports
@@ -146,16 +144,19 @@ func Check(ctx context.Context, cfg Config) (*Release, bool, error) {
 			ErrMissingSBOM, asset.Name, gr.TagName)
 	}
 
-	checksum, err := fetchChecksum(ctx, cfg, checksumAsset.BrowserDownloadURL, asset.Name)
-	if err != nil {
-		return nil, true, err
-	}
-
 	version := strings.TrimPrefix(gr.TagName, "v")
 	if !shouldOffer(version, cfg.CurrentVersion, gr.Prerelease || isPrerelease(version)) {
 		cfg.logger().Debug("no newer release to offer",
 			slog.String("tag", gr.TagName), slog.String("current", cfg.CurrentVersion))
 		return nil, true, nil
+	}
+
+	// Only now, knowing the release will be offered, fetch its checksum. The
+	// previous order paid a round-trip on every throttled "already current"
+	// check.
+	checksum, err := fetchChecksum(ctx, cfg, checksumAsset.BrowserDownloadURL, asset.Name)
+	if err != nil {
+		return nil, true, err
 	}
 
 	rel := &Release{
@@ -165,7 +166,6 @@ func Check(ctx context.Context, cfg Config) (*Release, bool, error) {
 		Checksum:     checksum,
 		SignatureURL: signatureAsset.BrowserDownloadURL,
 		SBOMURL:      sbomAsset.BrowserDownloadURL,
-		PublishedAt:  gr.PublishedAt,
 	}
 	cfg.logger().Debug("release available",
 		slog.String("tag", rel.Tag), slog.String("current", cfg.CurrentVersion))

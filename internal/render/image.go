@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"image"
+	_ "image/gif"  // register GIF dimension decoding
 	_ "image/jpeg" // register JPEG dimension decoding
 	_ "image/png"  // register PNG dimension decoding
 	"io"
@@ -52,6 +53,11 @@ func imageFormatFor(format string) (imageFormat, error) {
 		return imageFormat{kitty: "100", ext: "png"}, nil
 	case "jpeg", "jpg":
 		return imageFormat{kitty: "99", ext: "jpeg"}, nil
+	case "gif":
+		// The Kitty graphics protocol has no GIF transfer type; iTerm2 and the
+		// file fallback still render it. An empty kitty value means "skip the
+		// inline escape sequence" rather than "reject the image".
+		return imageFormat{ext: "gif"}, nil
 	default:
 		return imageFormat{}, fmt.Errorf("render: unsupported image format %q", format)
 	}
@@ -89,7 +95,7 @@ func ImageWithConfig(w io.Writer, data []byte, format string, cfg ImageConfig) e
 	}
 	protocol := negotiateImageProtocol(cfg, isTTY, env)
 	oversize, reason := imageExceedsCaps(data, cfg)
-	if protocol != "none" && !oversize {
+	if protocol != "none" && !oversize && fmtInfo.kitty != "" {
 		var buf bytes.Buffer
 		switch protocol {
 		case "iterm2":

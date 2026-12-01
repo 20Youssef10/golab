@@ -1,13 +1,19 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
+	"strings"
 
 	"github.com/spf13/cobra"
 
+	"github.com/20Youssef10/golab/internal/app"
 	"github.com/20Youssef10/golab/internal/budget"
 	"github.com/20Youssef10/golab/internal/colabapi"
+	"github.com/20Youssef10/golab/internal/logx"
 )
 
 // NewBudgetCommand reports an advisory compute-unit budget decision. It only
@@ -17,11 +23,15 @@ func NewBudgetCommand() *cobra.Command {
 	var maxBalance, maxHourly float64
 	var enforce, asJSON bool
 	cmd := &cobra.Command{
-		Use:   "budget",
-		Short: "Show an advisory compute-unit budget decision (no allocation)",
-		Args:  noArgs,
+		Use:         "budget",
+		Annotations: map[string]string{noTTLEnforcementAnnotation: "true"},
+		Short:       "Show an advisory compute-unit budget decision (no allocation)",
+		Args:        noArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			d := depsOf(cmd)
+			if profile == "" && strings.TrimSpace(profileName) != "" {
+				return usagef("[colab] budget: --profile-name requires --profile.")
+			}
 			policy := budget.Policy{
 				MaxBalance: maxBalance, MaxHourly: maxHourly, Enforce: enforce,
 			}
@@ -85,3 +95,84 @@ func NewBudgetCommand() *cobra.Command {
 
 // RegisterBudgetCommands adds `budget` to the root command tree.
 func RegisterBudgetCommands(root *cobra.Command) { root.AddCommand(NewBudgetCommand()) }
+
+// budgetCheckFn is the decision hook used by guardBudget. The policy is a
+// pointer so a test can inject `--enforce` into the same value the guard uses
+// to choose denial over an advisory. Production delegates to budget.Check.
+var budgetCheckFn = func(ctx context.Context, usage *colabapi.Consumption, policy *budget.Policy) (budget.Decision, error) {
+	return budget.Check(ctx, usage, *policy)
+}
+
+// guardBudget applies an OPTIONAL golab.yaml profile before a billable call.
+// Without a profile it is a no-op; with one it is advisory unless the profile
+// sets enforce: true. Thresholds are compute units only — no dollar prices are
+// invented. Auth/network failures are reported by the real command, not here.
+func guardBudget(ctx context.Context, d *app.Deps, cmd *cobra.Command) error {
+	if cmd == nil || explainRequested(cmd) {
+		return nil
+	}
+	path := os.Getenv("GOLAB_BUDGET_FILE")
+	if path == "" {
+		path = "golab.yaml"
+	}
+	policy, err := budget.LoadProfile(ctx, path, budgetProfileName(cmd))
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, budget.ErrProfileNotFound) {
+		return nil
+	}
+	if err != nil {
+		return exitf(2, "[colab] invalid budget profile: %s", logx.Redact(err.Error()))
+	}
+	return guardBudgetWithPolicy(ctx, d, policy)
+}
+
+// budgetProfileName resolves the profile the guard loads. The persistent flag
+// already defaults to GOLAB_BUDGET_PROFILE (or "default"), so an explicit flag
+// wins over the environment. Commands invoked without the root flag (for
+// example, unit calls with a bare cobra command) fall back to the environment
+// and then to "default", preserving the historical behaviour.
+func budgetProfileName(cmd *cobra.Command) string {
+	if cmd != nil && cmd.Root() != nil {
+		if v, err := cmd.Root().PersistentFlags().GetString("budget-profile"); err == nil && strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return envOr("GOLAB_BUDGET_PROFILE", "default")
+}
+
+// guardBudgetWithPolicy applies a resolved policy before a billable call. The
+// policy is passed in so the usage-unavailable behaviour can be tested with an
+// injected Enforce value without depending on profile parsing.
+func guardBudgetWithPolicy(ctx context.Context, d *app.Deps, policy budget.Policy) error {
+	client, err := d.ColabClient(ctx)
+	if err != nil {
+		return budgetUsageUnavailable(policy, err)
+	}
+	// Tier 1 item 3: every ccu-info fetch is sampled into the private ledger.
+	usage, err := sampleCCU(ctx, d, client, "guard")
+	if err != nil {
+		return budgetUsageUnavailable(policy, err)
+	}
+	decision, err := budgetCheckFn(ctx, usage, &policy)
+	if err != nil {
+		return exitf(1, "[colab] budget check: %s", logx.Redact(err.Error()))
+	}
+	if decision.Allowed {
+		return nil
+	}
+	msg := strings.Join(decision.Reasons, "; ")
+	if policy.Enforce {
+		return exitf(1, "[colab] budget guard: %s", msg)
+	}
+	fmt.Fprintf(d.Stderr, "[colab] budget advisory: %s\n", msg)
+	return nil
+}
+
+// budgetUsageUnavailable fails closed when an enforced guard cannot read
+// ccu-info: an unknown balance is never permission to allocate. Advisory mode
+// keeps the historical silent no-op.
+func budgetUsageUnavailable(policy budget.Policy, err error) error {
+	if !policy.Enforce {
+		return nil
+	}
+	return exitf(1, "[colab] budget guard: usage unavailable: %s", logx.Redact(err.Error()))
+}

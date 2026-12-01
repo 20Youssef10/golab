@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	goruntime "runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -221,12 +220,9 @@ func TestConcurrentAppendAtomic(t *testing.T) {
 		}
 		seen[key] = true
 	}
-	// .bak uses hard links and is intentionally skipped on Windows.
-	if goruntime.GOOS != "windows" {
-		if _, err := os.Stat(l.Path() + ".bak"); err != nil {
-			t.Errorf("no .bak of last good file: %v", err)
-		}
-	}
+	// Append-only history deliberately keeps no .bak: each event is one
+	// fsynced line, and the cross-process lock prevents interleaving. A crash
+	// can only leave a trailing partial line, which readHistory ignores.
 }
 
 // Ports the D-2 path-traversal regression of docs/01 §10 (names come straight

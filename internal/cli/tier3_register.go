@@ -54,6 +54,11 @@ func addDetachToRun(root *cobra.Command) {
 	original := run.RunE
 	run.RunE = func(cmd *cobra.Command, args []string) error {
 		if !detach {
+			// --ttl is only meaningful for a detached run. Ignoring it
+			// silently would let a user believe a job has a deadline.
+			if cmd.Flags().Changed("ttl") {
+				return usagef("[colab] --ttl is only valid with --detach; a foreground run ends when the script does.")
+			}
 			return original(cmd, args)
 		}
 		// --max-cu/--enforce sample CU in the foreground run loop. A detached
@@ -64,6 +69,18 @@ func addDetachToRun(root *cobra.Command) {
 		}
 		if cmd.Flags().Changed("enforce") {
 			return usagef("[colab] --enforce applies to foreground runs only (it acts on --max-cu); it has no effect with --detach.")
+		}
+		// These flags are implemented by the foreground execution loop only.
+		// Accepting and dropping them would make the submitted job silently
+		// differ from what the user asked for, so refuse them loudly.
+		for _, name := range []string{"secret", "env-file", "lockfile", "param", "params-file", "bundle", "out", "timeout", "json", "output-image"} {
+			if cmd.Flags().Changed(name) {
+				flag := "--" + name
+				if name == "param" {
+					flag = "-p/--param"
+				}
+				return usagef("[colab] %s is not supported by 'golab run --detach'; remove it or drop --detach.", flag)
+			}
 		}
 		return runDetached(cmd, args, ttl)
 	}

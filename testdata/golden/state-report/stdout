@@ -1,0 +1,11 @@
+{
+  "path": "<TMPDIR>",
+  "from": 0,
+  "to": 1,
+  "sessions": 0,
+  "would_write": true,
+  "applied": false,
+  "notes": [
+    "dry run: no changes made"
+  ]
+}

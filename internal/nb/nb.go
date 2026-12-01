@@ -282,6 +282,11 @@ func Parse(data []byte) (*Notebook, error) {
 	if err := json.Unmarshal(data, &n); err != nil {
 		return nil, err
 	}
+	// nbformat v3 (worksheets) has a different cell schema. Without this check
+	// it unmarshals into zero cells and the CLI silently executes nothing.
+	if n.NBFormat != 4 {
+		return nil, fmt.Errorf("nb: unsupported nbformat %d.%d (only v4.x is supported; convert the notebook with nbformatupgrade)", n.NBFormat, n.NBFormatMinor)
+	}
 	return &n, nil
 }
 

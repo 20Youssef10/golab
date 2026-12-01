@@ -66,6 +66,10 @@ type Config struct {
 	Account string
 	// ConfigDir overrides the config directory (normally platform.ConfigDir()).
 	ConfigDir string
+
+	// PromptWriter redirects the interactive OAuth code prompt. The CLI
+	// sets it to stderr for structured output so stdout stays byte-clean.
+	PromptWriter io.Writer
 }
 
 // Deps is the set of dependencies shared by all CLI commands.
@@ -203,6 +207,7 @@ func New(ctx context.Context, cfg Config) (*Deps, error) {
 		Stdin:                 os.Stdin,
 		Stdout:                os.Stdout,
 		Stderr:                os.Stderr,
+		PromptWriter:          cfg.PromptWriter,
 		Logger:                logx.Logger(),
 	})
 	if err != nil {
@@ -357,14 +362,24 @@ func (d *Deps) RuntimeFor(ctx context.Context, s *state.Session) (runtime.Kernel
 	})
 }
 
-// ContentsFor returns a Contents API client for the session's data plane.
+// ContentsFor returns a Contents API client for the session's data plane. A
+// token refresher is wired so a chunked upload that outlives the proxy token
+// picks up a renewed one from GetSession instead of failing mid-flight
+// (upstream PR #272 parity; the machinery existed but was never connected).
 func (d *Deps) ContentsFor(s *state.Session) (contents.Client, error) {
+	name := s.Name
 	return contents.New(contents.Config{
-		BaseURL:     s.URL,
-		Token:       s.Token,
-		HTTPClient:  d.Config.ContentsHTTPClient,
-		ClientAgent: version.ClientAgent(),
-		Logger:      d.Log,
+		BaseURL:    s.URL,
+		Token:      s.Token,
+		HTTPClient: d.Config.ContentsHTTPClient,
+		Logger:     d.Log,
+		RefreshToken: func(ctx context.Context) (contents.RefreshInfo, error) {
+			refreshed, err := d.GetSession(ctx, name)
+			if err != nil {
+				return contents.RefreshInfo{}, err
+			}
+			return contents.RefreshInfo{Token: refreshed.Token, BaseURL: refreshed.URL}, nil
+		},
 	})
 }
 

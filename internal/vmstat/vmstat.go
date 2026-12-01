@@ -113,30 +113,44 @@ _emit({"processes": _procs(), "gpu": _gpu(), "memory": _mem(), "disk": _disk()})
 }
 
 // BuildTailCode implements server-side tail. "initial" reads the last n lines
-// and reports the current size as the offset; follow-up calls use `tail -c
-// +offset+1` so only new bytes are transferred. Output is capped at 1 MiB.
+// and reports the current size as the offset; follow-up calls read exactly the
+// byte range [offset, size) captured before the read, so bytes appended during
+// the read are neither skipped nor duplicated. Output is capped at 1 MiB.
 //
 // NOTE: this is NOT byte-perfect under log rotation: if a file is truncated or
-// replaced between polls the byte offset may point past the new end (skipping
-// early lines) or re-read unrelated bytes. Detecting rotation robustly needs
-// inode tracking, which the single cheap execution per interval cannot provide.
+// replaced between polls the byte offset may point past the new end. That case
+// is detected (offset > size) and the read restarts from byte zero.
 func BuildTailCode(path string, n int, offset int64, initial bool) string {
 	payload := map[string]any{"path": vmAbsPath(path), "n": n, "offset": offset, "initial": initial}
 	return pyPrelude + pyPayload(payload) + `
 p = _PAYLOAD
 path = p["path"]; n = int(p["n"]); offset = int(p["offset"]); initial = bool(p["initial"])
-def _size():
+try:
+    size = os.path.getsize(path)
+except OSError:
+    size = -1
+chunk = ""
+err = ""
+if size >= 0:
     try:
-        return os.path.getsize(path)
-    except OSError:
-        return -1
-if initial:
-    rc, out, err = _run(["tail", "-n", str(n), path])
-else:
-    start = offset + 1 if offset > 0 else 1
-    rc, out, err = _run(["tail", "-c", "+" + str(start), path])
-chunk = out[:1048576]
-_emit({"offset": _size(), "chunk": chunk, "exists": _size() >= 0, "error": err.strip() if rc != 0 else ""})
+        with open(path, "rb") as f:
+            if initial:
+                start = max(0, size - 1048576)
+                f.seek(start)
+                data = f.read(size - start)
+                lines = data.splitlines()
+                if start > 0 and lines:
+                    lines = lines[1:]
+                chunk = b"\n".join(lines[-n:]).decode("utf-8", "replace")
+            else:
+                start = offset if offset > 0 else 0
+                if start > size:
+                    start = 0
+                f.seek(start)
+                chunk = f.read(size - start).decode("utf-8", "replace")
+    except OSError as e:
+        err = type(e).__name__
+_emit({"offset": size, "chunk": chunk[:1048576], "exists": size >= 0, "error": err})
 `
 }
 
@@ -335,15 +349,49 @@ type FetchResult struct {
 }
 
 // ExtractJSON returns the payload between the envelope markers, tolerating
-// warnings before/after the markers. The last closing marker is used so a
-// warning containing the begin token cannot truncate a valid payload.
+// warnings before/after the markers. Markers must occupy a whole line: a user
+// cell that merely prints the ASCII token inside a line can no longer spoof a
+// fake envelope. The last closing marker is used so a warning containing the
+// begin token cannot truncate a valid payload.
 func ExtractJSON(out string) (string, error) {
-	i := strings.Index(out, JSONBegin)
-	j := strings.LastIndex(out, JSONEnd)
+	i := indexLine(out, JSONBegin)
+	j := lastIndexLine(out, JSONEnd)
 	if i < 0 || j < 0 || j <= i+len(JSONBegin) {
 		return "", fmt.Errorf("vmstat: missing JSON envelope in kernel output")
 	}
 	return strings.TrimSpace(out[i+len(JSONBegin) : j]), nil
+}
+
+// indexLine reports the offset of marker only when it starts a line.
+func indexLine(s, marker string) int {
+	for from := 0; ; {
+		i := strings.Index(s[from:], marker)
+		if i < 0 {
+			return -1
+		}
+		i += from
+		if i == 0 || s[i-1] == '\n' {
+			return i
+		}
+		from = i + 1
+	}
+}
+
+// lastIndexLine reports the offset of the last marker that starts a line.
+func lastIndexLine(s, marker string) int {
+	for to := len(s); ; {
+		i := strings.LastIndex(s[:to], marker)
+		if i < 0 {
+			return -1
+		}
+		if i == 0 || s[i-1] == '\n' {
+			return i
+		}
+		to = i
+		if to == 0 {
+			return -1
+		}
+	}
 }
 
 func decode(out string, dst any) error {

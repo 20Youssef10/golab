@@ -18,9 +18,10 @@ import (
 func NewAuditCommand() *cobra.Command {
 	var asJSON bool
 	cmd := &cobra.Command{
-		Use:   "audit",
-		Short: "Report credential storage, file modes and cached security state",
-		Args:  noArgs,
+		Use:         "audit",
+		Annotations: map[string]string{noTTLEnforcementAnnotation: "true"},
+		Short:       "Report credential storage, file modes and cached security state",
+		Args:        noArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			d := depsOf(cmd)
 			configDir, err := platform.ConfigDir()

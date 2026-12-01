@@ -992,47 +992,30 @@ func TestDistributionPipelineWiring(t *testing.T) {
 		"formats: [tar.gz]", "formats: [tar.gz, zip]",
 		"scripts/make-skills-archive.sh", "golab-skills.tar.gz",
 		"name_template: checksums.txt",
-		// A second archive publishes golab-mcp on its own, with the same
-		// reproducible build settings and under the shared checksums.txt.
-		"id: mcp-standalone", "ids: [golab-mcp]",
-		`name_template: "golab-mcp_{{ .Version }}_{{ .Os }}_{{ .Arch }}"`,
 	} {
 		if !strings.Contains(goreleaser, needle) {
 			t.Errorf(".goreleaser.yaml is missing %q", needle)
 		}
 	}
-	// The standalone archive must not repack the CLI binary, the skills bundle
-	// or the changelog - only the MCP binary plus LICENSE/NOTICE/README.
-	start := strings.Index(goreleaser, "  - id: mcp-standalone")
-	end := strings.Index(goreleaser, "\nchecksum:")
-	if start < 0 || end < 0 || end <= start {
-		t.Fatal("cannot locate the mcp-standalone archive block")
-	}
-	standalone := goreleaser[start:end]
-	for _, forbidden := range []string{"golab-skills.tar.gz", "CHANGELOG.md", "ids: [golab, golab-mcp]"} {
-		if strings.Contains(standalone, forbidden) {
-			t.Errorf("mcp-standalone archive must not contain %q", forbidden)
-		}
-	}
-	for _, required := range []string{"LICENSE", "NOTICE", "README.md", "goos: windows"} {
-		if !strings.Contains(standalone, required) {
-			t.Errorf("mcp-standalone archive is missing %q", required)
-		}
+	// v0.5.0 removed the redundant standalone golab-mcp archive: every
+	// platform archive already contains both binaries. A second archive set
+	// doubled signatures, SBOMs and checksum lines without a different binary.
+	if strings.Contains(goreleaser, "mcp-standalone") || strings.Contains(goreleaser, "golab-mcp_{{") {
+		t.Error(".goreleaser.yaml still contains the removed standalone MCP archive")
 	}
 	release := read(filepath.Join(".github", "workflows", "release.yml"))
 	for _, needle := range []string{
 		"dist/golab_*.zip", `^golab_.*\.zip$`, "dist/golab_*.zip.sigstore.json",
 		"cosign attest-blob", "sha256sum -c checksums.txt",
-		// The standalone MCP archives must be signed, attested, uploaded and
-		// proved with the same identity as the CLI archives.
-		"mcp_tarballs=(dist/golab-mcp_*.tar.gz)", "mcp_zips=(dist/golab-mcp_*.zip)",
-		`"${mcp_tarballs[@]}"`, `'^golab-mcp_.*\.tar\.gz$'`,
-		`'^golab-mcp_.*\.sbom\.sigstore\.json$'`,
-		"dist/golab-mcp_*.tar.gz.sigstore.json", "dist/golab-mcp_*.sbom.sigstore.json",
 		"cosign verify-blob-attestation",
 	} {
 		if !strings.Contains(release, needle) {
 			t.Errorf("release.yml is missing %q", needle)
+		}
+	}
+	for _, forbidden := range []string{"golab-mcp_", "mcp_tarballs", "mcp_zips"} {
+		if strings.Contains(release, forbidden) {
+			t.Errorf("release.yml still references the removed standalone MCP archive: %q", forbidden)
 		}
 	}
 	// The updater must keep ignoring the hyphenated standalone assets: its

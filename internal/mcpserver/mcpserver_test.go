@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -61,6 +62,10 @@ func runFakeGolab() {
 		os.Exit(1)
 	case "secret":
 		fmt.Fprintln(os.Stdout, fakeSecretDoc)
+	case "errorevent":
+		fmt.Fprintln(os.Stdout, `{"schema":"golab/1","events":[{"type":"output","text":"before failure"},{"type":"error","text":"kernel exploded"}]}`)
+	case "malformed":
+		fmt.Fprintln(os.Stdout, "not json at all")
 	default:
 		fmt.Fprintln(os.Stdout, fakeOKDoc)
 	}
@@ -146,16 +151,25 @@ func call(t *testing.T, cs *mcp.ClientSession, name string, args map[string]any)
 }
 
 var allToolNames = []string{
-	"colab_cat", "colab_compat", "colab_cost", "colab_doctor", "colab_du",
-	"colab_exec", "colab_fetch", "colab_find", "colab_grep", "colab_install_mcp",
-	"colab_install_skills", "colab_jobs", "colab_logs", "colab_new", "colab_ps",
-	"colab_reap", "colab_resume", "colab_run", "colab_sessions", "colab_status",
-	"colab_stop", "colab_tail", "colab_update", "colab_usage", "colab_wait",
+	"colab_attach", "colab_audit", "colab_bundle_record", "colab_bundle_verify",
+	"colab_budget", "colab_cat", "colab_compat", "colab_cost", "colab_detach",
+	"colab_doctor", "colab_download", "colab_drivemount", "colab_du",
+	"colab_env_freeze", "colab_exec", "colab_fetch",
+	"colab_find", "colab_grep", "colab_install", "colab_install_mcp",
+	"colab_install_skills", "colab_jobs", "colab_log", "colab_ls", "colab_logs",
+	"colab_new", "colab_ps", "colab_reap", "colab_restart_kernel", "colab_resume",
+	"colab_rm", "colab_run", "colab_sessions", "colab_state", "colab_status",
+	"colab_stop", "colab_sync", "colab_tail", "colab_update", "colab_upload",
+	"colab_usage", "colab_wait",
 }
 
 var confirmGated = []string{
-	"colab_exec", "colab_fetch", "colab_install_mcp", "colab_install_skills",
-	"colab_new", "colab_reap", "colab_resume", "colab_run", "colab_stop", "colab_update",
+	"colab_attach", "colab_bundle_record", "colab_bundle_verify", "colab_detach",
+	"colab_env_freeze", "colab_exec", "colab_fetch", "colab_install",
+	"colab_install_mcp", "colab_install_skills", "colab_new", "colab_reap",
+	"colab_restart_kernel", "colab_resume", "colab_rm", "colab_run", "colab_stop",
+	"colab_sync", "colab_update", "colab_upload", "colab_download",
+	"colab_drivemount",
 }
 
 func minimalArgs(name string) map[string]any {
@@ -182,6 +196,28 @@ func minimalArgs(name string) map[string]any {
 		return map[string]any{"agents": []any{"opencode"}, "mode": "auto", "dry_run": false, "golab_bin": "/bin/golab-mcp"}
 	case "colab_install_skills":
 		return map[string]any{"targets": []any{"unified"}, "dry_run": false}
+	case "colab_bundle_verify":
+		return map[string]any{"manifest": "/tmp/bundle.json", "env": true}
+	case "colab_sync":
+		return map[string]any{"local": "/tmp/local", "remote": "content/remote", "apply": true}
+	case "colab_detach":
+		return map[string]any{"script": "/tmp/sentinel.py"}
+	case "colab_bundle_record":
+		return map[string]any{"out": "/tmp/bundle.json"}
+	case "colab_upload":
+		return map[string]any{"local": "/tmp/local", "remote": "content/remote"}
+	case "colab_download":
+		return map[string]any{"remote": "content/remote", "local": "/tmp/local"}
+	case "colab_rm":
+		return map[string]any{"path": "content/a.txt"}
+	case "colab_env_freeze":
+		return map[string]any{"out": "/tmp/lock.txt"}
+	case "colab_attach":
+		return map[string]any{"runtime": "runtimes/r-1"}
+	case "colab_install":
+		return map[string]any{"packages": []any{"requests"}}
+	case "colab_drivemount":
+		return map[string]any{"session": "vm"}
 	default:
 		return map[string]any{"session": "vm"}
 	}
@@ -393,6 +429,193 @@ func TestErrorMapping(t *testing.T) {
 	}
 	if !strings.Contains(body, "REDACTED") || !strings.Contains(body, "boom") {
 		t.Fatalf("unexpected error text: %q", body)
+	}
+}
+
+// TestStringFlagsUseDoubleDash is the regression test for the strFlag defect:
+// every string option must be emitted as --name=value, never as a bare
+// positional. The fake golab accepts any argv, so this asserts the exact argv.
+func TestStringFlagsUseDoubleDash(t *testing.T) {
+	bin, log, _ := fakeGolabBin(t)
+	t.Setenv("FAKE_GOLAB_LOG", log)
+	_, cs := newTestServer(t, bin)
+	for _, tc := range []struct {
+		tool string
+		args map[string]any
+		want []string
+	}{
+		{"colab_status", map[string]any{"session": "vm"}, []string{"--session=vm"}},
+		{"colab_ls", map[string]any{"session": "vm"}, []string{"--session=vm"}},
+		{"colab_log", map[string]any{"session": "vm"}, []string{"--session=vm"}},
+		{"colab_wait", map[string]any{"session": "vm"}, []string{"--session=vm"}},
+		{"colab_tail", map[string]any{"session": "vm", "path": "content/a.txt"}, []string{"--session=vm"}},
+		{"colab_grep", map[string]any{"session": "vm", "pattern": "x", "path": "content/a.txt", "glob": "*.py"}, []string{"--session=vm", "--glob=*.py"}},
+		{"colab_cost", map[string]any{"since": "24h"}, []string{"--since=24h"}},
+		{"colab_doctor", map[string]any{"section": "auth", "timeout": "5s"}, []string{"--section=auth", "--timeout=5s"}},
+	} {
+		t.Run(tc.tool, func(t *testing.T) {
+			if err := os.Remove(log); err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			res := call(t, cs, tc.tool, tc.args)
+			if res.IsError {
+				t.Fatalf("%s: %q", tc.tool, textOf(t, res))
+			}
+			argv, err := os.ReadFile(log)
+			if err != nil {
+				t.Fatalf("%s: read argv log: %v", tc.tool, err)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(string(argv), want) {
+					t.Errorf("%s: argv %q missing %q", tc.tool, string(argv), want)
+				}
+			}
+		})
+	}
+}
+
+// TestErrorEventKeepsPriorOutput verifies that a documented agentout error
+// event is reported as a tool error while the events before it stay readable.
+func TestErrorEventKeepsPriorOutput(t *testing.T) {
+	bin, _, _ := fakeGolabBin(t)
+	t.Setenv("FAKE_GOLAB_MODE", "errorevent")
+	_, cs := newTestServer(t, bin)
+	res := call(t, cs, "colab_sessions", nil)
+	if !res.IsError {
+		t.Fatalf("expected isError for an error event: %q", textOf(t, res))
+	}
+	if body := textOf(t, res); !strings.Contains(body, "kernel exploded") {
+		t.Fatalf("error message missing: %q", body)
+	}
+	structured, err := json.Marshal(res.StructuredContent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(structured) == 0 || !strings.Contains(string(structured), "before failure") {
+		t.Fatalf("prior output dropped: %s", structured)
+	}
+}
+
+// TestMalformedOutputIsNotCalledMalformedForErrorEvents keeps the malformed
+// classification for genuinely broken documents.
+func TestMalformedOutput(t *testing.T) {
+	bin, _, _ := fakeGolabBin(t)
+	t.Setenv("FAKE_GOLAB_MODE", "malformed")
+	_, cs := newTestServer(t, bin)
+	res := call(t, cs, "colab_sessions", nil)
+	if !res.IsError {
+		t.Fatalf("expected isError: %q", textOf(t, res))
+	}
+	if body := textOf(t, res); !strings.Contains(body, "malformed structured output") {
+		t.Fatalf("expected malformed-output classification: %q", body)
+	}
+}
+
+// TestEnumConstraints proves the published JSON Schema carries closed value
+// domains for the options the CLI validates at runtime.
+func TestEnumConstraints(t *testing.T) {
+	bin, _, _ := fakeGolabBin(t)
+	_, cs := newTestServer(t, bin)
+	res, err := cs.ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		tool, field string
+		want        string
+	}{
+		{"colab_new", "gpu", `"T4"`},
+		{"colab_new", "ttl_action", `"warn"`},
+		{"colab_wait", "for", `"idle"`},
+		{"colab_update", "action", `"install"`},
+		{"colab_install_mcp", "mode", `"manual"`},
+		{"colab_sync", "direction", `"both"`},
+	} {
+		tool, err := findTool(res.Tools, tc.tool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		schemaBytes, err := json.Marshal(tool.InputSchema)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var schema struct {
+			Properties map[string]struct {
+				Enum []any `json:"enum"`
+			} `json:"properties"`
+		}
+		if err := json.Unmarshal(schemaBytes, &schema); err != nil {
+			t.Fatal(err)
+		}
+		prop, ok := schema.Properties[tc.field]
+		if !ok || len(prop.Enum) == 0 {
+			t.Fatalf("%s.%s: no enum published (%s)", tc.tool, tc.field, schemaBytes)
+		}
+		found := false
+		for _, v := range prop.Enum {
+			b, _ := json.Marshal(v)
+			if string(b) == tc.want {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("%s.%s enum %v missing %s", tc.tool, tc.field, prop.Enum, tc.want)
+		}
+	}
+}
+
+// TestHTTPAuthAndMounts verifies the streamable HTTP hardening: bearer-token
+// enforcement, loopback-only mount surface, and a health endpoint.
+func TestHTTPAuthAndMounts(t *testing.T) {
+	bin, _, _ := fakeGolabBin(t)
+	srv, err := mcpserver.NewServer(mcpserver.Config{GolabBin: bin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(mcpserver.NewHTTPHandler(srv, mcpserver.HTTPOptions{AuthToken: "s3cret"}))
+	defer ts.Close()
+
+	for _, tc := range []struct {
+		name, path, auth string
+		wantStatus       int
+	}{
+		{"missing-token", "/mcp", "", http.StatusUnauthorized},
+		{"wrong-token", "/mcp", "Bearer nope", http.StatusUnauthorized},
+		{"correct-token", "/mcp", "Bearer s3cret", http.StatusBadRequest},
+		{"root-not-mounted", "/", "", http.StatusNotFound},
+		{"healthz", "/healthz", "", http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req, err := http.NewRequest(http.MethodGet, ts.URL+tc.path, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.auth != "" {
+				req.Header.Set("Authorization", tc.auth)
+			}
+			resp, err := ts.Client().Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = resp.Body.Close() }()
+			if resp.StatusCode != tc.wantStatus {
+				t.Fatalf("%s: status %d want %d", tc.name, resp.StatusCode, tc.wantStatus)
+			}
+		})
+	}
+}
+
+// TestHTTPWildcardRefusal verifies Serve refuses all-interface binds unless
+// explicitly allowed, and always requires a token when they are allowed.
+func TestHTTPWildcardRefusal(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := mcpserver.Serve(ctx, mcpserver.Config{}, "http", "0.0.0.0:0"); err == nil || !strings.Contains(err.Error(), "wildcard") {
+		t.Fatalf("wildcard without opt-in: err = %v", err)
+	}
+	err := mcpserver.Serve(ctx, mcpserver.Config{AllowInterfaces: true}, "http", "0.0.0.0:0")
+	if err == nil || !strings.Contains(err.Error(), "auth-token") {
+		t.Fatalf("wildcard without token: err = %v", err)
 	}
 }
 

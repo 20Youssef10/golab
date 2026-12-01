@@ -192,6 +192,31 @@ func TestVisibleRunesIgnoresANSI(t *testing.T) {
 	}
 }
 
+func TestVisibleRunesCountsCJKWidth(t *testing.T) {
+	// East-Asian wide runes occupy two terminal columns. The previous rune
+	// count under-counted them and drifted the cursor.
+	if got := visibleRunes("你好"); got != 4 {
+		t.Fatalf("visibleRunes(你好) = %d, want 4", got)
+	}
+}
+
+func TestRedrawLeavesCursorAtEndOfLastLine(t *testing.T) {
+	var out bytes.Buffer
+	f := &ttyFrontend{baseFrontend: baseFrontend{out: &out}}
+	redraw := f.makeRedraw(false)
+	redraw("first\nsecond")
+	got := out.String()
+	if !strings.Contains(got, "\r\x1b[J"+ttyPrompt+"first\nsecond") {
+		t.Fatalf("redraw = %q", got)
+	}
+	// A shrinking buffer must move the cursor back up before clearing.
+	out.Reset()
+	redraw("x")
+	if !strings.Contains(out.String(), "\x1b[1A") {
+		t.Fatalf("shrink redraw = %q, want cursor-up", out.String())
+	}
+}
+
 func TestHighlightPython(t *testing.T) {
 	got := HighlightPython("def f():\n    return True\n")
 	if !strings.Contains(got, "\x1b[") {

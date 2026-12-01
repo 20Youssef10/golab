@@ -2,7 +2,7 @@ GO ?= go
 GOLANGCI_LINT ?= golangci-lint
 export CGO_ENABLED=0
 
-.PHONY: all build test vet lint check cross cross-smoke coverage coverage-gate goleak-check fuzz redaction paths clean
+.PHONY: all build test vet lint check cross cross-smoke coverage coverage-gate goleak-check fuzz golden redaction paths clean
 
 all: check build
 
@@ -48,6 +48,11 @@ coverage:
 
 coverage-gate: coverage
 	bash scripts/coverage-gate.sh dist/coverage.out
+
+# Golden output regression net (L3). Requires the host binary; fixtures live
+# under testdata/golden/<scenario>/ and are byte-compared after normalisation.
+golden: build
+	COLAB_BIN=./golab bash scripts/golden.sh
 
 # goleak wiring gate (hard gate; wiring landed in runtime/sshx/repl/update).
 goleak-check:

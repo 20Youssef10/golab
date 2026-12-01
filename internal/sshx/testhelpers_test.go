@@ -5,9 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/pem"
-	"fmt"
 	"os"
-	"strings"
 	"sync"
 	"testing"
 
@@ -60,53 +58,6 @@ func generateEd25519PrivateKeyFile(path string) error {
 		return err
 	}
 	return os.WriteFile(path, pem.EncodeToMemory(block), 0o600)
-}
-
-// parseWindowsCommandLine is a test-only inverse of WindowsProxyCommand,
-// implementing the documented CommandLineToArgvW rules.
-func parseWindowsCommandLine(cmd string) ([]string, error) {
-	var args []string
-	var buf strings.Builder
-	i := 0
-	inQuotes := false
-	for i < len(cmd) {
-		c := cmd[i]
-		switch {
-		case c == '\\':
-			n := 0
-			for i < len(cmd) && cmd[i] == '\\' {
-				n++
-				i++
-			}
-			if i < len(cmd) && cmd[i] == '"' {
-				buf.WriteString(strings.Repeat(`\`, n/2))
-				if n%2 == 1 {
-					buf.WriteByte('"')
-					i++
-				} else {
-					inQuotes = !inQuotes
-					i++
-				}
-			} else {
-				buf.WriteString(strings.Repeat(`\`, n))
-			}
-		case c == '"':
-			inQuotes = !inQuotes
-			i++
-		case (c == ' ' || c == '\t') && !inQuotes:
-			args = append(args, buf.String())
-			buf.Reset()
-			i++
-		default:
-			buf.WriteByte(c)
-			i++
-		}
-	}
-	if inQuotes {
-		return nil, fmt.Errorf("unterminated quote")
-	}
-	args = append(args, buf.String())
-	return args, nil
 }
 
 func sshClientConfigForTest() *ssh.ClientConfig {

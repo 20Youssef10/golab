@@ -76,7 +76,7 @@ func defaultWaitProbe(ctx context.Context, d *app.Deps, s *state.Session, mode s
 			return false, nil
 		}
 		defer k.Close()
-		_, err = k.Execute(ctx, "pass\n", runtime.ExecOptions{IdleTimeout: 5 * time.Second})
+		_, err = k.Execute(ctx, "pass\n", runtime.ExecOptions{IdleTimeout: 5 * time.Second, StoreHistory: runtime.StoreHistoryDisabled()})
 		if err != nil {
 			return false, nil
 		}
@@ -121,6 +121,7 @@ func waitFor(ctx context.Context, d *app.Deps, s *state.Session, mode string, ti
 func waitCommand() *cobra.Command {
 	var name, mode string
 	var timeout float64
+	var interval time.Duration
 	cmd := &cobra.Command{
 		Use:   "wait",
 		Short: "Wait for a session to become kernel/idle/ready (bounded, no allocation)",
@@ -142,8 +143,11 @@ func waitCommand() *cobra.Command {
 			if err != nil {
 				return sessionErr(name, err)
 			}
+			if interval <= 0 {
+				return usagef("[colab] wait: --interval must be positive.")
+			}
 			budget := time.Duration(timeout * float64(time.Second))
-			if err := waitFor(cmd.Context(), d, s, mode, budget, 500*time.Millisecond); err != nil {
+			if err := waitFor(cmd.Context(), d, s, mode, budget, interval); err != nil {
 				return exitCausef(1, err, "[colab] %s", err)
 			}
 			fmt.Fprintf(d.Stdout, "%s ready (for=%s)\n", s.Name, mode)
@@ -153,5 +157,6 @@ func waitCommand() *cobra.Command {
 	cmd.Flags().StringVarP(&name, "session", "s", "", "Session name")
 	cmd.Flags().StringVar(&mode, "for", waitModeReady, "Wait for: kernel, idle or ready")
 	cmd.Flags().Float64Var(&timeout, "timeout", 300, "Maximum seconds to wait")
+	cmd.Flags().DurationVar(&interval, "interval", 500*time.Millisecond, "Poll interval")
 	return cmd
 }

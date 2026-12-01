@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -60,16 +59,6 @@ func stripShebang(body string) string {
 	return ""
 }
 
-// buildScriptPayload produces Python source that runs the script body with
-// python-like sys.argv/__name__ semantics. Every user string is JSON-encoded
-// into a Python literal before being embedded (never string-spliced). A read
-// failure is returned to the caller, which must surface it before allocating
-// a runtime — silently returning an empty payload would run nothing on a
-// billable VM and exit 0.
-func buildScriptPayload(script string, args []string, env []envVar) (string, error) {
-	return buildScriptPayloadWithSecrets(script, args, env, nil)
-}
-
 // buildScriptPayloadWithSecrets is the parity engine shared by plain --env
 // and the Tier-5 --secret/--env-file injectors. Values are always emitted as
 // pyRepr literals; the existing shebang/argv contract is unchanged. [tier5]
@@ -100,15 +89,8 @@ func buildScriptPayloadWithSecrets(script string, args []string, env []envVar, s
 }
 
 func systemExitCode(value string) int {
-	v := strings.TrimSpace(value)
-	if v == "" || v == "None" || v == "0" || v == "'0'" || v == `"0"` {
-		return 0
-	}
-	v = strings.Trim(v, `'"`)
-	if n, err := strconv.Atoi(v); err == nil {
-		return n
-	}
-	return 1
+	code, _, _ := parseSystemExit(value)
+	return code
 }
 
 // exitCodeFromOutputs mirrors CPython's sys.exit conventions.
@@ -260,6 +242,9 @@ func runCommand() *cobra.Command {
 		},
 		RunE: func(cmd *cobra.Command, args []string) (runErr error) {
 			d := depsOf(cmd)
+			if err := validateTimeout(timeout); err != nil {
+				return err
+			}
 			script := args[0]
 			forwarded, inlineEnv := extractInlineEnv(args[1:])
 			envVars, err := parseEnvVars(append(append([]string(nil), env...), inlineEnv...))
@@ -464,7 +449,7 @@ func runCommand() *cobra.Command {
 				}
 			}()
 
-			if _, err := executeTracked(ctx, d, &s, kernel, contentPrelude, runtime.ExecOptions{IdleTimeout: 30 * time.Second}); err != nil {
+			if _, err := executeTracked(ctx, d, &s, kernel, contentPrelude, runtime.ExecOptions{IdleTimeout: 30 * time.Second, StoreHistory: runtime.StoreHistoryDisabled()}); err != nil {
 				var e error
 				reason, e = runErrorReason(d, name, err)
 				return e
@@ -524,6 +509,7 @@ func runCommand() *cobra.Command {
 						reason = "run_failed"
 						return renderErr
 					default:
+						warnTruncated(d, res)
 						if jsonOutput {
 							rec, buildErr := buildCellRecord(res.Outputs, i, cellID, outputImage, red, d.Stderr)
 							if buildErr != nil {

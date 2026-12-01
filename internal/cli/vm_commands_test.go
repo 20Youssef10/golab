@@ -175,8 +175,8 @@ func TestTailNonFollowAndRedaction(t *testing.T) {
 	if len(execs) != 2 {
 		t.Fatalf("executions = %d", len(execs))
 	}
-	if !strings.Contains(execs[1].Code, `"tail"`) {
-		t.Fatalf("tail did not use kernel tail: %s", execs[1].Code)
+	if !strings.Contains(execs[1].Code, "f.seek(start)") {
+		t.Fatalf("tail did not use the byte-range read: %s", execs[1].Code)
 	}
 }
 

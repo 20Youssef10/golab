@@ -178,3 +178,7 @@ func waitForText(t *testing.T, b *syncBuffer, needle string) {
 	}
 	t.Fatalf("did not observe %q in %q", needle, b.String())
 }
+
+// inFlight reports writes that have entered Write but not yet left it.
+// Tests use it to prove the monitor was joined before the command returned.
+func (s *syncWriter) inFlight() int64 { return s.active.Load() }

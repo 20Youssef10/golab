@@ -119,20 +119,3 @@ func TestMatchAssignment(t *testing.T) {
 		}
 	}
 }
-
-// Step 4: the store helper locates a persisted session by runtime name.
-func TestFindByRuntimeName(t *testing.T) {
-	s := newTestStore(t)
-	if err := s.Put(Session{Name: "a", RuntimeName: "runtimes/r-a"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Put(Session{Name: "b", Endpoint: "m-s-b"}); err != nil {
-		t.Fatal(err)
-	}
-	if got, ok := s.FindByRuntimeName("runtimes/r-a"); !ok || got.Name != "a" {
-		t.Fatalf("FindByRuntimeName = %+v, %v", got, ok)
-	}
-	if _, ok := s.FindByRuntimeName("runtimes/r-none"); ok {
-		t.Fatal("unexpected match")
-	}
-}

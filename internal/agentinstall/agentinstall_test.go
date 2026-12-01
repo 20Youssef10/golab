@@ -2,6 +2,7 @@ package agentinstall
 
 import (
 	"encoding/json"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -503,7 +504,7 @@ func TestEmbeddedSkillsMatchRepo(t *testing.T) {
 		if err != nil {
 			t.Fatalf("repo skill %s: %v", rel, err)
 		}
-		got, err := readEmbedded(rel)
+		got, err := fs.ReadFile(SkillsFS(), rel)
 		if err != nil {
 			t.Fatalf("embedded skill %s: %v", rel, err)
 		}

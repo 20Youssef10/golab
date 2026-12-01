@@ -95,14 +95,3 @@ func EnvRetryBackoff() time.Duration {
 	}
 	return time.Duration(v * float64(time.Second))
 }
-
-// ConfigFromEnv returns a Config with the three environment-driven fields
-// populated. Callers may override any field before passing it to New; New also
-// applies the same helpers itself when a field is left at its zero value.
-func ConfigFromEnv() Config {
-	return Config{
-		RequestTimeout: EnvRequestTimeout(),
-		Retries:        EnvAssignRetries(),
-		Backoff:        EnvRetryBackoff(),
-	}
-}

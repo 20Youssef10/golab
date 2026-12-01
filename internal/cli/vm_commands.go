@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
+	"path"
 	"strings"
 	"time"
 
@@ -30,6 +32,9 @@ func psCommand() *cobra.Command {
 		Args:    noArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			d := depsOf(cmd)
+			if err := validateTimeout(timeout); err != nil {
+				return err
+			}
 			if err := validateSessionName(name); err != nil {
 				return err
 			}
@@ -127,6 +132,9 @@ func tailCommand() *cobra.Command {
 		Args:  exactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) (runErr error) {
 			d := depsOf(cmd)
+			if err := validateTimeout(timeout); err != nil {
+				return err
+			}
 			// A canceled context is the normal way a user stops `tail -f`, so
 			// it is a clean exit, not a 130.
 			defer func() {
@@ -355,10 +363,18 @@ func fetchCommand() *cobra.Command {
 			if err := vmstat.ValidateSHA256(sha256); err != nil {
 				return usagef("[colab] %s", err)
 			}
-			dest := "/content/" + strings.TrimSpace(strings.TrimSuffix(args[0], "/"))
-			if i := strings.LastIndexAny(dest, "/"); i >= 0 {
-				dest = "/content/" + dest[i+1:]
+			// Derive the destination from the URL path only. Query strings and
+			// fragments are not part of a filename; the previous implementation
+			// wrote a file literally named "f.tar.gz?sig=abc".
+			parsed, err := url.Parse(strings.TrimSpace(args[0]))
+			if err != nil {
+				return usagef("[colab] fetch: invalid URL: %v", err)
 			}
+			base := path.Base(parsed.Path)
+			if base == "." || base == "/" || base == "" {
+				base = "download"
+			}
+			dest := "/content/" + base
 			if len(args) == 2 {
 				dest = args[1]
 			}
@@ -415,7 +431,7 @@ func registerVMCommands(root *cobra.Command) {
 func rangeArgs(lo, hi int) cobra.PositionalArgs {
 	return func(_ *cobra.Command, args []string) error {
 		if len(args) < lo || len(args) > hi {
-			return usagef("accepts between %d and %d arg(s), received %d", lo, hi, len(args))
+			return usagef("[colab] accepts between %d and %d arg(s), received %d", lo, hi, len(args))
 		}
 		return nil
 	}

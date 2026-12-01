@@ -108,9 +108,18 @@ func validateEntryName(name string) error {
 
 // UploadDir walks localDir top-down without following symlinks and mirrors it
 // under remoteDir. Empty directories are preserved; symlinked files and
-// directories are skipped. It returns the number of files uploaded.
+// directories are skipped. A symlinked *root* is resolved first so uploading
+// `~/link-to-project` does not silently upload zero files (the walk would
+// otherwise Lstat the root, see a symlink, and skip it). It returns the number
+// of files uploaded.
 func (c *client) UploadDir(ctx context.Context, localDir, remoteDir string) (int, error) {
-	info, err := os.Stat(localDir)
+	// Resolve the root once. os.Stat follows the link, so the directory check
+	// already passed; WalkDir uses Lstat and would skip the link itself.
+	root, err := filepath.EvalSymlinks(localDir)
+	if err != nil {
+		return 0, fmt.Errorf("contents: resolve local directory: %w", err)
+	}
+	info, err := os.Stat(root)
 	if err != nil {
 		return 0, err
 	}
@@ -127,7 +136,7 @@ func (c *client) UploadDir(ctx context.Context, localDir, remoteDir string) (int
 		}
 	}
 	count := 0
-	err = filepath.WalkDir(localDir, func(local string, entry fs.DirEntry, walkErr error) error {
+	err = filepath.WalkDir(root, func(local string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
@@ -137,7 +146,7 @@ func (c *client) UploadDir(ctx context.Context, localDir, remoteDir string) (int
 			}
 			return nil
 		}
-		rel, err := filepath.Rel(localDir, local)
+		rel, err := filepath.Rel(root, local)
 		if err != nil {
 			return err
 		}
@@ -151,8 +160,12 @@ func (c *client) UploadDir(ctx context.Context, localDir, remoteDir string) (int
 			}
 			return nil
 		}
-		// #nosec G122 -- local was checked with EvalSymlinks + Rel containment
-		// before the walk; symlinked files are skipped above.
+		// Containment check: every file opened must stay under the resolved
+		// root, even if a directory component was swapped for a symlink after
+		// the walk started.
+		if err := assertSafeLocalChild(root, local); err != nil {
+			return err
+		}
 		f, err := os.Open(local)
 		if err != nil {
 			return err

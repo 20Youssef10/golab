@@ -8,14 +8,15 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/20Youssef10/golab/internal/app"
-	"github.com/20Youssef10/golab/internal/colabapi"
 	"github.com/20Youssef10/golab/internal/nb"
+	"github.com/20Youssef10/golab/internal/platform"
 	"github.com/20Youssef10/golab/internal/render"
 	"github.com/20Youssef10/golab/internal/runtime"
 	"github.com/20Youssef10/golab/internal/state"
@@ -37,8 +38,6 @@ func hardwareLabel(accelerator string) string {
 	}
 	return accelerator
 }
-
-func shapeLabel(s colabapi.Shape) string { return shapeLabelString(s.String()) }
 
 func shapeLabelString(s string) string {
 	if s == "HIGH_RAM" || s == "1" {
@@ -256,6 +255,15 @@ func notebookCellResult(cell *nb.Cell, outs []runtime.Output, executionCount *in
 	cell.ExecutionCount = executionCount
 }
 
+// warnTruncated tells the user when the live output window dropped earlier
+// outputs. The result itself is still valid; the warning prevents a saved
+// notebook or JSON record from looking complete when it is not.
+func warnTruncated(d *app.Deps, res *runtime.Result) {
+	if res != nil && res.Truncated > 0 {
+		fmt.Fprintf(d.Stderr, "[colab] Warning: %d earlier output(s) were evicted from the live output window (32 MiB cap); saved outputs are incomplete.\n", res.Truncated)
+	}
+}
+
 func logExecution(d *app.Deps, name, code string, outs []runtime.Output, extra map[string]any) {
 	payload := map[string]any{"code": code, "outputs": runtimeOutputsAsMaps(outs)}
 	for k, v := range extra {
@@ -293,4 +301,33 @@ func pruneLost(d *app.Deps, name string, err error) error {
 	}
 	_ = d.PruneSession(name)
 	return exitf(1, "[colab] Session '%s' appears to be lost (404/401). Cleaning up.", name)
+}
+
+// parseSystemExit is the single CPython translation for a SystemExit error
+// value. An empty/None value or an integer (optionally quoted) is quiet; a
+// non-integer value is the message CPython would print. The returned code is
+// the integer when present, otherwise 1 for a message.
+func parseSystemExit(value string) (code int, message string, quiet bool) {
+	v := strings.TrimSpace(value)
+	if v == "" || v == "None" {
+		return 0, "", true
+	}
+	if n, err := strconv.Atoi(strings.Trim(v, `'"`)); err == nil {
+		return n, "", true
+	}
+	return 1, v, false
+}
+
+// confirmPrompt asks a yes/no question on stderr and reads the answer from
+// stdin. It refuses when stdin is not a TTY; the caller supplies the
+// command-specific remediation text.
+func confirmPrompt(d *app.Deps, question, refusal string) (bool, error) {
+	if !platform.IsStdinTTY() {
+		return false, usagef("[colab] %s", refusal)
+	}
+	fmt.Fprintf(d.Stderr, "%s", question)
+	var answer string
+	_, _ = fmt.Fscanln(d.Stdin, &answer)
+	answer = strings.ToLower(strings.TrimSpace(answer))
+	return answer == "y" || answer == "yes", nil
 }

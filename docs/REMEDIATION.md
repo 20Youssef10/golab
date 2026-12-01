@@ -6,6 +6,16 @@
 > live proof, no "done"). Items newly closed in v0.2.0 and the remaining
 > human-gated set are listed below.
 
+## v0.5.0 update (2026-12-02)
+
+The v0.5.0 audit pack was worked through end to end: all critical/high and
+medium findings in the code base are fixed with regression tests; the release
+asset manifest was reduced from 97 to 49; golden fixtures now exist; the
+documentation site was rebuilt from scratch. The remaining human-only items are
+unchanged and listed in [CONFORMANCE.md §6](CONFORMANCE.md#6-human-only--external-steps-blocking-done):
+OAuth re-consent, Drive browser approval, interactive TTY sessions, real
+Windows/Termux devices, induced WebSocket-drop recovery and live wire captures.
+
 ## P0 findings
 
 | ID | Finding | Status | Verification |

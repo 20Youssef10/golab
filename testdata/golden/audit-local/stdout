@@ -1,0 +1,42 @@
+{
+  "schema": "golab/audit/1",
+  "token_store": {
+    "tier": "keyring with owner-only file fallback",
+    "probe": "unknown (keyring not probed)"
+  },
+  "paths": [
+    {
+      "name": "config_dir",
+      "path": "<TMPDIR>",
+      "mode": "0775"
+    }
+  ],
+  "capabilities": {
+    "public_api": "unknown",
+    "tunnel_api": "unknown"
+  },
+  "update": {
+    "status": "unknown",
+    "detail": "no cached verification result"
+  },
+  "findings": [
+    {
+      "severity": "warning",
+      "id": "config.dir.mode",
+      "detail": "config_dir is readable/writable by group or others (mode 0775)",
+      "remediation": "chmod 700 (directories) or chmod 600 (files)"
+    },
+    {
+      "severity": "info",
+      "id": "capability.public-unknown",
+      "detail": "Public API support has not been probed",
+      "remediation": "run doctor --live or golab test-public-api"
+    },
+    {
+      "severity": "info",
+      "id": "capability.tunnel-unknown",
+      "detail": "Tunnel API support has not been probed",
+      "remediation": "run doctor --live or golab test-public-api"
+    }
+  ]
+}

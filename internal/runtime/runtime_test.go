@@ -351,9 +351,12 @@ func TestResolveReconcilesTimedOutCreateBeforeRetry(t *testing.T) {
 	tr := &reconcilingTransport{kernels: map[string]bool{}, orphanFirst: true}
 	r, rest := newReconcileRuntime(t, tr)
 
-	id, err := r.resolve(context.Background(), rest, "")
+	id, created, err := r.resolve(context.Background(), rest, "")
 	if err != nil {
 		t.Fatalf("resolve: %v", err)
+	}
+	if !created {
+		t.Fatal("resolve created = false, want true")
 	}
 	if id != "kernel-orphan-1" {
 		t.Fatalf("reused kernel id = %q, want %q", id, "kernel-orphan-1")
@@ -378,9 +381,12 @@ func TestResolveStillRetriesCreateWhenReconcileFindsNothing(t *testing.T) {
 	tr := &reconcilingTransport{kernels: map[string]bool{}, orphanFirst: false}
 	r, rest := newReconcileRuntime(t, tr)
 
-	id, err := r.resolve(context.Background(), rest, "")
+	id, created, err := r.resolve(context.Background(), rest, "")
 	if err != nil {
 		t.Fatalf("resolve: %v", err)
+	}
+	if !created {
+		t.Fatal("resolve created = false, want true")
 	}
 	if id != "kernel-created-2" {
 		t.Fatalf("kernel id = %q, want %q from the retried create", id, "kernel-created-2")

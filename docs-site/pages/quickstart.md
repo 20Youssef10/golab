@@ -1,30 +1,23 @@
 ---
-layout: default
 title: Quickstart
 lede: "Install the static binary, allocate a runtime, run one piece of Python, and release the VM."
+url: /quickstart/
 source_file: docs/USAGE.md
-source_section: "Conventions used throughout · 1. Session lifecycle"
-permalink: /quickstart/
+source_heading: 1. Session lifecycle
 ---
 
-```bash
-# Canonical Go module path (or download a signed release archive)
-go install github.com/20Youssef10/golab/cmd/golab@latest
+<div class="card-grid">
+  <a class="card" href="/golab/distribution/"><strong>1 · Install</strong><span>Go install, signed release archive, or build from source.</span></a>
+  <a class="card" href="#1-session-lifecycle"><strong>2 · Allocate</strong><span>`golab new -s demo --gpu t4`</span></a>
+  <a class="card" href="#2-executing-code"><strong>3 · Execute</strong><span>stdin, file or notebook through the Jupyter kernel.</span></a>
+  <a class="card" href="#1-session-lifecycle"><strong>4 · Release</strong><span>`golab stop -s demo` — never leave a billable VM behind.</span></a>
+</div>
 
-golab new -s demo --gpu t4                      # allocate a named T4 runtime
-echo 'print(2 + 2)' | golab exec -s demo        # run code from stdin
-golab run train.py --gpu t4                     # fresh VM, run script, release it
-golab sessions                                  # list what is still allocated
-golab stop -s demo                              # shut it down
+```bash
+golab new -s demo --gpu t4
+echo 'print(2 + 2)' | golab exec -s demo
+golab sessions
+golab stop -s demo
 ```
 
-<p>
-  With one active session you may omit <code>-s</code>; <code>golab</code> selects it and
-  says which one it picked on stderr. Program output goes to stdout, diagnostics to
-  stderr, so all of the above are pipe-safe. See the
-  <a href="{{ '/distribution/' | relative_url }}">install and distribution page</a> for
-  release verification and package-manager status.
-</p>
-
-{% capture md %}{% include source/quickstart.md %}{% endcapture %}
-{{ md | markdownify }}
+If you have exactly one active session, `-s` can be omitted. With several, `golab` lists them and asks you to choose.

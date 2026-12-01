@@ -370,12 +370,10 @@ func (r *Registry) Update(name string, fn func(*Profile)) error {
 				continue
 			}
 			found = true
-			before := f.Profiles[i]
 			fn(&f.Profiles[i])
 			if f.Profiles[i].Name != name {
 				return errors.New("account update must not change the profile name")
 			}
-			_ = before
 			break
 		}
 		if !found {

@@ -78,6 +78,17 @@ type ExecOptions struct {
 	// MsgID optionally overrides the generated execution request id so callers
 	// can persist a recovery handle before the code is submitted.
 	MsgID string
+	// StoreHistory controls the kernel's store_history flag. Nil means true.
+	// Internal preludes, probes and inspection snippets set it false so they
+	// do not pollute the kernel's In[] history.
+	StoreHistory *bool
+}
+
+// StoreHistoryDisabled returns a *bool for ExecOptions.StoreHistory that
+// disables history retention for an internal snippet.
+func StoreHistoryDisabled() *bool {
+	b := false
+	return &b
 }
 
 // Result is the outcome of one execution.
@@ -85,6 +96,9 @@ type Result struct {
 	Outputs        []Output
 	Status         string
 	ExecutionCount *int
+	// Truncated counts outputs evicted from the live window by the count or
+	// byte caps. Zero means the Outputs slice is complete.
+	Truncated int
 }
 
 // Transient is the display-id carried by display_data/update_display_data.
@@ -127,7 +141,8 @@ func (o *Output) UnmarshalJSON(b []byte) error {
 		return err
 	}
 	*o = Output{
-		OutputType: w.OutputType, Name: w.Name, Data: w.Data, Metadata: w.Metadata,
+		OutputType: w.OutputType, Name: w.Name,
+		Data: normalizeMIME(w.Data), Metadata: normalizeMIME(w.Metadata),
 		ExecutionCount: w.ExecutionCount, EName: w.EName, EValue: w.EValue,
 		Traceback: w.Traceback, Transient: w.Transient,
 	}
@@ -146,6 +161,33 @@ func (o *Output) UnmarshalJSON(b []byte) error {
 	}
 	o.Text = string(w.Text)
 	return nil
+}
+
+// normalizeMIME joins the Jupyter list-of-strings form of a MIME bundle value
+// (common for text/plain) into the single string the renderers expect. Without
+// this, those values were silently dropped by mimeString/mimeBytes.
+func normalizeMIME(m map[string]any) map[string]any {
+	for k, v := range m {
+		switch t := v.(type) {
+		case []string:
+			m[k] = strings.Join(t, "")
+		case []any:
+			parts := make([]string, 0, len(t))
+			allStrings := true
+			for _, item := range t {
+				s, ok := item.(string)
+				if !ok {
+					allStrings = false
+					break
+				}
+				parts = append(parts, s)
+			}
+			if allStrings {
+				m[k] = strings.Join(parts, "")
+			}
+		}
+	}
+	return m
 }
 
 // Request is a parsed colab_request. Header is the request header and must be

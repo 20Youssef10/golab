@@ -1,65 +1,52 @@
 # golab documentation index
 
-> **Published documentation site:** <https://20youssef10.github.io/golab/> provides
-> hierarchical navigation, in-page filtering and diagrams over this documentation.
-> It is built from these files: the site's excerpts are generated from canonical
-> `docs/*.md` prose, which remains the source of truth.
+> **Published documentation site:** <https://20youssef10.github.io/golab/> —
+> searchable, responsive, with the full command and MCP surface. The site is
+> generated from these files by `docs-site/generate.py`; canonical prose stays
+> in `docs/*.md`, and the code wins when prose and code disagree.
 
-> **Current release: v0.4.0 (2026-11-28).** The previous published release is
-> v0.3.0 (2026-11-27). The dated notes at the top
-> of docs 01–04 and 07 were written for v0.1.0 (2026-11-23) and are not an
-> up-to-date account of v0.4.0; for that, read the `[0.4.0]` section of
-> [CHANGELOG.md](../CHANGELOG.md) and [CONFORMANCE.md](CONFORMANCE.md). Where a
-> design doc and the code disagree, **the code wins** (AGENTS.md).
+> **Current release: v0.5.0 (2026-12-02).** It is a hardening and parity
+> release: 42 MCP tools (up from 25), authenticated streamable HTTP, the
+> `strFlag` fix that restores 17 tools, runtime stall/leak fixes, detach flag
+> honesty, notebook/rendering corrections, and a 49-asset signed release (down
+> from 97). See [CHANGELOG.md](../CHANGELOG.md) and
+> [CONFORMANCE.md](CONFORMANCE.md). The dated design docs 01–08 describe
+> v0.1.0; use them for rationale, not for current status.
 
 ## Project in one paragraph
 
 `golab` is an unofficial, single-binary Go implementation of Google Colab's
 command-line client. It rents a Colab VM (CPU/GPU/TPU), attaches to its Jupyter
-kernel through the runtime proxy, runs code, moves files, opens SSH and releases
-the VM. It keeps the Python CLI's commands, flags, exit codes and on-disk state
-layout so users can switch without re-logging-in, while fixing the upstream
-defects (unsafe state writes, code injection, missing timeouts, unbounded logs,
-unsigned self-update) and adding Go-only commands (`doctor`, `audit`, `budget`,
-`bundle`, `sync`, `agentout`). There is no daemon: each command authenticates,
-does one job and exits.
+kernel through the runtime proxy, runs code, moves files, opens SSH and
+releases the VM. It keeps the Python CLI's commands, flags, exit codes and
+on-disk state layout so users can switch without re-logging-in, while fixing
+the upstream defects (unsafe state writes, code injection, missing timeouts,
+unbounded logs, unsigned self-update) and adding Go-only commands (`doctor`,
+`audit`, `budget`, `bundle`, `sync`, `agentout`) plus a 42-tool MCP server.
+There is no daemon: each command authenticates, does one job and exits.
 
-**Compatibility target:** `googlecolab/google-colab-cli` **0.8.x+HEAD**, re-checked
-against upstream HEAD `0abf82d` (v0.8.0 + 5 commits) on 2026-11-23.
-Module path: `github.com/20Youssef10/golab`; binary: `golab`; Go 1.27.4 with
-`CGO_ENABLED=0`. See [COMPAT.md](COMPAT.md) for the exact drift status and
-[CHANGELOG.md](../CHANGELOG.md) for what shipped in v0.4.0.
+**Compatibility target:** `googlecolab/google-colab-cli` **0.8.x+HEAD**.
+Module path: `github.com/20Youssef10/golab`; binaries: `golab` and `golab-mcp`;
+Go 1.27.4 with `CGO_ENABLED=0`. See [COMPAT.md](COMPAT.md) for the exact drift
+status and [CHANGELOG.md](../CHANGELOG.md) for what shipped in v0.5.0.
 
-> ⚠️ **Proof status — read before trusting any "done" claim.** A billable CPU-VM
-> live e2e *has* been run for v0.2.0 (v0.2.0 Verification in
-> [CHANGELOG.md](../CHANGELOG.md)): `new`, `status`, `ls`, `exec`
-> (text/JSON/secrets), `run` (script and notebook), `ssh`, piped `repl`,
-> upload/download, `install`, `restart-kernel`, `log`, `stop --verify` and
-> `resume` error paths, ending with an empty `golab sessions`. Release run
-> `45489842618` published 13 archives with signatures and SBOMs, and a signed
-> `v0.1.9` → `v0.2.0` self-update was proven. The full CI matrix is green,
-> `golangci-lint` reports 0 issues and `govulncheck` is clean; across 664
-> test/fuzz functions in 103 `_test.go` files (25 packages, 23 with tests),
-> total statement coverage is 75.8% — above the 70% CI floor, short of the 80%
-> target. This is one machine class, not blanket certification: OAuth
-> re-consent, Drive browser approval, interactive-TTY `repl`/`ssh`, real
-> Windows/Termux devices and induced WS-drop recovery remain human-only, and
-> wire details still marked 🔴 in [02-protocol-spec.md](02-protocol-spec.md) §7
-> and the checklist in [**AUDIT-INDEX.md §5**](AUDIT-INDEX.md) are *not* proved
-> by fake-server tests. [CONFORMANCE.md](CONFORMANCE.md) is the per-layer ledger
-> but is still dated 2026-11-23 and does not yet record this live pass.
+> ⚠️ **Proof status — read before trusting any "done" claim.** Billable CPU-VM
+> live e2e passes have covered the core session, execution, file, SSH and
+> inspection tiers on one machine class. CI runs the full test matrix
+> (`-race` where supported), `golangci-lint`, `govulncheck`, goleak, the
+> redaction/path scans and the golden fixture net. This is not blanket
+> certification: OAuth re-consent, Drive browser approval, interactive-TTY
+> `repl`/`ssh`, real Windows/Termux devices and induced WS-drop recovery remain
+> human-only. [CONFORMANCE.md](CONFORMANCE.md) is the per-layer ledger.
 
 ## Track 1 — Users (install, use, switch)
-
-Written by another agent; linked here even while they are being drafted.
 
 1. [README](../README.md) — what golab is, install and quick start.
 2. [USAGE](USAGE.md) — command-by-command guide and common recipes.
 3. [MIGRATION](MIGRATION.md) — switching from the Python `colab` CLI.
 4. [FAQ](FAQ.md) — troubleshooting, platform notes, safety and quotas.
-
-Optional follow-ups: [COMPAT.md](COMPAT.md) (exact upstream drift) and
-[CHANGELOG.md](../CHANGELOG.md).
+5. [COMPAT.md](COMPAT.md) — exact upstream drift.
+6. [CHANGELOG.md](../CHANGELOG.md) — release history.
 
 ## Track 2 — Contributors (implement and verify)
 
@@ -69,13 +56,13 @@ Optional follow-ups: [COMPAT.md](COMPAT.md) (exact upstream drift) and
 3. [03-go-architecture.md](03-go-architecture.md) — layout and the ADRs.
 4. [07-testing-and-conformance.md](07-testing-and-conformance.md) — test layers
    and how to port an upstream test.
-5. [AUDIT-INDEX.md](AUDIT-INDEX.md) — the findings the code was remediated against.
-6. [REMEDIATION.md](REMEDIATION.md) — the v0.1.0 finding-by-finding tracker and
-   its remaining human-only checks; v0.2.0 changes are in CHANGELOG.md.
-
-Companions: [CONFORMANCE.md](CONFORMANCE.md) (per-layer ledger, dated 2026-11-23),
-[05-command-parity.md](05-command-parity.md) (command surface),
-[06-roadmap.md](06-roadmap.md) (sequencing).
+5. [AUDIT-INDEX.md](AUDIT-INDEX.md) — the findings the code was remediated
+   against.
+6. [REMEDIATION.md](REMEDIATION.md) — the finding-by-finding tracker and its
+   remaining human-only checks.
+7. [CONFORMANCE.md](CONFORMANCE.md) — the per-layer evidence ledger.
+8. [05-command-parity.md](05-command-parity.md) — the command surface.
+9. [06-roadmap.md](06-roadmap.md) — sequencing.
 
 ## Track 3 — Researchers / Protocol (ground truth)
 
@@ -89,9 +76,13 @@ Companions: [CONFORMANCE.md](CONFORMANCE.md) (per-layer ledger, dated 2026-11-23
    decision log and security rationale behind deliberate deviations.
 5. [AUDIT-00-live-upstream.md](AUDIT-00-live-upstream.md) and
    [AUDIT-02-protocol-security.md](AUDIT-02-protocol-security.md) — the live
-   upstream snapshot and the unresolved 🔴 wire/security probes.
+   upstream snapshot and unresolved wire/security probes.
 
-Reminder: docs/01–08 are design documents whose dated notes describe v0.1.0.
-For what actually shipped at v0.4.0, start with [CHANGELOG.md](../CHANGELOG.md)
-and [README.md](../README.md), then [COMPAT.md](COMPAT.md) and
-[CONFORMANCE.md](CONFORMANCE.md).
+## Release and security
+
+- [RELEASING.md](RELEASING.md) — signed release process, asset manifest and
+  channel pins.
+- [../SECURITY.md](../SECURITY.md) — reporting, supported versions, scope.
+- [../CONTRIBUTING.md](../CONTRIBUTING.md) — local checks and PR expectations.
+- [../DEPENDENCIES.md](../DEPENDENCIES.md) — direct dependency rationale.
+- [../GOVERNANCE.md](../GOVERNANCE.md) — maintainer and decision rules.

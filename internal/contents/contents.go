@@ -130,11 +130,7 @@ type Config struct {
 	BaseURL    string
 	Token      logx.Secret
 	HTTPClient *http.Client
-	// ClientAgent is accepted for API compatibility with the other planes but
-	// is deliberately NOT sent: upstream's Contents API uses query-only
-	// credentials and no client-agent header (AUDIT-02 F-1 / S-1).
-	ClientAgent string
-	Logger      *slog.Logger
+	Logger     *slog.Logger
 	// RefreshToken, if set, is called before each chunk after the first.
 	RefreshToken TokenRefresher
 }

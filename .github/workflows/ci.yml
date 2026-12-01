@@ -96,6 +96,11 @@ jobs:
       - run: bash scripts/coverage-gate.sh dist/coverage.out
         env:
           COVERAGE_MIN: ${{ vars.COVERAGE_MIN || '70' }}
+      # Byte-exact golden regression net for local/read-only commands.
+      - run: make build
+      - run: bash scripts/golden.sh
+        env:
+          COLAB_BIN: ./golab
       # Short fuzz smoke on both seeds; nightly workflow runs the long gate.
       - run: make fuzz
       # Hard gate: goleak wiring in runtime/sshx/repl/update is verified here

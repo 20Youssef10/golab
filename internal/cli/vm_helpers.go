@@ -48,7 +48,7 @@ func (r *vmRunner) Close() {
 func (r *vmRunner) Exec(ctx context.Context, code string, timeout time.Duration) (string, error) {
 	var stdout strings.Builder
 	res, err := r.kernel.Execute(ctx, code, runtime.ExecOptions{
-		IdleTimeout: timeout,
+		IdleTimeout: timeout, StoreHistory: runtime.StoreHistoryDisabled(),
 		OnOutput: func(o runtime.Output) {
 			if o.OutputType == "error" {
 				return
@@ -62,8 +62,8 @@ func (r *vmRunner) Exec(ctx context.Context, code string, timeout time.Duration)
 	if err != nil {
 		return "", err
 	}
-	if code := exitCodeFromOutputs(res.Outputs); code != 0 {
-		return "", exitf(code, "[colab] VM inspection failed on the kernel.")
+	if exit := exitCodeFromOutputs(res.Outputs); exit != 0 {
+		return "", exitf(exit, "[colab] VM inspection failed on the kernel.")
 	}
 	return stdout.String(), nil
 }
