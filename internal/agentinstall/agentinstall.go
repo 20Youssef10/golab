@@ -472,11 +472,15 @@ func stripJSONC(raw []byte) []byte {
 			}
 			continue
 		}
+		// Comment delimiters are computed once, outside the switch, so the
+		// cases stay plain positive conditions (QF1001-clean).
+		isLineComment := c == '/' && i+1 < len(raw) && raw[i+1] == '/'
+		isBlockComment := c == '/' && i+1 < len(raw) && raw[i+1] == '*'
 		switch {
 		case c == '"':
 			inString = true
 			noComments = append(noComments, c)
-		case !(c != '/' || i+1 >= len(raw) || raw[i+1] != '/'):
+		case isLineComment:
 			// Line comment: skip to (but keep) the newline.
 			i += 2
 			for i < len(raw) && raw[i] != '\n' {
@@ -487,10 +491,10 @@ func stripJSONC(raw []byte) []byte {
 			} else {
 				i-- // balance the loop increment at end-of-input
 			}
-		case !(c != '/' || i+1 >= len(raw) || raw[i+1] != '*'):
+		case isBlockComment:
 			// Block comment: replace with a space so tokens stay separated.
 			i += 2
-			for i < len(raw) && !(raw[i] == '*' && i+1 < len(raw) && raw[i+1] == '/') {
+			for i < len(raw) && (raw[i] != '*' || i+1 >= len(raw) || raw[i+1] != '/') {
 				i++
 			}
 			i++ // consume '*'; loop increment consumes '/'

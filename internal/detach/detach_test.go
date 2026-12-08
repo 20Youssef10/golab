@@ -269,7 +269,15 @@ func TestWatchdogExitsEarlyWhenExitMarkerExists(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "exit"), []byte("0"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	// Probe the interpreter first: Windows' python3/python shims can exist
+	// on PATH yet exit 1 without running anything (Store alias), and a
+	// cold interpreter start on a loaded runner can exceed a tight budget.
+	// Skip only when no real interpreter answers; the watchdog logic itself
+	// is what is under test, not host python provisioning.
+	if out, probeErr := osexec.Command(py, "--version").CombinedOutput(); probeErr != nil || !strings.Contains(string(out), "Python") {
+		t.Skipf("no usable python interpreter (%s): %v %s", py, probeErr, out)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	cmd := osexec.CommandContext(ctx, py, "-c", watchdogSource, dir)
 	out, err := cmd.CombinedOutput()

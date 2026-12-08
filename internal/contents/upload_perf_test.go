@@ -200,9 +200,19 @@ func TestUploadDirJobsParallelSpeedsUp(t *testing.T) {
 	if len(reqs) != 13 {
 		t.Fatalf("requests = %d, want 13 (same as sequential)", len(reqs))
 	}
-	// Sequential baseline measured 888ms for the same tree/server.
-	if elapsed >= 650*time.Millisecond {
-		t.Fatalf("parallel upload took %v, want < 650ms (sequential baseline ~888ms)", elapsed)
+	// Comparative bound (not a fixed wall-clock budget, which loaded CI
+	// runners cannot meet reliably): the same tree sequentially on the same
+	// server must take materially longer. Directory PUTs stay sequential in
+	// both paths, so parallel ≈ dirs + ceil(files/jobs) latencies vs
+	// dirs + files latencies sequentially.
+	seqStart := time.Now()
+	if _, err := c.UploadDir(context.Background(), root, "content/perf-seq"); err != nil {
+		t.Fatalf("sequential UploadDir: %v", err)
+	}
+	seqElapsed := time.Since(seqStart)
+	t.Logf("sequential jobs=1: %v (parallel %v)", seqElapsed, elapsed)
+	if elapsed*3 >= seqElapsed*2 {
+		t.Fatalf("parallel upload (%v) not materially faster than sequential (%v)", elapsed, seqElapsed)
 	}
 }
 
