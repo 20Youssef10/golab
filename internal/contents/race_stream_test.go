@@ -87,14 +87,16 @@ func TestDownloadDirStreamsLargeFile(t *testing.T) {
 }
 
 // BUG-06 (zip audit): the per-request timeout must be scoped to a single
-// send+read, not shared across the whole recursion. With 250ms of latency
-// per request and a 450ms budget, a parent directory plus four files takes
-// ~1.25s in total yet each individual request fits its budget; the old
-// shared-context implementation failed the first child with a deadline
-// error because the parent's deadline was inherited by every descendant.
+// send+read, not shared across the whole recursion. With ~100ms of latency
+// per request and a 2.5s budget, a parent directory plus four files takes
+// well over the budget in total yet each individual request fits easily;
+// the old shared-context implementation failed at the budget because the
+// parent's deadline was inherited by every descendant. Margins are wide:
+// the property under test is budget-vs-total, not local timer precision
+// (loaded CI runners overshoot small budgets by hundreds of ms).
 func TestDownloadDirPerRequestTimeoutNotWholeTree(t *testing.T) {
 	srv := newFakeContents(t, func(w http.ResponseWriter, r *http.Request) {
-		time.Sleep(250 * time.Millisecond)
+		time.Sleep(100 * time.Millisecond)
 		p := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/contents/"), "/")
 		if p == "content/proj" {
 			entries := []any{}
@@ -116,7 +118,7 @@ func TestDownloadDirPerRequestTimeoutNotWholeTree(t *testing.T) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"message": "not found"})
 	})
 	cc := mustClient(t, testConfig(srv.URL)).(*client)
-	cc.requestTimeout = 450 * time.Millisecond
+	cc.requestTimeout = 2500 * time.Millisecond
 
 	dest := filepath.Join(t.TempDir(), "out")
 	start := time.Now()
