@@ -279,13 +279,23 @@ func mapDecodeError(err error) error {
 }
 
 // validateProfileNodes preserves two semantics of the old strict subset:
-// price/rate/cost keys are never accepted anywhere, and a scalar key that
-// requires a value cannot be left empty.
+// price/rate/cost keys are never accepted as CONFIG keys, and a scalar key
+// that requires a value cannot be left empty. User-chosen profile NAMES
+// under `profiles:` are exempt from the price-key check (H-03): a name such
+// as `accurate`, `moderate`, `corporate` or `cost_guard` merely contains a
+// price-like substring and must load like any other profile.
 func validateProfileNodes(n *yaml.Node) error {
+	return validateProfileNodesAt(n, false)
+}
+
+// validateProfileNodesAt walks the document; profileNameKeys is true only
+// for the mapping directly under the `profiles:` key, whose keys are names,
+// not configuration keys.
+func validateProfileNodesAt(n *yaml.Node, profileNameKeys bool) error {
 	switch n.Kind {
 	case yaml.DocumentNode, yaml.SequenceNode:
 		for _, child := range n.Content {
-			if err := validateProfileNodes(child); err != nil {
+			if err := validateProfileNodesAt(child, false); err != nil {
 				return err
 			}
 		}
@@ -293,13 +303,14 @@ func validateProfileNodes(n *yaml.Node) error {
 		for i := 0; i+1 < len(n.Content); i += 2 {
 			key, value := n.Content[i], n.Content[i+1]
 			name := strings.ToLower(key.Value)
-			if isPriceKey(name) {
+			if !profileNameKeys && isPriceKey(name) {
 				return fmt.Errorf("%w: %q on line %d", ErrPriceTable, key.Value, key.Line)
 			}
-			if requiresValue(name) && value.ShortTag() == "!!null" {
+			if !profileNameKeys && requiresValue(name) && value.ShortTag() == "!!null" {
 				return fmt.Errorf("%w: %q requires a value on line %d", ErrUnknownKey, key.Value, key.Line)
 			}
-			if err := validateProfileNodes(value); err != nil {
+			childProfileNames := !profileNameKeys && name == "profiles"
+			if err := validateProfileNodesAt(value, childProfileNames); err != nil {
 				return err
 			}
 		}

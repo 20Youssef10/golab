@@ -56,7 +56,7 @@ func payCommand() *cobra.Command {
 // bearerCapture extracts the access token from the Authorization header the
 // oauth2 transport attaches to an outgoing request, then short-circuits the
 // request with a synthetic response. The token is never formatted into a log,
-// an error or stdout; it is used only as the tokeninfo query parameter.
+// an error or stdout; it is used only as the tokeninfo Authorization header.
 type bearerCapture struct{ token string }
 
 func (c *bearerCapture) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -77,6 +77,12 @@ func accessTokenFromAuth(ctx context.Context, d *app.Deps) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return captureBearerToken(ctx, client)
+}
+
+// captureBearerToken extracts the access token the oauth2 transport
+// attaches, without ever formatting it into a log/error.
+func captureBearerToken(ctx context.Context, client *http.Client) (string, error) {
 	capture := &bearerCapture{}
 	c := *client
 	if tr, ok := c.Transport.(*oauth2.Transport); ok {
@@ -126,21 +132,26 @@ func formatExpiry(raw json.RawMessage) string {
 }
 
 // printWhoami queries Google's tokeninfo endpoint for identity, scopes and
-// expiry. The access token is passed only as a query parameter; no response
-// body is ever echoed on a failure path because it can contain the token.
+// expiry. The access token travels in the Authorization: Bearer header —
+// never in the URL query string, where it would leak into logs, proxies and
+// error messages (H-09). No response body is ever echoed on a failure path
+// because it can contain the token.
 func printWhoami(ctx context.Context, d *app.Deps, provider, token, endpoint string) error {
 	target, err := url.Parse(endpoint)
 	if err != nil {
 		return exitf(1, "[colab] whoami: invalid tokeninfo endpoint.")
 	}
+	// Defence in depth: never let a caller-supplied endpoint smuggle the
+	// token (or any other) access_token query parameter through.
 	q := target.Query()
-	q.Set("access_token", token)
+	q.Del("access_token")
 	target.RawQuery = q.Encode()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
 	if err != nil {
 		return exitf(1, "[colab] whoami: could not build request.")
 	}
+	req.Header.Set("Authorization", "Bearer "+token)
 	client := &http.Client{Timeout: 10 * time.Second, Transport: http.DefaultTransport}
 	resp, err := client.Do(req)
 	if err != nil {

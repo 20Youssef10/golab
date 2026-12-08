@@ -50,9 +50,9 @@ func BuildWSURL(baseURL string, token logx.Secret, mode Mode, agent string) stri
 		agent = DefaultClientAgent()
 	}
 	return scheme + "://" + host + SSHPath +
-		"?colab-runtime-proxy-token=" + token.Reveal() +
-		"&colab-client-agent=" + agent +
-		"&colab-client-agent=ssh-mode-" + string(mode)
+		"?colab-runtime-proxy-token=" + url.QueryEscape(token.Reveal()) +
+		"&colab-client-agent=" + url.QueryEscape(agent) +
+		"&colab-client-agent=" + url.QueryEscape("ssh-mode-"+string(mode))
 }
 
 // DefaultHTTPClient builds a client with explicit connect/TLS/header/idle

@@ -14,6 +14,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/20Youssef10/golab/internal/platform"
 )
 
 // Agent is an allowlisted MCP-config target. Unknown names are rejected; no
@@ -57,7 +59,7 @@ type MCPRequest struct {
 	Agents    []string // empty or ["all"] expands to every agent
 	Transport string   // "" -> stdio; "http"
 	Addr      string   // HTTP listen address when Transport is http
-	GolabBin  string   // path to golab-mcp; made absolute before writing
+	GolabBin  string   // path to the golab binary for stdio entries; made absolute before writing. Not required (and ignored) for http remote entries
 	Mode      string   // "" -> auto; "auto" writes, "manual" only returns snippets
 	DryRun    *bool
 }
@@ -126,16 +128,22 @@ func (i *Installer) InstallMCP(req MCPRequest) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	bin, err := absoluteBin(req.GolabBin)
-	if err != nil {
-		return Result{}, err
-	}
 	transport := req.Transport
 	if transport == "" {
 		transport = "stdio"
 	}
 	if transport != "stdio" && transport != "http" {
 		return Result{}, fmt.Errorf("transport must be stdio or http, got %q", transport)
+	}
+	// Only stdio entries spawn a binary (`golab mcp --transport stdio`), so
+	// only they require a binary path. HTTP entries are client-native remote
+	// URL specs derived from Addr alone and must work with no binary at all.
+	bin := ""
+	if transport == "stdio" {
+		bin, err = absoluteBin(req.GolabBin)
+		if err != nil {
+			return Result{}, err
+		}
 	}
 	mode := strings.ToLower(req.Mode)
 	if mode == "" {
@@ -182,7 +190,9 @@ func (i *Installer) mcpPath(agent Agent) string {
 	case AgentOpenCode:
 		return filepath.Join(i.Home, ".config", "opencode", "opencode.json")
 	case AgentClaudeCode:
-		return filepath.Join(i.Home, ".claude", "settings.json")
+		// Claude Code user-scoped mcpServers live in ~/.claude.json;
+		// ~/.claude/settings.json holds settings/permissions, not servers.
+		return filepath.Join(i.Home, ".claude.json")
 	case AgentCursor:
 		return filepath.Join(i.Home, ".cursor", "mcp.json")
 	case AgentGemini:
@@ -239,7 +249,7 @@ func resolveAgents(agents []string) ([]Agent, error) {
 
 func absoluteBin(bin string) (string, error) {
 	if strings.TrimSpace(bin) == "" {
-		return "", errors.New("golab_bin is required: supply the absolute path to golab-mcp")
+		return "", errors.New("golab_bin is required: supply the absolute path to golab")
 	}
 	if filepath.IsAbs(bin) {
 		return bin, nil
@@ -247,27 +257,80 @@ func absoluteBin(bin string) (string, error) {
 	return filepath.Abs(bin)
 }
 
+// transportArgs returns the embedded-server arguments appended after the
+// golab binary path: `golab mcp --transport ...`.
 func transportArgs(transport, addr string) []string {
 	if transport == "http" {
-		args := []string{"--transport", "http"}
+		args := []string{"mcp", "--transport", "http"}
 		if addr != "" {
 			args = append(args, "--addr", addr)
 		}
 		return args
 	}
-	return []string{"--transport", "stdio"}
+	return []string{"mcp", "--transport", "stdio"}
 }
 
-// buildEntry returns the exact config fragment written for one agent. All env
-// maps are literal empty maps; no credential is ever accepted or stored here.
+// httpURL turns a listen address into the loopback streamable-HTTP endpoint
+// clients connect to. An empty addr uses the server default (127.0.0.1:8080,
+// matching `golab mcp`). A bare ":port" binds every interface server-side
+// but is dialled via loopback; wildcard hosts (0.0.0.0, ::) likewise map to
+// 127.0.0.1. A fully qualified URL is used as-is (trailing slash trimmed,
+// /mcp appended unless already present). No credential is ever embedded.
+func httpURL(addr string) string {
+	addr = strings.TrimSpace(addr)
+	if addr == "" {
+		addr = "127.0.0.1:8080"
+	}
+	if strings.Contains(addr, "://") {
+		u := strings.TrimSuffix(addr, "/")
+		if strings.HasSuffix(u, "/mcp") {
+			return u
+		}
+		return u + "/mcp"
+	}
+	host := addr
+	if strings.HasPrefix(host, ":") {
+		host = "127.0.0.1" + host
+	} else if strings.HasPrefix(host, "0.0.0.0:") {
+		host = "127.0.0.1:" + strings.TrimPrefix(host, "0.0.0.0:")
+	} else if host == "[::]" || strings.HasPrefix(host, "[::]:") {
+		host = "127.0.0.1:" + strings.TrimPrefix(strings.TrimPrefix(host, "[::]"), ":")
+	} else if host == "::" {
+		host = "127.0.0.1:8080"
+	}
+	return "http://" + strings.TrimSuffix(host, "/") + "/mcp"
+}
+
+// buildEntry returns the exact config fragment written for one agent. Stdio
+// entries spawn the binary and carry a literal empty env. HTTP entries are
+// client-native remote specs (no command/args): a client given "command"
+// expects JSON-RPC over stdio and would hang against an HTTP listener, so
+// HTTP must be expressed as a URL in each client's own spelling.
 func buildEntry(agent Agent, bin, transport, addr string) any {
+	if transport == "http" {
+		url := httpURL(addr)
+		switch agent {
+		case AgentOpenCode:
+			return struct {
+				Type string `json:"type"`
+				URL  string `json:"url"`
+			}{Type: "remote", URL: url}
+		case AgentGemini:
+			return struct {
+				HTTPURL string `json:"httpUrl"`
+			}{HTTPURL: url}
+		default: // Claude Code, Cursor, VS Code (and Codex via tomlEntry)
+			return struct {
+				Type string `json:"type"`
+				URL  string `json:"url"`
+			}{Type: "http", URL: url}
+		}
+	}
 	args := transportArgs(transport, addr)
 	if agent == AgentOpenCode {
-		// stdio is the default, so only a non-default transport needs flags.
-		command := []string{bin}
-		if transport == "http" {
-			command = append(command, args...)
-		}
+		// OpenCode spells command+args as one array: the golab binary
+		// followed by `mcp --transport stdio`.
+		command := append([]string{bin}, args...)
 		return struct {
 			Type        string            `json:"type"`
 			Command     []string          `json:"command"`
@@ -284,7 +347,8 @@ func buildEntry(agent Agent, bin, transport, addr string) any {
 func entryPath(agent Agent) []string {
 	switch agent {
 	case AgentOpenCode:
-		return []string{"mcp", "servers"}
+		// OpenCode places servers directly under "mcp": mcp.golab.
+		return []string{"mcp"}
 	case AgentVSCode:
 		return []string{"servers"}
 	default:
@@ -327,13 +391,22 @@ func snippetFor(agent Agent, entry any) string {
 	return string(b)
 }
 
-// tomlEntry renders the stdio/HTTP command as TOML key/value lines.
+// tomlEntry renders a Codex entry as TOML key/value lines: a remote
+// `url = "..."` for HTTP, or the spawned command/args plus empty env for
+// stdio.
 func tomlEntry(entry any) []string {
+	b, _ := json.Marshal(entry)
+	var remote struct {
+		URL string `json:"url"`
+	}
+	_ = json.Unmarshal(b, &remote)
+	if remote.URL != "" {
+		return []string{"url = " + tomlQuote(remote.URL)}
+	}
 	type standard struct {
 		Command string   `json:"command"`
 		Args    []string `json:"args"`
 	}
-	b, _ := json.Marshal(entry)
 	var st standard
 	_ = json.Unmarshal(b, &st)
 	args := make([]string, 0, len(st.Args))
@@ -374,8 +447,99 @@ func tomlQuote(s string) string {
 	return b.String()
 }
 
+// stripJSONC removes // and /* */ comments and trailing commas that appear
+// outside string literals, so JSONC configs (opencode.jsonc, VS Code
+// mcp.json) can be merged as strict JSON. String contents — including
+// comment-like text such as "http://…" or "/*x*/" — are preserved verbatim
+// (escapes honoured). This is a lexical pre-pass for merging only; the
+// output is then held to strict JSON, so genuinely invalid input still
+// errors rather than being silently reset.
+func stripJSONC(raw []byte) []byte {
+	// Pass 1: strip comments outside strings.
+	noComments := make([]byte, 0, len(raw))
+	inString := false
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if inString {
+			noComments = append(noComments, c)
+			if c == '\\' && i+1 < len(raw) {
+				i++
+				noComments = append(noComments, raw[i])
+				continue
+			}
+			if c == '"' {
+				inString = false
+			}
+			continue
+		}
+		switch {
+		case c == '"':
+			inString = true
+			noComments = append(noComments, c)
+		case c == '/' && i+1 < len(raw) && raw[i+1] == '/':
+			// Line comment: skip to (but keep) the newline.
+			i += 2
+			for i < len(raw) && raw[i] != '\n' {
+				i++
+			}
+			if i < len(raw) {
+				noComments = append(noComments, '\n')
+			} else {
+				i-- // balance the loop increment at end-of-input
+			}
+		case c == '/' && i+1 < len(raw) && raw[i+1] == '*':
+			// Block comment: replace with a space so tokens stay separated.
+			i += 2
+			for i < len(raw) && !(raw[i] == '*' && i+1 < len(raw) && raw[i+1] == '/') {
+				i++
+			}
+			i++ // consume '*'; loop increment consumes '/'
+			noComments = append(noComments, ' ')
+		default:
+			noComments = append(noComments, c)
+		}
+	}
+	// Pass 2: drop a comma outside a string when the next non-space byte
+	// closes an object or array.
+	out := make([]byte, 0, len(noComments))
+	inString = false
+	for i := 0; i < len(noComments); i++ {
+		c := noComments[i]
+		if inString {
+			out = append(out, c)
+			if c == '\\' && i+1 < len(noComments) {
+				i++
+				out = append(out, noComments[i])
+				continue
+			}
+			if c == '"' {
+				inString = false
+			}
+			continue
+		}
+		if c == '"' {
+			inString = true
+			out = append(out, c)
+			continue
+		}
+		if c == ',' {
+			j := i + 1
+			for j < len(noComments) && (noComments[j] == ' ' || noComments[j] == '\t' || noComments[j] == '\r' || noComments[j] == '\n') {
+				j++
+			}
+			if j < len(noComments) && (noComments[j] == '}' || noComments[j] == ']') {
+				continue // trailing comma: drop it
+			}
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
 // setNestedJSON sets one key inside a nested JSON object while preserving all
-// unrelated keys (as raw JSON) byte-for-byte. Invalid JSON is an error: the
+// unrelated keys (as raw JSON) byte-for-byte. JSONC comments and trailing
+// commas in an existing config are tolerated (stripped for the merge; the
+// written file is strict JSON). Genuinely invalid JSON is an error: the
 // installer never truncates or resets a config it cannot parse.
 func setNestedJSON(raw []byte, path []string, key string, value any) ([]byte, error) {
 	vb, err := json.Marshal(value)
@@ -384,7 +548,7 @@ func setNestedJSON(raw []byte, path []string, key string, value any) ([]byte, er
 	}
 	var root map[string]json.RawMessage
 	if len(bytes.TrimSpace(raw)) > 0 {
-		if err := json.Unmarshal(raw, &root); err != nil {
+		if err := json.Unmarshal(stripJSONC(raw), &root); err != nil {
 			return nil, fmt.Errorf("invalid JSON config: %w", err)
 		}
 	}
@@ -426,30 +590,54 @@ func setNestedJSON(raw []byte, path []string, key string, value any) ([]byte, er
 	return pretty.Bytes(), nil
 }
 
-// mergeTOMLSection replaces an existing [section] (and its body up to the next
-// section header) or appends a new one. It never parses or rewrites unrelated
-// TOML, so a careful line-based merge cannot corrupt existing settings.
+// tomlSectionName returns the dotted name inside a section header line,
+// tolerating leading whitespace, inner spaces and a trailing comment
+// ("[mcp_servers.golab] # mine"). The second result is false for non-header
+// lines and for array-of-tables headers ([[...]]), which never name our
+// section. Anything after the closing bracket that is not a comment is
+// malformed TOML and not treated as a header.
+func tomlSectionName(line string) (string, bool) {
+	t := strings.TrimSpace(line)
+	if !strings.HasPrefix(t, "[") || strings.HasPrefix(t, "[[") {
+		return "", false
+	}
+	end := strings.Index(t, "]")
+	if end < 0 {
+		return "", false
+	}
+	if rest := strings.TrimSpace(t[end+1:]); rest != "" && !strings.HasPrefix(rest, "#") {
+		return "", false
+	}
+	return strings.TrimSpace(t[1:end]), true
+}
+
+// mergeTOMLSection replaces an existing [section] (and its body and any
+// subtables such as [section.env], which would otherwise be orphaned and
+// collide with the new body) or appends a new one. Headers carrying a
+// trailing comment are matched and replaced with a clean header; duplicate
+// target sections are dropped. It never parses or rewrites unrelated TOML,
+// so a careful line-based merge cannot corrupt existing settings.
 func mergeTOMLSection(raw []byte, section string, kv []string) []byte {
 	header := "[" + section + "]"
 	lines := strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n")
 	out := make([]string, 0, len(lines)+len(kv)+3)
 	skipping, replaced := false, false
 	for _, line := range lines {
-		t := strings.TrimSpace(line)
-		if strings.HasPrefix(t, "[") && strings.HasSuffix(t, "]") {
-			skipping = false
-			if t == header {
-				if replaced {
-					skipping = true // drop a duplicate target section
-					continue
+		if name, isHeader := tomlSectionName(line); isHeader {
+			isTarget := name == section || strings.HasPrefix(name, section+".")
+			if isTarget {
+				if name == section && !replaced {
+					replaced = true
+					out = append(out, header)
+					out = append(out, kv...)
+					out = append(out, "")
 				}
-				replaced = true
+				// Drop the old body (and, for subtables/duplicates, the
+				// header itself) until the next unrelated section.
 				skipping = true
-				out = append(out, header)
-				out = append(out, kv...)
-				out = append(out, "")
 				continue
 			}
+			skipping = false
 		}
 		if skipping {
 			continue
@@ -488,7 +676,11 @@ func atomicWrite(p string, data []byte, dirSync func(string) error) (backup stri
 		if readErr != nil {
 			return "", fmt.Errorf("read previous config for backup: %w", readErr)
 		}
-		if writeErr := os.WriteFile(backup, previous, mode); writeErr != nil {
+		// .bak via the shared atomic write (temp + fsync + replace). The
+		// injected DirSync seam is deliberately NOT consulted here: tests
+		// count it once per atomicWrite for the main file only, and
+		// WriteFileAtomic fsyncs the parent dir itself.
+		if writeErr := platform.WriteFileAtomic(backup, previous, mode); writeErr != nil {
 			return "", fmt.Errorf("write config backup: %w", writeErr)
 		}
 	} else if !os.IsNotExist(statErr) {
@@ -515,7 +707,7 @@ func atomicWrite(p string, data []byte, dirSync func(string) error) (backup stri
 	if err := f.Close(); err != nil {
 		return "", err
 	}
-	if err := os.Rename(tmp, p); err != nil {
+	if err := platform.ReplaceAtomic(tmp, p); err != nil {
 		return "", err
 	}
 	if dirSync != nil {

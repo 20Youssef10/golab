@@ -38,6 +38,8 @@ type Config struct {
 	LegacyTokenPath  string
 	OAuthTokenPath   string
 	HistoryDir       string
+	KnownHostsPath   string
+	AccountsPath     string
 	AuthProvider     string
 	Owner, Repo      string
 	LastVerification error
@@ -88,7 +90,11 @@ type Report struct {
 	Findings     []Finding      `json:"findings"`
 }
 
-var sensitiveKeyRE = regexp.MustCompile(`(?i)"(client_secret|refresh_token|access_token|id_token|session_token|authorization|proxy_authorization|cookie|set_cookie|password|passwd|code_verifier|verifier|token|secret|api[_-]?key|credential|private[_-]?key)"\s*:`)
+// sensitiveKeyRE scans JSON keys in the sessions file. Keep aligned with
+// logx.freeFormPatterns / logx.IsSensitiveKey (the canonical table):
+// includes the Colab header keys (x-goog-colab-token, x-colab-token,
+// x-colab-ssh-token), auth_code and x-goog-api-key.
+var sensitiveKeyRE = regexp.MustCompile(`(?i)"(client_secret|refresh_token|access_token|id_token|session_token|authorization|proxy_authorization|cookie|set_cookie|password|passwd|code_verifier|verifier|auth_code|x-goog-colab-token|x-colab-token|x-colab-ssh-token|x-goog-api-key|token|secret|api[_-]?key|credential|private[_-]?key)"\s*:`)
 
 // Audit inspects the local configuration. It never contacts Google, never
 // probes the keyring and never reads a token value into a finding.
@@ -111,6 +117,8 @@ func Audit(ctx context.Context, cfg Config) (Report, error) {
 		{"oauth_token", cfg.OAuthTokenPath},
 		{"legacy_token", cfg.LegacyTokenPath},
 		{"history", cfg.HistoryDir},
+		{"known_hosts", cfg.KnownHostsPath},
+		{"accounts", cfg.AccountsPath},
 	} {
 		if p.path == "" {
 			continue
@@ -118,7 +126,10 @@ func Audit(ctx context.Context, cfg Config) (Report, error) {
 		if err := ctx.Err(); err != nil {
 			return rep, err
 		}
-		info, err := os.Stat(p.path)
+		// Lstat, not Stat: a symlinked state path must be reported as the
+		// link itself, never silently followed to its (possibly loose or
+		// secret-bearing) target.
+		info, err := os.Lstat(p.path)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
@@ -165,6 +176,10 @@ func checkMode(rep *Report, name string, info os.FileInfo) {
 		id = "auth.legacy-token.mode"
 	case "history":
 		id = "history.dir.mode"
+	case "known_hosts":
+		id = "ssh.known-hosts.mode"
+	case "accounts":
+		id = "state.accounts.mode"
 	}
 	rep.Findings = append(rep.Findings, Finding{
 		Severity: "warning", ID: id,
@@ -175,7 +190,7 @@ func checkMode(rep *Report, name string, info os.FileInfo) {
 
 func checkState(rep *Report, ctx context.Context, cfg Config) {
 	if cfg.LegacyTokenPath != "" {
-		if _, err := os.Stat(cfg.LegacyTokenPath); err == nil {
+		if _, err := os.Lstat(cfg.LegacyTokenPath); err == nil {
 			rep.Findings = append(rep.Findings, Finding{
 				Severity: "warning", ID: "auth.legacy-token",
 				Detail:      "a legacy Python token.json is still present",
@@ -251,7 +266,7 @@ func tokenStoreInfo(cfg Config) TokenStore {
 	case "adc":
 		return TokenStore{Tier: "none (Application Default Credentials)", Probe: "not-applicable"}
 	case "oauth2":
-		if _, err := os.Stat(cfg.OAuthTokenPath); err == nil {
+		if _, err := os.Lstat(cfg.OAuthTokenPath); err == nil {
 			return TokenStore{Tier: "owner-only file (oauth_token.json)", Probe: "unknown (keyring not probed)"}
 		}
 		return TokenStore{Tier: "keyring with owner-only file fallback", Probe: "unknown (keyring not probed)"}

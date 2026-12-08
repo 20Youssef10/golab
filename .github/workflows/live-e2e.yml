@@ -78,13 +78,13 @@ jobs:
         run: |
           set -euo pipefail
           echo "allocating ONE CPU session (billable)"
-          "$COLAB_BIN" new -s "$LIVE_SESSION" --accelerator NONE
+          "$COLAB_BIN" new -s "$LIVE_SESSION"
           "$COLAB_BIN" exec -s "$LIVE_SESSION" 'print("live smoke ok")'
           "$COLAB_BIN" stop -s "$LIVE_SESSION"
 
       # Sweeper: always runs, even if a step above failed. Dry-run by default;
-      # APPLY=1 only on an acknowledged billable run. Orphans ("[?]") fail the
-      # job so a human must unassign them explicitly.
+      # APPLY=1 only on an acknowledged billable run. Orphans ("?") fail the
+      # job so a human runs `golab reap --yes` explicitly.
       - name: Sweep sessions older than 60 minutes
         if: always()
         env:

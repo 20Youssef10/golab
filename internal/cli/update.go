@@ -40,8 +40,12 @@ func applyUpdate(ctx context.Context, d *app.Deps, cfg update.Config, rel *updat
 	if due {
 		persistUpdateCheck(d, rel)
 	}
+	// Both primary result lines are program output -> stdout, without the
+	// [colab] diagnostic prefix (agentout contract), matching upstream.
+	// Install confirmations and failures below stay [colab] diagnostics on
+	// stderr.
 	if rel == nil {
-		fmt.Fprintf(d.Stderr, "[colab] Colab CLI is up to date (version: %s).\n", cfg.CurrentVersion)
+		fmt.Fprintf(d.Stdout, "Colab CLI is up to date (version: %s).\n", cfg.CurrentVersion)
 	} else {
 		fmt.Fprintf(d.Stdout, "A new version is available: %s (current: %s).\n", rel.Version, cfg.CurrentVersion)
 		fmt.Fprintf(d.Stdout, "Run 'golab update --install' to upgrade in place.\n")

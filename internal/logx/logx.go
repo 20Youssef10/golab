@@ -7,10 +7,12 @@ package logx
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -27,6 +29,18 @@ func (s Secret) Reveal() string { return s.v }
 
 // String implements fmt.Stringer. It never reveals the secret.
 func (s Secret) String() string { return "REDACTED" }
+
+// Format implements fmt.Formatter so that %#v (Go-syntax) and %+v cannot
+// bypass String() and print the underlying value in struct-literal form.
+// Every verb renders exactly the REDACTED placeholder (%q keeps the
+// surrounding quotes a quoted verb implies).
+func (s Secret) Format(f fmt.State, verb rune) {
+	if verb == 'q' {
+		_, _ = io.WriteString(f, strconv.Quote("REDACTED"))
+		return
+	}
+	_, _ = io.WriteString(f, "REDACTED")
+}
 
 // LogValue implements slog.LogValuer.
 func (s Secret) LogValue() slog.Value { return slog.StringValue("REDACTED") }
@@ -92,7 +106,7 @@ func IsSensitiveKey(key string) bool {
 	switch k {
 	case "authorization", "proxyauthorization", "cookie", "setcookie",
 		"xcolabruntimeproxytoken",
-		"xgoogcolabtoken", "xcolabtoken", "xcolabsshtoken",
+		"xgoogcolabtoken", "xcolabtoken", "xcolabsshtoken", "xgoogapikey",
 		"token", "accesstoken", "refreshtoken", "idtoken", "sessiontoken",
 		"clientsecret", "secret", "code", "authcode", "verifier",
 		"codeverifier", "password", "passwd", "assertion",
@@ -141,10 +155,10 @@ var freeFormPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)(\bbearer\s+)[A-Za-z0-9._~+/-]{8,}=*`),
 	// JSON field forms. [_-]? absorbs snake_case, kebab-case and camelCase;
 	// (?i) covers SCREAMING_SNAKE and any other capitalisation.
-	regexp.MustCompile(`(?i)("(?:id[_-]?token|access[_-]?token|refresh[_-]?token|session[_-]?token|client[_-]?secret|code[_-]?verifier|password|passwd|secret|assertion|token|code)"\s*:\s*)"[^"]{2,}"`),
+	regexp.MustCompile(`(?i)("(?:id[_-]?token|access[_-]?token|refresh[_-]?token|session[_-]?token|client[_-]?secret|code[_-]?verifier|password|passwd|secret|assertion|x-goog-colab-token|x-colab-token|x-colab-ssh-token|x-goog-api-key|token|code)"\s*:\s*)"[^"]{2,}"`),
 	// Query-string forms (proxy tokens, OAuth codes, password/secret fields).
-	regexp.MustCompile(`(?i)([?&](?:colab[_-]runtime[_-]proxy[_-]token|id[_-]?token|access[_-]?token|refresh[_-]?token|session[_-]?token|client[_-]?secret|auth[_-]?code|code[_-]?verifier|password|passwd|secret|assertion|token|code|verifier)=)[^&\s"'#]+`),
-	regexp.MustCompile(`(?i)(\b(?:x-colab-runtime-proxy-token|x-goog-colab-token|x-colab-token|authorization|proxy-authorization|cookie|set-cookie)\b[ \t]*:[ \t]*)[^\r\n]+`),
+	regexp.MustCompile(`(?i)([?&](?:colab[_-]runtime[_-]proxy[_-]token|id[_-]?token|access[_-]?token|refresh[_-]?token|session[_-]?token|client[_-]?secret|auth[_-]?code|code[_-]?verifier|password|passwd|secret|assertion|x-goog-colab-token|x-colab-token|x-colab-ssh-token|x-goog-api-key|token|code|verifier)=)[^&\s"'#]+`),
+	regexp.MustCompile(`(?i)(\b(?:x-colab-runtime-proxy-token|x-goog-colab-token|x-colab-token|x-colab-ssh-token|x-goog-api-key|authorization|proxy-authorization|cookie|set-cookie)\b[ \t]*:[ \t]*)[^\r\n]+`),
 }
 
 // Redact is a defensive pass over free-form bodies before they are logged.

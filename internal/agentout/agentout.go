@@ -229,6 +229,10 @@ func redactCellResult(r CellResult) CellResult {
 	for i, item := range r.Data {
 		clean := DataItem{}
 		for k, v := range item {
+			if logx.IsSensitivePayloadKey(k) {
+				clean[logx.Redact(k)] = "REDACTED"
+				continue
+			}
 			clean[logx.Redact(k)] = redactCellValue(v)
 		}
 		data[i] = clean
@@ -255,6 +259,10 @@ func redactCellValue(v any) any {
 		return x
 	case map[string]any:
 		for k, value := range x {
+			if logx.IsSensitivePayloadKey(k) {
+				x[k] = "REDACTED"
+				continue
+			}
 			x[k] = redactCellValue(value)
 		}
 		return x

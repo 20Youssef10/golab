@@ -127,3 +127,63 @@ func TestReadNameservers(t *testing.T) {
 		t.Fatalf("nameservers = %v", got)
 	}
 }
+
+// Wave-2 (AUDIT-05 §3 item 3): bare and bracketed IPv6 nameservers must gain
+// the default :53 port (JoinHostPort brackets them), and the line check must
+// tokenise fields rather than HasPrefix — a comment mentioning "nameserver",
+// a "nameserverevil" token, or a bare "nameserver" line must not yield a
+// server, while leading whitespace before the keyword is fine.
+func TestReadNameserversIPv6AndTokenising(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+		want []string
+	}{
+		{
+			name: "bare ipv6 gains port and brackets",
+			body: "nameserver 2001:4860:4860::8888\n",
+			want: []string{"[2001:4860:4860::8888]:53"},
+		},
+		{
+			name: "bracketed ipv6 without port gains port",
+			body: "nameserver [2001:4860:4860::8888]\n",
+			want: []string{"[2001:4860:4860::8888]:53"},
+		},
+		{
+			name: "bracketed ipv6 with port kept",
+			body: "nameserver [2001:4860:4860::8888]:5353\n",
+			want: []string{"[2001:4860:4860::8888]:5353"},
+		},
+		{
+			name: "ipv4 bare and with port",
+			body: "nameserver 1.1.1.1\nnameserver 8.8.8.8:5353\n",
+			want: []string{"1.1.1.1:53", "8.8.8.8:5353"},
+		},
+		{
+			name: "comments blanks and near-miss tokens skipped",
+			body: "# nameserver 9.9.9.9\n\n  \nsearch example.com\nnameserver\nnameserverevil 1.2.3.4\nnameserver 8.8.4.4\n",
+			want: []string{"8.8.4.4:53"},
+		},
+		{
+			name: "leading whitespace tokenises",
+			body: "   nameserver 1.0.0.1\n\t nameserver 2606:4700:4700::1111\n",
+			want: []string{"1.0.0.1:53", "[2606:4700:4700::1111]:53"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := filepath.Join(t.TempDir(), "resolv.conf")
+			if err := os.WriteFile(p, []byte(tc.body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			got := readNameservers(p)
+			if len(got) != len(tc.want) {
+				t.Fatalf("nameservers = %v, want %v", got, tc.want)
+			}
+			for i := range tc.want {
+				if got[i] != tc.want[i] {
+					t.Errorf("nameservers[%d] = %q, want %q (all: %v)", i, got[i], tc.want[i], got)
+				}
+			}
+		})
+	}
+}

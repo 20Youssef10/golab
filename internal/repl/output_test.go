@@ -7,7 +7,6 @@ package repl
 import (
 	"bytes"
 	"encoding/base64"
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -115,10 +114,11 @@ func TestWriteOutputImageTempFallback(t *testing.T) {
 	}
 }
 
-// Regression: the fallback temp image is an internal artifact. The save notice
-// is still printed, but no file may be left behind. A user-requested
-// --output-image save is covered by TestWriteOutputImageToFile and stays.
-func TestWriteOutputImageTempFallbackCleanedUp(t *testing.T) {
+// Regression (F-04): the fallback temp image is reported as
+// "[Image saved to: ...]", so the reported path must persist with its
+// contents instead of being deleted by a defer. A user-requested
+// --output-image save is covered by TestWriteOutputImageToFile.
+func TestWriteOutputImageTempFallbackPersisted(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("TMPDIR", dir)
 	pf, out, errOut := newTestPiped(t)
@@ -142,15 +142,19 @@ func TestWriteOutputImageTempFallbackCleanedUp(t *testing.T) {
 	if filepath.Dir(reported) != dir {
 		t.Fatalf("reported path %q outside TMPDIR %q", reported, dir)
 	}
-	if _, err := os.Stat(reported); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("temp image left behind at %q (stat err %v)", reported, err)
+	got, err := os.ReadFile(reported)
+	if err != nil {
+		t.Fatalf("reported temp image missing at %q: %v", reported, err)
+	}
+	if string(got) != "PNGDATA" {
+		t.Fatalf("persisted temp image = %q; want PNGDATA", got)
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 0 {
-		t.Fatalf("temp dir not empty after render: %v", entries)
+	if len(entries) != 1 {
+		t.Fatalf("temp dir = %v; want the one reported image", entries)
 	}
 }
 

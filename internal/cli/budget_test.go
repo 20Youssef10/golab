@@ -2,10 +2,13 @@ package cli
 
 import (
 	"encoding/json"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/20Youssef10/golab/internal/testutil/fakecolab"
 )
 
 // TestBudgetCommandAdvisoryOnly proves the budget command is a GET-only
@@ -56,5 +59,21 @@ func TestBudgetCommandEnforceDenies(t *testing.T) {
 		if r.Method != "GET" {
 			t.Fatalf("budget issued %s %s", r.Method, r.Path)
 		}
+	}
+}
+
+// H-03 (AUDIT-05): a failed ccu-info sample must be surfaced on stderr, not
+// silently swallowed into an "unknown" decision with no trace of the error.
+func TestBudgetCommandSurfacesCCUFailure(t *testing.T) {
+	h := newHarness(t)
+	h.ctrl.SetFault(fakecolab.Fault{
+		Method: http.MethodGet, PathContains: "/ccu-info",
+		Status: http.StatusInternalServerError, Body: `{"error":"unavailable"}`, Times: -1,
+	})
+	if code := runNewCommand(t, h, "budget", "--max-balance", "10"); code != 0 {
+		t.Fatalf("exit = %d, want advisory 0; stderr = %s", code, h.stderr.String())
+	}
+	if !strings.Contains(h.stderr.String(), "ccu-info") {
+		t.Fatalf("stderr must surface the ccu-info failure, got %q", h.stderr.String())
 	}
 }

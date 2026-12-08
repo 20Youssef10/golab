@@ -23,9 +23,10 @@ func resumeCommand() *cobra.Command {
 	var name string
 	var timeout float64
 	cmd := &cobra.Command{
-		Use:   "resume",
-		Short: "Recover an interrupted execution without resubmitting code",
-		Args:  noArgs,
+		Use:         "resume",
+		Annotations: map[string]string{noTTLEnforcementAnnotation: "true"},
+		Short:       "Recover an interrupted execution without resubmitting code",
+		Args:        noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			d := depsOf(cmd)
 			if err := validateTimeout(timeout); err != nil {

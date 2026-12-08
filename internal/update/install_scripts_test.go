@@ -164,11 +164,12 @@ func TestInstallScriptVerificationGate(t *testing.T) {
 	for _, needle := range []string{
 		`"$COSIGN_BIN" verify-blob`, "--certificate-identity-regexp", "--certificate-oidc-issuer",
 		"sha256_file", "checksums.txt", "20Youssef10/golab", "--verify-only",
-		// Both binaries and the flat skills bundle ship in the signed archive.
-		"golab-mcp", "--no-skills", "--skills-dir", "XDG_DATA_HOME",
+		// The single golab binary (MCP is `golab mcp`) and the flat skills
+		// bundle ship in the signed archive.
+		"golab mcp", "--no-skills", "--skills-dir", "XDG_DATA_HOME",
 		"golab-skills.tar.gz", "golab-operations", "colab-mcp",
 		"tar -xzf \"$tmp/$asset\" -C \"$tmp\" golab-skills.tar.gz",
-		"install -m 0755", "--help", "-x \"$install_dir/$binary\"",
+		"install_file", "--help", "-x \"$install_dir/golab\"",
 		// cosign >= v2.6.5 is required before verification; older clients
 		// cannot read v0.3 --new-bundle-format bundles.
 		"MIN_COSIGN_VERSION", "2.6.5", "require_cosign_version",
@@ -380,14 +381,15 @@ func TestInstallScriptBootstrapPolicy(t *testing.T) {
 	s := string(raw)
 	for _, needle := range []string{
 		// download: curl -> wget -> python3 urllib, HTTPS only
-		"http_get", "curl -fsSL", "wget -q --https-only", "urllib.request",
+		"http_get", "curl -fsSL", "--proto =https", "--proto-redir =https",
+		"wget -q --https-only", "urllib.request",
 		"refusing non-HTTPS download", "refusing non-HTTPS redirect",
 		"no usable HTTPS downloader",
 		// hashing: sha256sum -> shasum -> openssl -> python3 hashlib
 		"sha256sum", "shasum -a 256", "openssl dgst -sha256", "hashlib.sha256",
 		"no usable SHA-256 implementation",
 		// archive: tar -> python3 tarfile with the same allowlist/traversal gate
-		"make_temp_dir", "umask 077", "golab-install.$$",
+		"make_temp_dir", "umask 077", "golab-install.$$", "GOLAB_VERIFY_TMP_DIR",
 		"list_archive_members", "extract_members", "tarfile.open",
 		"unexpected member in archive", "archive member escapes destination",
 		"unsafe archive member type", "issym()", "islnk()",
@@ -396,8 +398,10 @@ func TestInstallScriptBootstrapPolicy(t *testing.T) {
 		"cosign_checksums.txt", "COSIGN_CHECKSUMS_SHA256", "cosign_pinned_sha256",
 		"cosign_checksums.txt digest mismatch", "cosign bootstrap checksum mismatch",
 		"cosign_asset_for", "bootstrap_cosign", "no pinned cosign",
+		// file install: install -> cp+chmod -> python3 (zero prerequisites)
+		"install_file", "no usable file installer",
 		// CLI contract unchanged
-		"--verify-only", "--no-skills", "--skills-dir", "golab-mcp", "--help",
+		"--verify-only", "--no-skills", "--skills-dir", "golab mcp", "--help",
 	} {
 		if !strings.Contains(s, needle) {
 			t.Errorf("install.sh is missing %q", needle)
@@ -931,8 +935,8 @@ func TestPowerShellInstallScriptPolicy(t *testing.T) {
 	for _, needle := range []string{
 		"Get-FileHash", "cosign verify-blob", "--certificate-identity-regexp",
 		"--certificate-oidc-issuer", "checksums.txt", "20Youssef10/golab",
-		// Both binaries, opt-out skills flag and the documented skill path.
-		"golab-mcp.exe", "-NoSkills", "$SkillsDir", "LOCALAPPDATA",
+		// The single golab binary, opt-out skills flag and documented skill path.
+		"golab.exe mcp --help", "-NoSkills", "$SkillsDir", "LOCALAPPDATA",
 		"golab-skills.tar.gz", "SKILL.md", "--help",
 		// PowerShell built-ins only: no curl.exe/tar.exe package requirement.
 		"Invoke-WebRequest", "Invoke-RestMethod", "Expand-Archive", "New-Item",
@@ -943,6 +947,17 @@ func TestPowerShellInstallScriptPolicy(t *testing.T) {
 		"cosign >= v2.6.5", "Assert-CosignVersion", "cosign version",
 		"GitVersion", "too old", "go install github.com/sigstore/cosign/v2/cmd/cosign@latest",
 		"Bootstrap-Cosign", "cosign_checksums.txt", "COSIGN_VERSION",
+		// F-01: the expected digest must be stripped by exact "^sha256:"
+		// prefix, never by a TrimStart character set (which also strips
+		// leading hex digits 2/5/6/a). BUG-01: the signed zip also carries
+		// the goreleaser LICENSE/NOTICE/README/CHANGELOG files. SEC-03: TLS
+		// 1.2 floor and a unique GUID verify temp dir. USTAR prefix support
+		// in Expand-TarGz (field at offset 345, length 155).
+		"-replace '^sha256:', ''",
+		"'golab.exe', 'golab-skills.tar.gz', 'LICENSE', 'NOTICE', 'README.md', 'CHANGELOG.md'",
+		"[System.Net.ServicePointManager]::SecurityProtocol",
+		"[System.Net.SecurityProtocolType]::Tls12",
+		"golab-verify-", "GetString($header, 345, 155)", "$prefix",
 	} {
 		if !strings.Contains(s, needle) {
 			t.Fatalf("install.ps1 is missing %q", needle)
@@ -951,6 +966,8 @@ func TestPowerShellInstallScriptPolicy(t *testing.T) {
 	for _, forbidden := range []string{
 		"Invoke-Expression", "iex ", "curl.exe is required", "tar.exe is required",
 		"http://github.com",
+		"TrimStart('s','h','a','2','5','6',':')",
+		"-TempDir ([System.IO.Path]::GetTempPath())",
 	} {
 		if strings.Contains(s, forbidden) {
 			t.Fatalf("install.ps1 contains forbidden %q", forbidden)
@@ -973,9 +990,9 @@ func TestPowerShellInstallScriptPolicy(t *testing.T) {
 }
 
 // TestDistributionPipelineWiring pins the release/Docker contract: the
-// archive must contain both binaries and the skills, winget's .zip must come
-// from the same build, every published asset must be signed and attested, and
-// actions must be pinned to immutable commit SHAs.
+// archive must contain the single golab binary (MCP included) and the skills,
+// winget's .zip must come from the same build, every published asset must be
+// signed and attested, and actions must be pinned to immutable commit SHAs.
 func TestDistributionPipelineWiring(t *testing.T) {
 	root := filepath.Join("..", "..")
 	read := func(rel string) string {
@@ -988,7 +1005,7 @@ func TestDistributionPipelineWiring(t *testing.T) {
 	}
 	goreleaser := read(".goreleaser.yaml")
 	for _, needle := range []string{
-		"main: ./cmd/golab-mcp", "ids: [golab, golab-mcp]",
+		"main: ./cmd/golab", "ids: [golab]",
 		"formats: [tar.gz]", "formats: [tar.gz, zip]",
 		"scripts/make-skills-archive.sh", "golab-skills.tar.gz",
 		"name_template: checksums.txt",
@@ -997,11 +1014,10 @@ func TestDistributionPipelineWiring(t *testing.T) {
 			t.Errorf(".goreleaser.yaml is missing %q", needle)
 		}
 	}
-	// v0.5.0 removed the redundant standalone golab-mcp archive: every
-	// platform archive already contains both binaries. A second archive set
-	// doubled signatures, SBOMs and checksum lines without a different binary.
-	if strings.Contains(goreleaser, "mcp-standalone") || strings.Contains(goreleaser, "golab-mcp_{{") {
-		t.Error(".goreleaser.yaml still contains the removed standalone MCP archive")
+	for _, forbidden := range []string{"main: ./cmd/golab-mcp", "binary: golab-mcp", "mcp-standalone", "golab-mcp_{{"} {
+		if strings.Contains(goreleaser, forbidden) {
+			t.Errorf(".goreleaser.yaml still builds a separate golab-mcp binary: %q", forbidden)
+		}
 	}
 	release := read(filepath.Join(".github", "workflows", "release.yml"))
 	for _, needle := range []string{
@@ -1026,7 +1042,7 @@ func TestDistributionPipelineWiring(t *testing.T) {
 	}
 	dockerfile := read("Dockerfile")
 	for _, needle := range []string{
-		"CGO_ENABLED=0", "./cmd/golab-mcp", "/usr/share/golab/skills",
+		"CGO_ENABLED=0", "./cmd/golab", "golab mcp --help", "/usr/share/golab/skills",
 		"AS verify", "static-debian12:nonroot",
 	} {
 		if !strings.Contains(dockerfile, needle) {
@@ -1053,5 +1069,153 @@ func TestDistributionPipelineWiring(t *testing.T) {
 				t.Errorf("%s has an unpinned action: %s", name, strings.TrimSpace(line))
 			}
 		}
+	}
+
+	// F-02: skill directories must keep their search bit in the archive.
+	skillsScript := read(filepath.Join("scripts", "make-skills-archive.sh"))
+	if !strings.Contains(skillsScript, "--mode=a+rX,u+w,go-w") {
+		t.Error("make-skills-archive.sh does not use --mode=a+rX,u+w,go-w")
+	}
+	if strings.Contains(skillsScript, "--mode=0644") {
+		t.Error("make-skills-archive.sh still forces --mode=0644 (directories lose +x)")
+	}
+
+	// F-07: the live workflow must not pass the removed --accelerator flag,
+	// and the sweeper must not carry the blocking orphan TODO (reap is the
+	// documented orphan path; structured `sessions --json` is a later wave).
+	liveE2E := read(filepath.Join(".github", "workflows", "live-e2e.yml"))
+	if strings.Contains(liveE2E, "--accelerator") {
+		t.Error("live-e2e.yml still passes the nonexistent --accelerator flag")
+	}
+	sweeper := read(filepath.Join("scripts", "live-sweeper.sh"))
+	if strings.Contains(sweeper, "TODO") {
+		t.Error("live-sweeper.sh still contains TODO wording")
+	}
+	if !strings.Contains(sweeper, "reap") {
+		t.Error("live-sweeper.sh does not mention reap for orphan cleanup")
+	}
+
+	// F-01 (AUDIT-05 Track 1): CI must smoke-test install.ps1 under pwsh so a
+	// digest-normalisation regression cannot ship unseen again.
+	ci := read(filepath.Join(".github", "workflows", "ci.yml"))
+	for _, needle := range []string{"pwsh", "install.ps1", "ParseFile"} {
+		if !strings.Contains(ci, needle) {
+			t.Errorf("ci.yml is missing the pwsh install.ps1 smoke %q", needle)
+		}
+	}
+}
+
+// TestInstallScriptVerifyOnlyCleansBootDirOnFailure pins SEC-02: die inside
+// verify_local (for example a rejected cosign signature) must not leak the
+// bootstrap temp directory under TMPDIR.
+func TestInstallScriptVerifyOnlyCleansBootDirOnFailure(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash unavailable")
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("install.sh --verify-only requires a Unix shell")
+	}
+	root := filepath.Join("..", "..")
+	script := filepath.Join(root, "install.sh")
+	dir := t.TempDir()
+	binDir := filepath.Join(dir, "bin")
+	tmpBase := filepath.Join(dir, "tmp")
+	for _, d := range []string{binDir, tmpBase} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	artifact := filepath.Join(dir, "golab_1.2.3_linux_amd64.tar.gz")
+	artifactBytes := []byte("fake release archive")
+	if err := os.WriteFile(artifact, artifactBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(artifactBytes)
+	checksums := filepath.Join(dir, "checksums.txt")
+	if err := os.WriteFile(checksums,
+		[]byte(fmt.Sprintf("%s  %s\n", hex.EncodeToString(sum[:]), filepath.Base(artifact))), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bundle := filepath.Join(dir, "release.sigstore.json")
+	if err := os.WriteFile(bundle, []byte("bundle"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	leaked := func() []string {
+		t.Helper()
+		entries, err := os.ReadDir(tmpBase)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, e := range entries {
+			if strings.HasPrefix(e.Name(), "golab-install.") {
+				names = append(names, e.Name())
+			}
+		}
+		return names
+	}
+	runVerify := func(signExit int) error {
+		cosignStub(t, binDir, "GitVersion: v2.6.5", "", signExit)
+		cmd := exec.Command(bash, script, "--verify-only", artifact, bundle, checksums)
+		cmd.Env = append(os.Environ(),
+			"PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"),
+			"TMPDIR="+tmpBase)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			return fmt.Errorf("%v: %s", err, out)
+		}
+		return nil
+	}
+	if err := runVerify(1); err == nil {
+		t.Fatal("invalid cosign signature was accepted")
+	}
+	if got := leaked(); len(got) != 0 {
+		t.Fatalf("verify_local leaked temp dir(s) on failure: %v", got)
+	}
+	if err := runVerify(0); err != nil {
+		t.Fatalf("valid artifact rejected: %v", err)
+	}
+	if got := leaked(); len(got) != 0 {
+		t.Fatalf("verify_local leaked temp dir(s) on success: %v", got)
+	}
+}
+
+// TestInstallScriptInstallFileFallback pins DRIFT-05: with no `install`
+// command in PATH, install_file must still place an executable (0755) copy
+// via the cp+chmod fallback.
+func TestInstallScriptInstallFileFallback(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("install.sh install_file fallback requires a Unix shell")
+	}
+	dir := minimalBinDir(t, "cp", "chmod")
+	src := filepath.Join(t.TempDir(), "golab")
+	if err := os.WriteFile(src, []byte("cli-bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dest := filepath.Join(t.TempDir(), "golab")
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash unavailable")
+	}
+	cmd := exec.Command(bash, "-c", `source "$GOLAB_INSTALL_SCRIPT"
+install_file "$SRC_FILE" "$DEST_FILE"
+`)
+	cmd.Env = append(os.Environ(), "PATH="+dir, "SRC_FILE="+src, "DEST_FILE="+dest,
+		"GOLAB_INSTALL_SCRIPT="+mustAbsScript(t))
+	out2, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("install_file cp+chmod fallback: %v (%s)", err, out2)
+	}
+	st, err := os.Stat(dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Mode().Perm() != 0o755 {
+		t.Fatalf("installed mode = %o, want 755", st.Mode().Perm())
+	}
+	got, err := os.ReadFile(dest)
+	if err != nil || string(got) != "cli-bytes" {
+		t.Fatalf("installed bytes = %q, want %q (%v)", got, "cli-bytes", err)
 	}
 }

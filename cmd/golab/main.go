@@ -9,5 +9,8 @@ import (
 )
 
 func main() {
-	os.Exit(cli.Execute(context.Background(), os.Args[1:]))
+	// ExecuteWithArgv0 preserves argv0 compatibility: a copy or link of this
+	// binary named "golab-mcp" behaves as `golab mcp ...` for MCP-style
+	// flags, so existing client configs keep working after the merge.
+	os.Exit(cli.ExecuteWithArgv0(context.Background(), os.Args[0], os.Args[1:]))
 }

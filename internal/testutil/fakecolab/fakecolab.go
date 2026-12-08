@@ -126,6 +126,7 @@ type Server struct {
 	publicGetRuntime     Runtime
 	publicGetRuntimeHTTP int
 	publicDeleted        []string
+	publicCancels        []string
 	publicWaits          int
 	publicLastRuntimeID  string
 }
@@ -252,6 +253,13 @@ func (s *Server) PublicDeleted() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]string(nil), s.publicDeleted...)
+}
+
+// PublicCancels returns the operation names cancelled via POST /v1/{op}:cancel.
+func (s *Server) PublicCancels() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.publicCancels...)
 }
 
 // PublicWaits returns the number of GET /v1/{op}:wait calls observed.
@@ -401,6 +409,10 @@ func (s *Server) route(r *http.Request) (int, []byte, string) {
 	// Long-running operations: GET /v1/{op}:wait?timeout=30s.
 	if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/") && strings.HasSuffix(r.URL.Path, ":wait") {
 		return s.publicWait()
+	}
+	// POST /v1/{op}:cancel (Operations.Cancel).
+	if r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/v1/") && strings.HasSuffix(r.URL.Path, ":cancel") {
+		return s.publicCancel(r)
 	}
 	// GET/DELETE /v1beta/{name=runtimes/*}.
 	if strings.HasPrefix(r.URL.Path, "/v1beta/runtimes/") {
@@ -676,6 +688,14 @@ func (s *Server) publicWait() (int, []byte, string) {
 		}
 	}
 	return 200, mustJSON(op), "application/json"
+}
+
+func (s *Server) publicCancel(r *http.Request) (int, []byte, string) {
+	name := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/v1/"), ":cancel")
+	s.mu.Lock()
+	s.publicCancels = append(s.publicCancels, name)
+	s.mu.Unlock()
+	return 200, mustJSON(map[string]any{"name": name, "done": true}), "application/json"
 }
 
 func (s *Server) publicGet(r *http.Request) (int, []byte, string) {

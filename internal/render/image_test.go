@@ -3,7 +3,6 @@ package render
 import (
 	"bytes"
 	"encoding/base64"
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -133,12 +132,12 @@ func TestImageGIFUsesFileFallback(t *testing.T) {
 	}
 }
 
-// Regression: the temp image created when no --output-image is given is an
-// internal render artifact. The inline escape carries the displayed image, so
-// the file must be removed once its path has been reported; a user-requested
-// --output-image save must never be removed.
-func TestImageTempArtifactCleanup(t *testing.T) {
-	t.Run("temp file removed after inline display", func(t *testing.T) {
+// Regression (F-04): the temp image created when no --output-image is given
+// is reported to the user as "[Image saved to: ...]", so the path must remain
+// valid after return — the file must persist with its contents. Deleting it
+// in a defer made the reported path dangle.
+func TestImageTempArtifactPersisted(t *testing.T) {
+	t.Run("temp file persists after inline display", func(t *testing.T) {
 		tmpDir := t.TempDir()
 		var out, errOut bytes.Buffer
 		cfg := ImageConfig{
@@ -167,15 +166,19 @@ func TestImageTempArtifactCleanup(t *testing.T) {
 		if filepath.Dir(reported) != tmpDir {
 			t.Fatalf("reported path %q outside temp dir %q", reported, tmpDir)
 		}
-		if _, err := os.Stat(reported); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("temp image left behind at %q (stat err %v)", reported, err)
+		got, err := os.ReadFile(reported)
+		if err != nil {
+			t.Fatalf("reported temp image missing at %q: %v", reported, err)
+		}
+		if string(got) != "png-data" {
+			t.Fatalf("persisted temp image = %q; want png-data", got)
 		}
 		entries, err := os.ReadDir(tmpDir)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(entries) != 0 {
-			t.Fatalf("temp dir not empty after render: %v", entries)
+		if len(entries) != 1 {
+			t.Fatalf("temp dir = %v; want the one reported image", entries)
 		}
 	})
 	t.Run("output-image save is kept", func(t *testing.T) {

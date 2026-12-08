@@ -80,25 +80,39 @@ func (p *oauth2Provider) ClearToken(ctx context.Context) (ClearTokenResult, erro
 		}
 	}
 
-	// Current store: both tiers are attempted even if the availability probe
-	// failed or one tier errors (upstream PR #266's "attempt both stores"
-	// requirement). Every keyring call is bounded by the probe timeout.
+	// Current store: both tiers are attempted even if one tier errors
+	// (upstream PR #266's "attempt both stores" requirement), and every
+	// keyring call is bounded by the probe timeout. Total keyring wait is
+	// also bounded (H-06): once the probe has timed out — or a later Get
+	// times out — the remaining keyring operations are skipped instead of
+	// stacking another timeout each (3 x 5s = 15s hang on stuck keyrings).
+	// The local file tier is always attempted; it is fast and local.
 	if ts, ok := p.store.(*tieredStore); ok {
 		ts.probe()
-		v, getErr := withStringTimeout(ts.timeout, func() (string, error) {
-			return ts.kr.Get(KeyringService, ts.keyringUser())
-		})
-		if getErr == nil && v != "" {
-			res.Keyring, res.Removed = true, true
+		if ts.probeErr != nil && !ts.available {
+			if errors.Is(ts.probeErr, errKeyringTimeout) {
+				record(fmt.Errorf("auth: OS keyring timed out; skipped remaining keyring operations: %w", errKeyringTimeout))
+			}
+		} else {
+			v, getErr := withStringTimeout(ts.timeout, func() (string, error) {
+				return ts.kr.Get(KeyringService, ts.keyringUser())
+			})
+			if getErr == nil && v != "" {
+				res.Keyring, res.Removed = true, true
+			}
+			if errors.Is(getErr, errKeyringTimeout) {
+				record(fmt.Errorf("auth: OS keyring timed out; skipped keyring delete: %w", errKeyringTimeout))
+			} else {
+				err := withErrorTimeout(ts.timeout, func() error {
+					return ts.kr.Delete(KeyringService, ts.keyringUser())
+				})
+				if err != nil && !errors.Is(err, keyring.ErrNotFound) {
+					record(err)
+				}
+			}
 		}
 		if data, err := ts.file.Load(); err == nil && len(data) > 0 {
 			res.File, res.Removed = true, true
-		}
-		err := withErrorTimeout(ts.timeout, func() error {
-			return ts.kr.Delete(KeyringService, ts.keyringUser())
-		})
-		if err != nil && !errors.Is(err, keyring.ErrNotFound) {
-			record(err)
 		}
 		if err := ts.file.Delete(); err != nil && !errors.Is(err, os.ErrNotExist) {
 			record(err)

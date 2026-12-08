@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strings"
 	"time"
 
@@ -76,6 +75,15 @@ type Session struct {
 	// Additive and omitempty so legacy sessions.json files stay valid.
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
 	TTLAction string     `json:"ttl_action,omitempty"`
+	// TTLPrunePending marks a session whose TTL stop was attempted but whose
+	// local record could not yet be removed (remote unassign or local delete
+	// failed). While set, the record must be kept so the possibly-live VM
+	// stays tracked and the prune is retried; omitempty keeps legacy files
+	// (and the common false case) byte-identical.
+	TTLPrunePending bool `json:"ttl_prune_pending,omitempty"`
+	// CreatedAt is when this local record was created (additive,
+	// omitempty: legacy files without it load as zero/nil).
+	CreatedAt *time.Time `json:"created_at,omitempty"`
 }
 
 // Settings is the JSON schema of settings.json.
@@ -92,10 +100,17 @@ type Settings struct {
 	DefaultSession string `json:"default_session,omitempty"`
 }
 
-// DefaultSettings returns the Python CLI's defaults.
+// DefaultSettings returns golab's defaults. UpdateURL points at the
+// GitHub releases API actually queried by internal/update/check.go
+// (api.github.com/repos/<owner>/<repo>/releases/latest); the Python CLI's
+// PyPI URL it replaced is dead for this binary. The field stays in the
+// schema for JSON compatibility: existing settings files carrying the old
+// PyPI value still load, and `config unset update_url` restores this
+// default. The pinned updater never fetches this URL directly — owner/repo
+// are pinned in code — it is the human-facing default shown by `config`.
 func DefaultSettings() Settings {
 	return Settings{
-		UpdateURL:         "https://pypi.org/pypi/google-colab-cli/json",
+		UpdateURL:         "https://api.github.com/repos/20Youssef10/golab/releases/latest",
 		EnableUpdateCheck: true,
 	}
 }
@@ -381,6 +396,27 @@ func syncParentDir(dir string) error {
 	return d.Sync()
 }
 
+// refreshBackup replaces bak with a copy of the file currently at p. The
+// stale backup is removed first: os.Link fails with EEXIST against an
+// existing .bak, which previously froze the backup at the second write
+// forever (H-08). If hard-linking is unavailable (e.g. cross-device or a
+// filesystem without link support), fall back to copying the bytes through
+// the shared atomic-write helper. Callers hold the store lock.
+func refreshBackup(p, bak string) {
+	_ = os.Remove(bak)
+	if err := os.Link(p, bak); err == nil {
+		_ = platform.MakePrivate(bak)
+		return
+	}
+	data, err := os.ReadFile(p)
+	if err != nil {
+		return
+	}
+	if err := platform.WriteFileAtomic(bak, data, 0o600); err == nil {
+		_ = platform.MakePrivate(bak)
+	}
+}
+
 // writeJSON writes to a temp file in the same directory, fsyncs, keeps a .bak
 // of the previous good file and renames into place.
 func writeJSON(p string, v any) error {
@@ -417,11 +453,10 @@ func writeJSONWithDirSync(p string, v any, syncDir func(string) error) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	if _, err := os.Stat(p); err == nil && runtime.GOOS != "windows" {
-		_ = os.Link(p, p+".bak")
-		_ = platform.MakePrivate(p + ".bak")
+	if _, err := os.Stat(p); err == nil {
+		refreshBackup(p, p+".bak")
 	}
-	if err := os.Rename(tmp, p); err != nil {
+	if err := platform.ReplaceAtomic(tmp, p); err != nil {
 		return err
 	}
 	_ = platform.MakePrivate(p)

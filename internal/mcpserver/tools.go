@@ -2,10 +2,12 @@ package mcpserver
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
 	"strings"
+	"sync/atomic"
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -57,6 +59,7 @@ type execInput struct {
 	Session *string  `json:"session,omitempty" jsonschema:"Session to attach to; omit to resolve the current session"`
 	Code    string   `json:"code,omitempty" jsonschema:"Python source sent to the kernel over stdin, never through argv"`
 	File    *string  `json:"file,omitempty" jsonschema:"Optional local .py or .ipynb file; mutually exclusive with code"`
+	Cell    *string  `json:"cell,omitempty" jsonschema:"Optional notebook cell selector (0-based index, cell id, or # @title label); requires file to be a .ipynb and runs only the selected cell(s)"`
 	Timeout *float64 `json:"timeout,omitempty" jsonschema:"Seconds without kernel output before failing; 0 disables"`
 	Env     []string `json:"env,omitempty" jsonschema:"Environment variables in KEY=VALUE form set in the kernel; values are sent as-is, do not put secrets here"`
 	Secret  []string `json:"secret,omitempty" jsonschema:"Credential NAMES injected from the process environment or keyring; values are never echoed"`
@@ -150,7 +153,7 @@ func (in fetchInput) isConfirmed() bool { return in.Confirm }
 type resumeInput struct {
 	Session *string  `json:"session,omitempty" jsonschema:"Session holding the interrupted execution"`
 	Timeout *float64 `json:"timeout,omitempty" jsonschema:"Seconds without kernel output before failing"`
-	Confirm bool     `json:"confirm,omitempty" jsonschema:"Required: resuming re-executes code on the VM"`
+	Confirm bool     `json:"confirm,omitempty" jsonschema:"Required: resuming recovers an interrupted execution without resubmitting code"`
 }
 
 func (in resumeInput) isConfirmed() bool { return in.Confirm }
@@ -386,7 +389,7 @@ type installMCPInput struct {
 	Agents    []string `json:"agents,omitempty" jsonschema:"Agent names (opencode, claude-code, cursor, gemini, codex, vscode) or [all]; empty means all"`
 	Transport string   `json:"transport,omitempty" jsonschema:"stdio (default) or http"`
 	Addr      string   `json:"addr,omitempty" jsonschema:"HTTP listen address when transport is http"`
-	GolabBin  string   `json:"golab_bin,omitempty" jsonschema:"Absolute path to golab-mcp written into the configs; required for a write"`
+	GolabBin  string   `json:"golab_bin,omitempty" jsonschema:"Absolute path to the golab binary written into stdio configs (spawned as golab mcp --transport stdio); required for stdio entries, not required for http remote entries"`
 	Mode      string   `json:"mode,omitempty" jsonschema:"auto (default) writes configs; manual returns the exact snippet and writes nothing"`
 	DryRun    *bool    `json:"dry_run,omitempty" jsonschema:"Preview only (default true). Set false to write configs in auto mode"`
 	Confirm   bool     `json:"confirm,omitempty" jsonschema:"Required when dry_run is false in auto mode, because configs are written"`
@@ -659,6 +662,11 @@ func registerTools(s *mcp.Server, r *Runner, cfg Config) {
 		strFlag(&f, "older-than", ptrStr(in.OlderThan))
 		if in.DryRun == nil || *in.DryRun {
 			boolFlag(&f, "dry-run", true)
+		} else if in.Confirm {
+			// The CLI refuses a non-dry reap without --yes when stdin is
+			// not a TTY (an MCP subprocess never has one). The confirm
+			// gate above has passed, so forward --yes — never without it.
+			boolFlag(&f, "yes", true)
 		}
 		boolFlag(&f, "json", true)
 		return invocation{command: "reap", flags: f}
@@ -688,11 +696,15 @@ func registerTools(s *mcp.Server, r *Runner, cfg Config) {
 		if in.Code != "" && ptrStr(in.File) != "" {
 			return errors.New("code and file are mutually exclusive")
 		}
+		if ptrStr(in.Cell) != "" && ptrStr(in.File) == "" {
+			return errors.New("cell selector requires file to be a .ipynb notebook")
+		}
 		return requireConfirm("colab_exec", in)
 	}, func(in execInput) invocation {
 		f := newFlags()
 		strFlag(&f, "session", ptrStr(in.Session))
 		strFlag(&f, "file", ptrStr(in.File))
+		strFlag(&f, "cell", ptrStr(in.Cell))
 		floatFlag(&f, "timeout", in.Timeout)
 		arrayFlag(&f, "env", in.Env)
 		arrayFlag(&f, "secret", in.Secret)
@@ -740,6 +752,10 @@ func registerTools(s *mcp.Server, r *Runner, cfg Config) {
 		f := newFlags()
 		strFlag(&f, "session", ptrStr(in.Session))
 		boolFlag(&f, "all", in.All)
+		// `stop --all` prompts unless --yes is set and refuses on a
+		// non-TTY stdin; a single-session stop has no such gate. Forward
+		// --yes only when all+confirm (the gate above guarantees confirm).
+		boolFlag(&f, "yes", in.All && in.Confirm)
 		boolFlag(&f, "verify", in.Verify)
 		return invocation{command: "stop", flags: f}
 	})
@@ -762,7 +778,7 @@ func registerTools(s *mcp.Server, r *Runner, cfg Config) {
 
 	register(s, r, &mcp.Tool{
 		Name:        "colab_resume",
-		Description: "MUTATING: resume an interrupted execution in a session (re-runs remote code). Requires confirm:true.",
+		Description: "MUTATING: resume an interrupted execution in a session, recovering its output without resubmitting code. Requires confirm:true.",
 		Annotations: mutating("Resume an interrupted execution"),
 	}, func(in resumeInput) error { return requireConfirm("colab_resume", in) }, func(in resumeInput) invocation {
 		f := newFlags()
@@ -874,6 +890,11 @@ func registerTools(s *mcp.Server, r *Runner, cfg Config) {
 		f := newFlags()
 		strFlag(&f, "session", ptrStr(in.Session))
 		boolFlag(&f, "wait-for-consent", in.WaitForConsent)
+		// Without --wait-for-consent the CLI waits for Enter after browser
+		// consent unless --yes is set; an MCP subprocess cannot answer
+		// that prompt, so forward --yes on confirm (browser consent
+		// itself remains human-only; --yes never bypasses it).
+		boolFlag(&f, "yes", in.Confirm && !in.WaitForConsent)
 		inv := invocation{command: "drivemount", flags: f}
 		if p := ptrStr(in.Path); p != "" {
 			inv.positional = []string{p}
@@ -969,6 +990,8 @@ func registerTools(s *mcp.Server, r *Runner, cfg Config) {
 		}
 		return inst.InstallSkills(agentinstall.SkillsRequest{Targets: in.Targets, DryRun: in.DryRun})
 	})
+
+	registerNBTools(s)
 }
 
 // registerDirect registers a tool whose handler operates locally (no golab
@@ -1049,13 +1072,30 @@ func applyEnumConstraints(tool *mcp.Tool, t reflect.Type) {
 // as tool errors so the SDK sets isError with a redacted message.
 func register[In any](s *mcp.Server, r *Runner, tool *mcp.Tool, gate func(In) error, build func(In) invocation) {
 	applyEnumConstraints(tool, reflect.TypeFor[In]())
-	mcp.AddTool(s, tool, func(ctx context.Context, _ *mcp.CallToolRequest, in In) (*mcp.CallToolResult, ToolOutput, error) {
+	mcp.AddTool(s, tool, func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, ToolOutput, error) {
 		if gate != nil {
 			if err := gate(in); err != nil {
 				return nil, ToolOutput{}, err
 			}
 		}
-		out, err := r.Run(ctx, tool.Name, build(in))
+		// Streamed progress only when the client supplied a progressToken:
+		// the runner then uses --output ndjson line-by-line and each event
+		// becomes a notifications/progress. Without a token the buffered
+		// --output json path is preserved exactly.
+		var progress func(string)
+		if req != nil && req.Params != nil && req.Session != nil {
+			if token := req.Params.GetProgressToken(); token != nil {
+				var n atomic.Int64
+				progress = func(text string) {
+					_ = req.Session.NotifyProgress(ctx, &mcp.ProgressNotificationParams{
+						ProgressToken: token,
+						Message:       truncate(text, 256),
+						Progress:      float64(n.Add(1)),
+					})
+				}
+			}
+		}
+		out, err := r.RunWithProgress(ctx, tool.Name, build(in), progress)
 		if err != nil {
 			var ae *AgentError
 			if errors.As(err, &ae) {
@@ -1063,8 +1103,17 @@ func register[In any](s *mcp.Server, r *Runner, tool *mcp.Tool, gate func(In) er
 				// preceded it are diagnostics the agent needs. Return an
 				// isError result that keeps both the message and the partial
 				// output instead of discarding them as "malformed output".
+				// SDK v1.9 deliberately skips the typed Out -> StructuredContent
+				// conversion for IsError results, so set it explicitly here:
+				// the SDK leaves a handler-supplied StructuredContent intact.
 				res := &mcp.CallToolResult{IsError: true}
 				res.Content = append(res.Content, &mcp.TextContent{Text: ae.Error()})
+				if b, mErr := json.Marshal(out); mErr == nil {
+					res.StructuredContent = json.RawMessage(b)
+				}
+				if out.Output != "" {
+					res.Content = append(res.Content, &mcp.TextContent{Text: out.Output})
+				}
 				return res, out, nil
 			}
 		}

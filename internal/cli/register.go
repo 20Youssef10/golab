@@ -15,6 +15,7 @@ func registerCommands(root *cobra.Command) {
 	registerSSHCommands(root)
 	registerAutomationCommands(root)
 	registerUpdateCommand(root)
+	registerMCPCommand(root)
 	registerExtraUtilityCommands(root)
 	RegisterLogoutCommands(root)
 	RegisterDoctorCommands(root)
@@ -35,4 +36,5 @@ func registerCommands(root *cobra.Command) {
 	RegisterInitCommands(root)    // [tier5] init
 	RegisterUseCommands(root)     // [tier5] use NAME
 	RegisterAccountCommands(root) // named accounts with isolated sessions
+	registerInitGCPCommand(root)  // B7: init-gcp-project (read-only checks; gated apply)
 }

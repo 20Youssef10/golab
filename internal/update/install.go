@@ -96,7 +96,7 @@ func VerifyAndInstall(ctx context.Context, cfg Config, rel *Release) error {
 	if info, statErr := os.Stat(target); statErr == nil {
 		mode = info.Mode().Perm()
 	}
-	if err := replaceBinary(target, binary, runtime.GOOS, mode); err != nil {
+	if err := replaceBinary(target, binary, mode); err != nil {
 		return fmt.Errorf("replace executable: %w", err)
 	}
 	return nil
@@ -184,8 +184,11 @@ func extractBinary(archive []byte, goos string, limit int64) ([]byte, error) {
 }
 
 // flatArchiveFiles is the complete set of root-level files our GoReleaser
-// archives may contain: the two binaries, the four documentation files and
-// one nested tar.gz holding the Agent Skills. The skill bundle is FLAT on
+// archives may contain: the golab binary, the four documentation files and
+// one nested tar.gz holding the Agent Skills. Legacy golab-mcp names remain
+// accepted (but never selected for extraction) so an older signed release
+// stays installable during the transition; new releases do not ship them.
+// The skill bundle is FLAT on
 // purpose: v0.2.0 updaters reject every member containing "/", so a nested
 // .agents/skills/... layout made signed self-update fail after v0.3.0.
 // An exact allowlist (rather than "any flat name") keeps a hostile extra file
@@ -244,7 +247,7 @@ func (b *boundedReader) Read(p []byte) (int, error) {
 // and the .old file is removed on the next start by CleanupOld. The currently
 // running executable is never deleted. On Unix an atomic rename over the target
 // is sufficient and preserves the running process.
-func replaceBinary(target string, data []byte, goos string, mode fs.FileMode) error {
+func replaceBinary(target string, data []byte, mode fs.FileMode) error {
 	dir := filepath.Dir(target)
 	tmp, err := os.CreateTemp(dir, ".golab-update-*")
 	if err != nil {

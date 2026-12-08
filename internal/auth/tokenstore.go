@@ -90,6 +90,7 @@ type tieredStore struct {
 
 	probeOnce  sync.Once
 	available  bool
+	probeErr   error // why the probe failed (nil when available); read by ClearToken after probe()
 	probeData  []byte
 	noticeOnce sync.Once
 }
@@ -117,6 +118,7 @@ func (s *tieredStore) probe() {
 			s.available = true
 		default:
 			s.available = false
+			s.probeErr = err
 			s.notice(err)
 		}
 	})
@@ -290,58 +292,15 @@ func (f *fileStore) Save(data []byte) error {
 }
 
 func (f *fileStore) saveLocked(data []byte) error {
-	dir := filepath.Dir(f.path)
-	tmp, err := os.CreateTemp(dir, ".oauth-token-*")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	defer func() { _ = os.Remove(tmpName) }()
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	// Windows cannot rename over an existing file.
-	if runtime.GOOS == "windows" {
-		_ = os.Remove(f.path)
-	}
-	if err := os.Rename(tmpName, f.path); err != nil {
+	// Shared atomic write (SEC-07): temp in the same dir + fsync +
+	// Windows-safe replace without pre-deleting the target + parent-dir
+	// fsync. The helper chmods the temp file before the rename, so the
+	// published token file is owner-only.
+	if err := platform.WriteFileAtomic(f.path, data, 0o600); err != nil {
 		return err
 	}
 	// Defensive: some filesystems ignore the temp file's mode on rename.
-	if err := os.Chmod(f.path, 0o600); err != nil {
-		return err
-	}
-	// The rename is not durable until the parent directory entry is
-	// fsynced; without this a crash can lose the credential write even
-	// though the file contents were synced.
-	_ = syncParentDir(filepath.Dir(f.path))
-	return nil
-}
-
-// syncParentDir best-effort fsyncs a directory. Windows refuses directory
-// fsync on some filesystems, so failures there are ignored.
-func syncParentDir(dir string) error {
-	d, err := os.Open(dir)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = d.Close() }()
-	if err := d.Sync(); err != nil && runtime.GOOS != "windows" {
-		return err
-	}
-	return nil
+	return os.Chmod(f.path, 0o600)
 }
 
 func (f *fileStore) Delete() error {

@@ -1,6 +1,6 @@
-# golab command map (v0.2.0)
+# golab command map
 
-Source of truth: `golab --help` and `<command> --help` for the v0.2.0 binary (54 top-level commands), cross-checked against `docs/USAGE.md`. Re-run `golab version` and `<command> --help` before relying on a flag in a different build. Global flags are listed at the end; command-local flags below exclude `-h/--help`.
+Source of truth: `golab --help` and `<command> --help` for the installed binary, cross-checked against `docs/USAGE.md`. This map groups the current surface by purpose rather than pinning a hard-coded command count (counts drift as commands land): session lifecycle, execution, files/VM inspection, detached jobs/provenance, spend/diagnostics/utilities, and multi-account. Re-run `golab version` and `<command> --help` before relying on a flag in a different build. Global flags are listed at the end; command-local flags below exclude `-h/--help`.
 
 ## Session lifecycle
 
@@ -10,7 +10,7 @@ Source of truth: `golab --help` and `<command> --help` for the v0.2.0 binary (54
 | `sessions` | — | Reconciles local records with the server; `[?]` rows are server-side orphans. |
 | `status` | `-s`, `--watch`, `--interval DURATION` | Shows hardware/shape/variant and IDLE or BUSY. |
 | `stop` | `-s`, `--all`, `--verify` | `--all` needs a TTY or `--yes`/`COLAB_ASSUME_YES=1`; `--verify` adds a GET. |
-| `attach` | `--runtime NAME`, `-s` | Public API only; attaches an existing browser-created runtime, no allocation. |
+| `attach` | `--runtime NAME`, `-s`, `--all`, `--refresh` | Attaches an existing browser-created runtime on either plane (tunnel or Public API), no allocation. `--all` imports every discovered Web UI runtime not already attached; `--refresh` refreshes proxy token, URL and expiry of attached runtimes. `--all` cannot be combined with `--runtime`/`--refresh`. |
 | `reap` | `--dry-run`, `--older-than DURATION`, `--json` | Unassigns orphan runtimes (billable); preview first. |
 | `resume` | `-s`, `--timeout SECONDS` | Recovers an interrupted execution without resubmitting code. |
 | `restart-kernel` | `-s` | Restarts the kernel; does not change the assignment. |
@@ -19,6 +19,7 @@ Source of truth: `golab --help` and `<command> --help` for the v0.2.0 binary (54
 | `config` | `get`, `set`, `unset`, `list`, `path` | Reads/writes local settings.json; printed values are redacted. |
 | `init` | `--force` | Scaffolds `golab.yaml` and `.golabignore`. |
 | `state` | `migrate [--apply] [--dry-run] [--json]` | Additive `schema_version` stamp; preserves session records. |
+| `account` | `add NAME`, `list`, `use NAME`, `show [NAME]`, `remove NAME` | Named Google-account profiles. Selecting one for a single invocation: global `--account NAME` / `GOLAB_ACCOUNT`. Sign-in consent stays human-only; removing a profile does not stop its remote VMs. |
 
 ## Execution
 
@@ -84,9 +85,9 @@ Source of truth: `golab --help` and `<command> --help` for the v0.2.0 binary (54
 
 ## Global flags (all commands)
 
-`--auth oauth2|adc`, `--budget-profile NAME`, `-c/--client-oauth-config PATH`, `--config PATH`, `--explain`, `--logtostderr`, `--no-public-api`, `--output text|json|ndjson`, `--public-api`, `--scopes full|minimal`, `--yes`. Boolean flags accept optional `=true|false`. There is no `--debug` flag; use `COLAB_DEBUG=1`.
+`--account NAME` (env `GOLAB_ACCOUNT`), `--auth oauth2|adc`, `--budget-profile NAME`, `-c/--client-oauth-config PATH`, `--config PATH`, `--explain`, `--logtostderr`, `--no-public-api`, `--output text|json|ndjson`, `--public-api`, `--scopes full|minimal`, `--yes`. Boolean flags accept optional `=true|false`. There is no `--debug` flag; use `COLAB_DEBUG=1`.
 
 ## Companion surfaces
 
-- MCP server binary: `go install github.com/20Youssef10/golab/cmd/golab-mcp@latest`; flags `--transport stdio|http`, `--addr :8080`, `--golab-bin PATH`. See the sibling `colab-mcp` skill.
-- Distribution configs in `packaging/`: `golab.rb` (Homebrew), `golab.json` (Scoop), `20Youssef10.golab*.yaml` (winget), `nfpm.yaml` (`.deb`/`.rpm`/`.apk`). winget manifests are blocked pending a `.zip` repack of the signed release (only `.tar.gz` assets exist). Channel configs are not install proof.
+- MCP server: `golab mcp` (`go install github.com/20Youssef10/golab/cmd/golab@latest`); flags `--transport stdio|http`, `--addr :8080`, `--golab-bin PATH` (default current executable), `--auth-token TOKEN`, `--allow-interfaces`; 46 `colab_*` tools. See the sibling `colab-mcp` skill.
+- Distribution configs in `packaging/`: `golab.rb` (Homebrew), `golab.json` (Scoop), `20Youssef10.golab*.yaml` (winget), `nfpm.yaml` (`.deb`/`.rpm`/`.apk`). The winget manifests use signed `.zip` repacks of the same release binaries (hashes from the signed `checksums.txt`) and are ready for a `winget-pkgs` PR. Channel configs are not install proof.

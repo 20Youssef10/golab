@@ -375,6 +375,106 @@ func TestPublicAssignReconcileRejectsHardwareMismatch(t *testing.T) {
 	require.NotContains(t, err.Error(), "other-token")
 }
 
+// H-04 (AUDIT-05): when the final POST attempt fails transiently and no
+// retries remain, assignPublic must do a last getRuntimePublic reconcile
+// before returning the error, mirroring the tunnel path's reconcileFinal
+// (upstream issue #263 shape). Otherwise a runtime created server-side by
+// that last POST is orphaned and billed with no local session.
+func TestPublicAssignFinalAttemptReconciles(t *testing.T) {
+	fake := fakecolab.New()
+	defer fake.Close()
+	fake.SetFault(fakecolab.Fault{
+		Method: http.MethodPost, PathContains: "/v1beta/runtimes",
+		Status: http.StatusBadGateway, Times: -1,
+	})
+	fake.SetPublicGetRuntime(fakecolab.Runtime{
+		Name: "runtimes/r-final", Endpoint: "m-s-final", URL: "https://final.example",
+		Token: "final-token", Variant: "VARIANT_CPU", Accelerator: "NONE", Shape: "SHAPE_STANDARD",
+	}, 0)
+
+	c, err := colabapi.New(colabapi.Config{
+		Domain: fake.TunURL(), PublicAPI: fake.PublicURL(), HTTPClient: fake.Client(),
+		ClientAgent: "colab-go-test", UsePublicAPI: true,
+		Retries: -1, Backoff: -1, // retries explicitly disabled: the first POST is the final attempt
+	})
+	require.NoError(t, err)
+
+	res, err := c.Assign(context.Background(), colabapi.AssignRequest{NotebookHash: fixedHash(t)})
+	require.NoError(t, err)
+	require.NotNil(t, res)
+	require.True(t, res.Reattached, "final failure must reattach an already-created runtime")
+	require.Equal(t, "runtimes/r-final", res.RuntimeName)
+
+	posts, gets := 0, 0
+	for _, r := range fake.Requests() {
+		if r.Method == http.MethodPost && r.Path == "/v1beta/runtimes" {
+			posts++
+		}
+		if r.Method == http.MethodGet && strings.HasPrefix(r.Path, "/v1beta/runtimes/") {
+			gets++
+		}
+	}
+	require.Equal(t, 1, posts, "no retry POST may be issued")
+	require.Equal(t, 1, gets, "final POST must be reconciled with one GET")
+}
+
+// H-04 (AUDIT-05): operation errors must never leak the raw server message
+// (it may embed credentials), and gRPC codes 8 (RESOURCE_EXHAUSTED) and 14
+// (UNAVAILABLE) must map to retryable typed errors instead of the generic
+// ErrUnexpectedResponse.
+func TestPublicOperationErrorRedactsAndMapsRetryableCodes(t *testing.T) {
+	const secret = "OPSECRET_12345"
+
+	t.Run("code 8 maps to a retryable 429", func(t *testing.T) {
+		fake := fakecolab.New()
+		defer fake.Close()
+		fake.SetPublicAssign(fakecolab.PublicOperationSpec{ErrorCode: 8, ErrorMessage: `{"token":"` + secret + `"}`})
+		_, err := publicClient(t, fake).Assign(context.Background(), colabapi.AssignRequest{NotebookHash: fixedHash(t)})
+		require.Error(t, err)
+		require.NotContains(t, err.Error(), secret)
+		require.False(t, errors.Is(err, colabapi.ErrUnexpectedResponse), "got %v", err)
+		var se *colabapi.StatusError
+		require.True(t, errors.As(err, &se), "got %v", err)
+		require.Equal(t, http.StatusTooManyRequests, se.Code)
+		require.NotContains(t, se.Body, secret)
+	})
+
+	t.Run("code 14 maps to a retryable 503", func(t *testing.T) {
+		fake := fakecolab.New()
+		defer fake.Close()
+		fake.SetPublicAssign(fakecolab.PublicOperationSpec{ErrorCode: 14, ErrorMessage: "Bearer " + secret})
+		_, err := publicClient(t, fake).Assign(context.Background(), colabapi.AssignRequest{NotebookHash: fixedHash(t)})
+		require.Error(t, err)
+		require.NotContains(t, err.Error(), secret)
+		require.False(t, errors.Is(err, colabapi.ErrUnexpectedResponse), "got %v", err)
+		var se *colabapi.StatusError
+		require.True(t, errors.As(err, &se), "got %v", err)
+		require.Equal(t, http.StatusServiceUnavailable, se.Code)
+		require.NotContains(t, se.Body, secret)
+	})
+
+	t.Run("code 3 body is redacted", func(t *testing.T) {
+		fake := fakecolab.New()
+		defer fake.Close()
+		fake.SetPublicAssign(fakecolab.PublicOperationSpec{ErrorCode: 3, ErrorMessage: `{"token":"` + secret + `"}`})
+		_, err := publicClient(t, fake).Assign(context.Background(), colabapi.AssignRequest{NotebookHash: fixedHash(t)})
+		require.Error(t, err)
+		require.NotContains(t, err.Error(), secret)
+		var se *colabapi.StatusError
+		require.True(t, errors.As(err, &se), "got %v", err)
+		require.NotContains(t, se.Body, secret)
+	})
+
+	t.Run("unknown code message is redacted", func(t *testing.T) {
+		fake := fakecolab.New()
+		defer fake.Close()
+		fake.SetPublicAssign(fakecolab.PublicOperationSpec{ErrorCode: 2, ErrorMessage: `{"token":"` + secret + `"}`})
+		_, err := publicClient(t, fake).Assign(context.Background(), colabapi.AssignRequest{NotebookHash: fixedHash(t)})
+		require.Error(t, err)
+		require.NotContains(t, err.Error(), secret)
+	})
+}
+
 // Backward compatibility: Unassign on the tunnel path is unchanged.
 func TestTunnelUnassignStillWorksUnderPublicClientFlag(t *testing.T) {
 	fake := fakecolab.New()

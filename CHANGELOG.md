@@ -8,6 +8,129 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Breaking changes are defined as changes to the CLI surface, flag semantics,
 on-disk schema or persisted token format (per AGENTS.md).
 
+## [0.6.0] - 2026-12-08
+
+AUDIT-05 Tracks 1–5 wave: single-binary MCP merge, cell-level notebook
+tools, GCP project setup, structured session/job output, parallel
+uploads, and the full P0/P1 hardening pass. Fake-backed tests only —
+no live-VM proof is claimed for the new surfaces below.
+
+### Added
+
+- **`golab mcp` is the MCP server (single binary).** The standalone
+  `golab-mcp` binary merged into `golab mcp` (stdio and streamable HTTP,
+  `--transport/--addr/--golab-bin/--auth-token/--allow-interfaces`);
+  `cmd/golab-mcp` remains only as a thin compatibility shim and release
+  archives ship one binary. `golab update --install` therefore upgrades
+  CLI and MCP server together.
+- **MCP tools 42 → 46, cell-level notebook tools.** `colab_nb_list_cells`
+  and `colab_nb_read_cell` (read-only), `colab_nb_edit_cell` and
+  `colab_nb_insert_cell` (confirm-gated, local `.ipynb` via `internal/nb`),
+  plus an optional `cell` selector on `colab_exec`. A single-source test
+  now guards `tools/list` == `docs-site/_data/mcp-tools.yml` == every
+  skill/docs count claim.
+- **`golab exec --cell SELECTOR`** (repeatable): run only the selected
+  notebook cell(s) by 0-based index, cell ID, or `# @title` label without
+  re-running prior cells. Unknown selectors fail before attaching.
+- **Streamed MCP progress.** When a client supplies a `progressToken`,
+  subprocess tools stream `--output ndjson` line-by-line and forward
+  `notifications/progress`; without a token the buffered
+  `--output json` behaviour is unchanged.
+- **MCP prompts and resource templates.** Prompts
+  `colab_debug_cuda_oom`, `colab_safe_gpu_experiment`,
+  `colab_security_audit`; templates `golab://session/{name}/status` and
+  `golab://jobs/{id}/log`.
+- **`golab init-gcp-project [--project ID] [--dry-run] [--apply] [--check] [--json]`.**
+  Read-only checks (auth scopes/account, ADC quota-project signal, project
+  existence, `colaboratory.googleapis.com` enabled) via fixed `gcloud`
+  argv. `--dry-run`/`--explain` print the exact apply plan and run nothing;
+  `--apply` prints the plan first and mutates only after `--yes` or an
+  interactive confirmation — never silently.
+- **Structured session/job output.** `sessions --json`, `status --json`
+  (native `golab/sessions/1` documents; no JSON-in-string under
+  `--output json`), `jobs --json` (`golab/jobs/1`), `status --all-accounts`
+  (read-only local summary across profiles, `--json` supported), and
+  `created_at` persisted on new local session records (legacy files
+  without it still load). `sessions`/`status` text lines show
+  `Expires in: …` only when the Public API exposed a real `ExpireTime`.
+- **`upload -j/--jobs N`** (default `4`) for bounded-parallel recursive
+  uploads; `1` is sequential. `download -r` now streams to disk instead
+  of buffering whole files in RAM.
+- **`account add` best-effort email:** when `--email` is omitted,
+  `Profile.Email` is filled from tokeninfo after sign-in; a lookup
+  failure never fails the add.
+
+### Changed
+
+- **MCP Go SDK v1.7.0 → v1.9.1** (progress notifications, prompts/resource
+  templates, JSON depth/exhaustion and redirect hardening). Error-event
+  results now set `structuredContent` explicitly (SDK v1.9 skips the
+  typed conversion for `isError` results), preserving prior output.
+- **`golab fetch` is https-only:** plain `http://` URLs are rejected
+  before any kernel call; the VM snippet enforces
+  `wget --https-only` / `curl --proto '=https'`.
+- **`golab update` stream consistency:** both primary result lines
+  ("new version available" / "up to date") are program output on stdout;
+  `[colab]` diagnostics stay on stderr. `fetchChecksum` strips the GNU
+  `*binary` marker in `checksums.txt` lines.
+- **`exec`/`run --json` framing under `--output` is deliberate:**
+  `--output json` → one `golab/1` cells document, `--output ndjson` →
+  `golab/1` events (the MCP runner path), text → one NDJSON record per
+  cell. `tail -f`/`logs -f` no longer skip bytes on >1 MiB bursts:
+  the tail snippet reports `truncated` and a resume offset at the bytes
+  actually read.
+- **`scripts/live-sweeper.sh`** drives `sessions --json` + `reap --yes`
+  (ages from persisted `created_at`), dry-run by default (`APPLY=1`),
+  fail-safe on parse errors.
+- **Shared atomic writes:** `platform.WriteFileAtomic` (temp + fsync +
+  Windows-safe replace + parent-dir fsync) now backs REPL history,
+  agent-install `.bak` files, and the state/account/env/init/log paths
+  migrated in Wave 1; `sshx` host-key writes use `platform.SyncParentDir`.
+- **`sync` is production-grade:** `.golabignore` is honoured, remote
+  directories are walked recursively, transfers stream, the manifest
+  checkpoints atomically per action, and `.` is accepted as `LOCAL`.
+
+### Fixed
+
+- **AUDIT-05 P0s:** `install.ps1` SHA-256 prefix stripping (was eating
+  leading hex digits); skills archive directory modes (`0644` → `a+rX`);
+  `agentinstall` OpenCode/Claude Code/remote-HTTP MCP config shapes
+  against live client schemas; inline terminal images surviving
+  sanitisation and fallback images no longer being deleted before
+  display; `sshx` stdin-FD resize watching; REPL multi-line
+  submit/history (`prevLines`, JSON-lines history); live-e2e workflow's
+  nonexistent `--accelerator` flag.
+- **Spend/protocol safety:** TTL expiry no longer deletes `status`/
+  `stop`/`jobs`/`logs`/`resume` targets before they run and only deletes
+  locally after a successful unassign (`ttl_prune_pending` otherwise);
+  `run` tears down on CU-monitor setup failure and `--enforce`
+  cancellation, pre-checks `--max-cu` before allocating, and matches
+  `exec --json` error records; budget profile names like `corporate`
+  are no longer rejected as price-table keys; Public API final-attempt
+  reconciliation, redacted operation errors, gRPC 8/14 mapping, and
+  HTTP-status-before-size-cap classification.
+- **Public API cancellation:** Ctrl+C during a slow Public API assign
+  now issues Operations.Cancel (`POST /v1/{op}:cancel`, or an
+  allowMissing runtime delete before an operation name exists) on a
+  background context and returns a typed `ErrOperationCancelled`
+  wrapping the context error instead of abandoning a provisioning VM.
+- **Isolation and state:** `audit`/`doctor --fix` honour `--config`/
+  `--account` paths; per-account `history/` and `default_session`;
+  secret single-flight keyed by `(service,user)`; OAuth refresh uses
+  the configured HTTP client and persists rotated tokens; `logout`
+  no longer hangs 15 s on a stuck keyring; state `.bak` refresh and
+  Windows-safe atomic replaces (no delete-then-rename windows).
+- **Ergonomics carried from Wave 2:** `help <parent> <subcommand>`
+  works; `--output json` no longer double-encodes subcommand `--json`
+  documents as JSON-in-string events; `extractInlineEnv`/detach env
+  precedence, `logs -f` offset tailing with exit-check-first polling,
+  `wait` timeout handling, and `fetch` sub-second timeouts.
+- **Leaf fixes:** Termux IPv6 nameserver parsing, `vmstat` find path
+  normalisation, `nbparams` nested-key handling, `sshx` key/URL
+  escaping, `doctorfix` Windows mode checks, `auditsec` `Lstat` +
+  widened secret patterns, `logx.Secret` `%#v` redaction, `whoami`
+  bearer header instead of `?access_token=`, trace append locking.
+
 ## [0.5.0] - 2026-12-02
 
 ### Added
@@ -837,7 +960,8 @@ remote-path scans. **Live Colab e2e is still human-gated** per AGENTS.md.
 
 - Audit baseline: initial Go port, audit reports AUDIT-00…04, canonical module path.
 
-[Unreleased]: https://github.com/20Youssef10/golab/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/20Youssef10/golab/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/20Youssef10/golab/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/20Youssef10/golab/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/20Youssef10/golab/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/20Youssef10/golab/compare/v0.2.0...v0.3.0

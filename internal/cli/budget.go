@@ -53,8 +53,13 @@ func NewBudgetCommand() *cobra.Command {
 				return err
 			}
 			// Tier 1 item 3: sample ccu-info into the private CU ledger.
+			// H-03: a failed sample is surfaced on stderr rather than
+			// silently swallowed; the decision then reports usage as
+			// unknown (and --enforce denies) instead of looking routine.
 			consumption, err := sampleCCU(cmd.Context(), d, client, "budget")
-			if err == nil {
+			if err != nil {
+				fmt.Fprintf(d.Stderr, "[colab] budget: ccu-info unavailable (%s); decision will be reported as unknown.\n", logx.Redact(err.Error()))
+			} else {
 				usage = consumption
 			}
 			decision, err := budget.Check(cmd.Context(), usage, policy)

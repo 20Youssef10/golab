@@ -7,10 +7,15 @@ package colabapi
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"golang.org/x/oauth2"
 
 	"github.com/20Youssef10/golab/internal/logx"
 )
@@ -127,5 +132,86 @@ func TestGetAndBodyRequestsKeepContentLength(t *testing.T) {
 	}
 	if len(puts[0].transferEncoding) != 0 {
 		t.Errorf("PUT TransferEncoding = %q, want none", puts[0].transferEncoding)
+	}
+}
+
+// H-04 (AUDIT-05): the auth layer wraps transports in *oauth2.Transport.
+// cloneClient must unwrap it, clone its Base *http.Transport (applying the
+// explicit timeouts), and install a copy — never mutating the caller's
+// transport and never dropping the authenticator.
+func TestCloneClientOAuth2Transport(t *testing.T) {
+	base := &http.Transport{}
+	src := oauth2.NewClient(context.Background(), oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "tok"}))
+	src.Transport = &oauth2.Transport{Base: base}
+	srcTransport := src.Transport
+
+	c := cloneClient(src, time.Second)
+	ot, ok := c.Transport.(*oauth2.Transport)
+	if !ok {
+		t.Fatalf("cloned transport = %T, want *oauth2.Transport (authenticator dropped)", c.Transport)
+	}
+	if ot == srcTransport {
+		t.Fatal("oauth2 transport was not copied")
+	}
+	bt, ok := ot.Base.(*http.Transport)
+	if !ok {
+		t.Fatalf("cloned oauth2 Base = %T, want *http.Transport", ot.Base)
+	}
+	if bt == base {
+		t.Fatal("underlying *http.Transport was not cloned")
+	}
+	if bt.DialContext == nil || bt.TLSHandshakeTimeout <= 0 || bt.ResponseHeaderTimeout <= 0 || bt.IdleConnTimeout <= 0 {
+		t.Fatalf("cloned Base transport is missing explicit timeouts: %+v", bt)
+	}
+	if base.DialContext != nil {
+		t.Fatal("caller's transport was mutated by cloneClient")
+	}
+	if c.Timeout != time.Second {
+		t.Fatalf("cloned client timeout = %v, want 1s", c.Timeout)
+	}
+
+	// A bare *http.Transport keeps the previous clone-and-default behaviour.
+	plain := cloneClient(&http.Client{Transport: &http.Transport{}}, time.Second)
+	pt, ok := plain.Transport.(*http.Transport)
+	if !ok || pt.DialContext == nil {
+		t.Fatalf("plain transport clone = %T %+v, want tuned *http.Transport", plain.Transport, pt)
+	}
+
+	// An oauth2 transport with a nil Base must gain a tuned default base so
+	// requests still authenticate through the copy.
+	src2 := &http.Client{Transport: &oauth2.Transport{}}
+	c2 := cloneClient(src2, time.Second)
+	ot2, ok := c2.Transport.(*oauth2.Transport)
+	if !ok {
+		t.Fatalf("nil-Base oauth2 clone = %T, want *oauth2.Transport", c2.Transport)
+	}
+	if ot2.Base == nil {
+		t.Fatal("nil oauth2 Base was not replaced with a default transport")
+	}
+}
+
+// H-04 (AUDIT-05): gRPC 8 (RESOURCE_EXHAUSTED) and 14 (UNAVAILABLE) map to
+// dedicated retryable sentinels that isPublicTransient recognises, so
+// callers branch with errors.Is instead of matching message text.
+func TestOperationErrorRetryableSentinels(t *testing.T) {
+	c := &client{}
+	req := AssignRequest{NotebookHash: NewNotebookHash(uuid.MustParse("12345678-1234-5678-1234-567812345678"))}
+	for _, tc := range []struct {
+		code int
+		want error
+	}{
+		{8, ErrResourceExhausted},
+		{14, ErrUnavailable},
+	} {
+		_, err := c.mapOperationError(context.Background(), req, &publicStatus{Code: tc.code, Message: "boom"})
+		if !errors.Is(err, tc.want) {
+			t.Fatalf("code %d: err = %v, want errors.Is(err, %v)", tc.code, err, tc.want)
+		}
+		if errors.Is(err, ErrUnexpectedResponse) {
+			t.Fatalf("code %d: err unexpectedly matches ErrUnexpectedResponse: %v", tc.code, err)
+		}
+		if !isPublicTransient(err) {
+			t.Fatalf("code %d: err %v is not recognised as transient/retryable", tc.code, err)
+		}
 	}
 }

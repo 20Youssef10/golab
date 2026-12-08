@@ -13,10 +13,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"sort"
 	"time"
 
 	"github.com/gofrs/flock"
+
+	"github.com/20Youssef10/golab/internal/platform"
 )
 
 const staleLockAge = 24 * time.Hour
@@ -29,25 +32,33 @@ type Config struct {
 	OAuthTokenPath  string
 	LegacyTokenPath string
 	KnownHostsPath  string
+	// AccountsPath is the accounts.json registry (its .lock is checked for
+	// staleness and its mode for group/other access, like the other state
+	// files — aligned with auditsec's inventory).
+	AccountsPath string
 }
 
 // FS is the injectable filesystem seam. TryLock returns true when another
-// process currently holds the advisory lock for that path.
+// process currently holds the advisory lock for that path. GOOS selects
+// platform behaviour (chmod advice is skipped on Windows); empty means the
+// host GOOS, which is also what DefaultFS reports.
 type FS struct {
 	Stat    func(string) (os.FileInfo, error)
 	Chmod   func(string, os.FileMode) error
 	Rename  func(string, string) error
 	TryLock func(string) (bool, error)
 	Now     func() time.Time
+	GOOS    string
 }
 
 // DefaultFS uses the real filesystem and gofrs/flock with a short timeout so
 // a live holder can never be renamed out from under itself.
 func DefaultFS() FS {
 	return FS{
+		GOOS:   goruntime.GOOS,
 		Stat:   os.Stat,
 		Chmod:  func(p string, m os.FileMode) error { return os.Chmod(p, m) },
-		Rename: os.Rename,
+		Rename: platform.ReplaceAtomic,
 		TryLock: func(p string) (bool, error) {
 			lock := flock.New(p)
 			ok, err := lock.TryLockContext(context.Background(), 50*time.Millisecond)
@@ -99,6 +110,9 @@ func withDefaults(fs FS) FS {
 	if fs.Now == nil {
 		fs.Now = DefaultFS().Now
 	}
+	if fs.GOOS == "" {
+		fs.GOOS = goruntime.GOOS
+	}
 	return fs
 }
 
@@ -113,13 +127,21 @@ func Inspect(ctx context.Context, cfg Config, fs FS) ([]Fix, error) {
 		id, path string
 		mode     os.FileMode
 	}
-	for _, t := range []target{
-		{"config.dir.mode", cfg.ConfigDir, 0o700},
-		{"state.sessions.mode", cfg.SessionsPath, 0o600},
-		{"state.settings.mode", cfg.SettingsPath, 0o600},
-		{"auth.token-file.mode", cfg.OAuthTokenPath, 0o600},
-		{"auth.legacy-token.mode", cfg.LegacyTokenPath, 0o600},
-	} {
+	// POSIX mode advice is meaningless on Windows (ACLs govern access
+	// there; every file reports loose mode bits), so skip it entirely.
+	chmodTargets := []target{}
+	if fs.GOOS != "windows" {
+		chmodTargets = []target{
+			{"config.dir.mode", cfg.ConfigDir, 0o700},
+			{"state.sessions.mode", cfg.SessionsPath, 0o600},
+			{"state.settings.mode", cfg.SettingsPath, 0o600},
+			{"state.accounts.mode", cfg.AccountsPath, 0o600},
+			{"ssh.known-hosts.mode", cfg.KnownHostsPath, 0o600},
+			{"auth.token-file.mode", cfg.OAuthTokenPath, 0o600},
+			{"auth.legacy-token.mode", cfg.LegacyTokenPath, 0o600},
+		}
+	}
+	for _, t := range chmodTargets {
 		if t.path == "" {
 			continue
 		}
@@ -141,10 +163,19 @@ func Inspect(ctx context.Context, cfg Config, fs FS) ([]Fix, error) {
 			Mode: t.mode, SafeApply: true,
 		})
 	}
+	// Every state file that takes an flock gets a stale-lock check when its
+	// lock file is present (aligned with auditsec's file inventory):
+	// sessions, settings, accounts, the OAuth token file and known_hosts.
 	locks := []string{}
-	for _, p := range []string{cfg.SessionsPath, cfg.SettingsPath, cfg.KnownHostsPath} {
-		if p != "" {
-			locks = append(locks, p+".lock")
+	seenLock := map[string]bool{}
+	for _, p := range []string{cfg.SessionsPath, cfg.SettingsPath, cfg.AccountsPath, cfg.OAuthTokenPath, cfg.KnownHostsPath} {
+		if p == "" {
+			continue
+		}
+		lock := p + ".lock"
+		if !seenLock[lock] {
+			seenLock[lock] = true
+			locks = append(locks, lock)
 		}
 	}
 	for i, lock := range locks {

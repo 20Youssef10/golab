@@ -163,6 +163,9 @@ func (c *client) assignPublic(ctx context.Context, req AssignRequest) (*Assignme
 	requestID := uuid.NewString()
 	var op publicOperation
 	for attempt := 0; ; attempt++ {
+		if ctx.Err() != nil {
+			return nil, c.cancelAssignOnContext(ctx, "", runtimeID)
+		}
 		u := c.publicURL("/v1beta/runtimes", url.Values{
 			"runtimeId": {runtimeID},
 			"requestId": {requestID},
@@ -175,35 +178,134 @@ func (c *client) assignPublic(ctx context.Context, req AssignRequest) (*Assignme
 		if err == nil {
 			break
 		}
+		if ctx.Err() != nil {
+			// No operation name is known yet: ask the server to drop the
+			// provisioning runtime (allowMissing DELETE) on a background
+			// context so Ctrl+C cannot abandon a billable VM silently.
+			return nil, c.cancelAssignOnContext(ctx, "", runtimeID)
+		}
 		if !isPublicTransient(err) {
 			return nil, mapAssignError(err, req)
 		}
 		if attempt >= c.retries {
+			// Mirror the tunnel path's reconcileFinal: the final POST may
+			// have created the runtime before its response was lost, so
+			// reconcile once with GET before reporting the failure,
+			// otherwise a billed runtime is orphaned with no session.
+			res, recErr := c.reconcilePublic(ctx, req, runtimeID)
+			if recErr != nil {
+				return nil, recErr
+			}
+			if res != nil {
+				return res, nil
+			}
 			return nil, err
 		}
 		if err := c.sleep(ctx, backoffDelay(c.backoff, attempt)); err != nil {
+			if ctx.Err() != nil {
+				return nil, c.cancelAssignOnContext(ctx, "", runtimeID)
+			}
 			return nil, err
 		}
 		// An uncertain POST may have created the runtime. The id is derived
 		// from the notebook hash, so a GET reconciles before we POST again.
-		if rt, getErr := c.getRuntimePublic(ctx, runtimeID); getErr == nil && rt.Name != "" {
-			if err := verifyReattachHardware(req, rt); err != nil {
-				return nil, err
-			}
-			out := mapPublicRuntime(rt, time.Now())
-			return &AssignmentResponse{
-				Accelerator: out.Accelerator, Endpoint: out.Endpoint,
-				RuntimeName: out.RuntimeName, RuntimeProxyInfo: out.RuntimeProxyInfo,
-				Variant: out.Variant, Reattached: true,
-			}, nil
+		res, recErr := c.reconcilePublic(ctx, req, runtimeID)
+		if recErr != nil {
+			return nil, recErr
+		}
+		if res != nil {
+			return res, nil
 		}
 	}
 	return c.waitPublicOperation(ctx, req, &op)
 }
 
+// reconcilePublic looks up the runtime derived from the notebook hash. It
+// returns (nil, nil) when no runtime is visible yet, a hardware-mismatch
+// error when one exists with different hardware, and a reattached
+// assignment when one matches the request.
+func (c *client) reconcilePublic(ctx context.Context, req AssignRequest, runtimeID string) (*AssignmentResponse, error) {
+	rt, getErr := c.getRuntimePublic(ctx, runtimeID)
+	if getErr != nil || rt.Name == "" {
+		return nil, nil
+	}
+	if err := verifyReattachHardware(req, rt); err != nil {
+		return nil, err
+	}
+	out := mapPublicRuntime(rt, time.Now())
+	return &AssignmentResponse{
+		Accelerator: out.Accelerator, Endpoint: out.Endpoint,
+		RuntimeName: out.RuntimeName, RuntimeProxyInfo: out.RuntimeProxyInfo,
+		Variant: out.Variant, Reattached: true,
+	}, nil
+}
+
+// escapeOperationName validates and path-escapes a server-returned
+// operation name before it is spliced into a /v1/{name}:verb URL. The name
+// must be a plain relative path of safe segments (no query/fragment,
+// no "..", no backslashes); anything else is rejected rather than letting
+// a hostile or corrupt server redirect the request.
+func escapeOperationName(raw string) (string, error) {
+	name := strings.TrimPrefix(strings.TrimSpace(raw), "/")
+	if name == "" || strings.ContainsAny(name, "?#\\\x00") {
+		return "", fmt.Errorf("%w: invalid operation name", ErrUnexpectedResponse)
+	}
+	parts := strings.Split(name, "/")
+	for i, part := range parts {
+		if part == "" || part == "." || part == ".." {
+			return "", fmt.Errorf("%w: invalid operation name", ErrUnexpectedResponse)
+		}
+		parts[i] = url.PathEscape(part)
+	}
+	return strings.Join(parts, "/"), nil
+}
+
+// cancelPublicOperation issues Operations.Cancel (POST /v1/{op}:cancel).
+func (c *client) cancelPublicOperation(ctx context.Context, opName string) error {
+	name, err := escapeOperationName(opName)
+	if err != nil {
+		return err
+	}
+	u := c.publicURL("/v1/"+name+":cancel", nil)
+	return c.doRequest(ctx, http.MethodPost, u, requestOptions{
+		contentType: "application/json",
+		body:        bytes.NewReader([]byte("{}")),
+	})
+}
+
+// cancelAssignOnContext converts a context cancellation during a Public
+// API assign into ErrOperationCancelled, first issuing the best cleanup
+// the model supports on a fresh background context: Operations.Cancel
+// when the operation name is known, otherwise an allowMissing DELETE of
+// the deterministic runtime id. A cleanup failure is reported in the
+// returned error, never swallowed silently.
+func (c *client) cancelAssignOnContext(ctx context.Context, opName, runtimeID string) error {
+	ctxErr := ctx.Err()
+	if ctxErr == nil {
+		return nil
+	}
+	bg, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	target := opName
+	var cancelErr error
+	if opName != "" {
+		cancelErr = c.cancelPublicOperation(bg, opName)
+	} else {
+		target = runtimeID
+		cancelErr = c.unassignPublic(bg, runtimeID, "")
+	}
+	if cancelErr != nil {
+		return fmt.Errorf("%w: %w: cancelling provisioning %q also failed: %w", ErrOperationCancelled, ctxErr, target, cancelErr)
+	}
+	return fmt.Errorf("%w: %w: provisioning %q cancelled", ErrOperationCancelled, ctxErr, target)
+}
+
 func (c *client) waitPublicOperation(ctx context.Context, req AssignRequest, op *publicOperation) (*AssignmentResponse, error) {
 	transient := 0
 	for polls := 0; polls <= maxPublicAssignPolls; polls++ {
+		if ctx.Err() != nil {
+			return nil, c.cancelAssignOnContext(ctx, op.Name, req.NotebookHash.RuntimeID())
+		}
 		if op.Done {
 			if op.Error != nil {
 				return c.mapOperationError(ctx, req, op.Error)
@@ -229,13 +331,19 @@ func (c *client) waitPublicOperation(ctx context.Context, req AssignRequest, op 
 		if op.Name == "" {
 			return nil, fmt.Errorf("%w: operation has no name", ErrUnexpectedResponse)
 		}
-		name := strings.TrimPrefix(op.Name, "/")
+		name, escErr := escapeOperationName(op.Name)
+		if escErr != nil {
+			return nil, escErr
+		}
 		u := c.publicURL("/v1/"+name+":wait", url.Values{"timeout": {"30s"}})
 		var next publicOperation
 		err := c.doRequest(ctx, http.MethodGet, u, requestOptions{
 			parse: func(b []byte) error { return json.Unmarshal(b, &next) },
 		})
 		if err != nil {
+			if ctx.Err() != nil {
+				return nil, c.cancelAssignOnContext(ctx, op.Name, req.NotebookHash.RuntimeID())
+			}
 			if !isPublicTransient(err) {
 				return nil, mapAssignError(err, req)
 			}
@@ -243,6 +351,9 @@ func (c *client) waitPublicOperation(ctx context.Context, req AssignRequest, op 
 				return nil, err
 			}
 			if err := c.sleep(ctx, backoffDelay(c.backoff, transient)); err != nil {
+				if ctx.Err() != nil {
+					return nil, c.cancelAssignOnContext(ctx, op.Name, req.NotebookHash.RuntimeID())
+				}
 				return nil, err
 			}
 			transient++
@@ -256,6 +367,9 @@ func (c *client) waitPublicOperation(ctx context.Context, req AssignRequest, op 
 }
 
 func isPublicTransient(err error) bool {
+	if errors.Is(err, ErrResourceExhausted) || errors.Is(err, ErrUnavailable) {
+		return true
+	}
 	if se := statusOf(err); se != nil {
 		return retryableStatus(se.Code)
 	}
@@ -263,12 +377,25 @@ func isPublicTransient(err error) bool {
 }
 
 // mapOperationError maps the LRO error codes from the migration plan:
-// 9 → too many assignments, 6 → already-exists recovery, 3/7 → 400/403.
+// 9 → too many assignments, 6 → already-exists recovery, 3/7 → 400/403,
+// 8/14 → retryable typed errors. The server message is free-form text that
+// may embed credentials, so it only ever reaches an error (or a
+// StatusError.Body) after the same redaction pass applied to HTTP bodies.
 func (c *client) mapOperationError(ctx context.Context, req AssignRequest, st *publicStatus) (*AssignmentResponse, error) {
-	msg := st.Message
+	msg := redactBody([]byte(st.Message))
 	switch st.Code {
 	case 9: // FAILED_PRECONDITION
 		return nil, fmt.Errorf("%w: %s", ErrTooManyAssignments, msg)
+	case 8: // RESOURCE_EXHAUSTED → HTTP 429, retryable
+		return nil, fmt.Errorf("%w: %w", ErrResourceExhausted, &StatusError{
+			Code: http.StatusTooManyRequests, Body: msg,
+			Method: http.MethodPost, Path: "/v1beta/runtimes",
+		})
+	case 14: // UNAVAILABLE → HTTP 503, retryable
+		return nil, fmt.Errorf("%w: %w", ErrUnavailable, &StatusError{
+			Code: http.StatusServiceUnavailable, Body: msg,
+			Method: http.MethodPost, Path: "/v1beta/runtimes",
+		})
 	case 6: // ALREADY_EXISTS
 		rt, err := c.getRuntimePublic(ctx, req.NotebookHash.RuntimeID())
 		if err != nil {

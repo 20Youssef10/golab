@@ -131,6 +131,8 @@ except OSError:
     size = -1
 chunk = ""
 err = ""
+truncated = False
+next_offset = size
 if size >= 0:
     try:
         with open(path, "rb") as f:
@@ -141,16 +143,20 @@ if size >= 0:
                 lines = data.splitlines()
                 if start > 0 and lines:
                     lines = lines[1:]
-                chunk = b"\n".join(lines[-n:]).decode("utf-8", "replace")
+                chunk = b"\n".join(lines[-n:] if n > 0 else []).decode("utf-8", "replace")
+                next_offset = size
             else:
                 start = offset if offset > 0 else 0
                 if start > size:
                     start = 0
                 f.seek(start)
-                chunk = f.read(size - start).decode("utf-8", "replace")
+                data = f.read(min(size - start, 1048576))
+                truncated = (size - start) > len(data)
+                chunk = data.decode("utf-8", "replace")
+                next_offset = start + len(data)
     except OSError as e:
         err = type(e).__name__
-_emit({"offset": size, "chunk": chunk[:1048576], "exists": size >= 0, "error": err})
+_emit({"offset": next_offset, "truncated": truncated, "chunk": chunk[:1048576], "exists": size >= 0, "error": err})
 `
 }
 
@@ -202,7 +208,7 @@ _emit({"lines": lines})
 
 // BuildFindCode runs a bounded find (maxdepth + head) with a shell-quoted name.
 func BuildFindCode(path, name string, maxResults int) string {
-	payload := map[string]any{"path": path, "name": name, "max_results": maxResults}
+	payload := map[string]any{"path": vmAbsPath(path), "name": name, "max_results": maxResults}
 	return pyPrelude + pyPayload(payload) + `
 p = _PAYLOAD
 argv = ["find", p["path"], "-maxdepth", "12", "-name", p["name"]]
@@ -216,9 +222,11 @@ _emit({"lines": out[:1048576]})
 `
 }
 
-// BuildFetchCode downloads with `wget -c`, falls back to `curl -C -`, and
-// optionally verifies a SHA-256 digest. The URL and destination arrive as JSON
-// data; argv is used (no shell) so nothing is interpolated unquoted.
+// BuildFetchCode downloads with `wget --https-only -c`, falls back to
+// `curl --proto =https`, and optionally verifies a SHA-256 digest; on a
+// mismatch the unverified destination is removed. The URL and destination
+// arrive as JSON data; argv is used (no shell) so nothing is interpolated
+// unquoted.
 func BuildFetchCode(rawURL, dest, sha256 string, timeoutSeconds int) string {
 	payload := map[string]any{
 		"url": rawURL, "dest": vmAbsPath(dest), "sha256": sha256, "timeout": timeoutSeconds,
@@ -226,9 +234,9 @@ func BuildFetchCode(rawURL, dest, sha256 string, timeoutSeconds int) string {
 	return pyPrelude + "import hashlib\n" + pyPayload(payload) + `
 p = _PAYLOAD
 url = p["url"]; dest = p["dest"]; want = p["sha256"]; tmo = int(p["timeout"])
-rc, out, err = _run(["wget", "-c", "-O", dest, url], tmo)
+rc, out, err = _run(["wget", "--https-only", "-c", "-O", dest, url], tmo)
 if rc != 0:
-    rc, out, err = _run(["curl", "-fL", "-C", "-", "-o", dest, url], tmo)
+    rc, out, err = _run(["curl", "-fL", "--proto", "=https", "--proto-redir", "=https", "-C", "-", "-o", dest, url], tmo)
 ok = rc == 0
 digest = ""
 if ok and want:
@@ -238,7 +246,13 @@ if ok and want:
             for chunk in iter(lambda: f.read(1 << 20), b""):
                 h.update(chunk)
         digest = h.hexdigest()
-        ok = digest.lower() == want.lower()
+        if digest.lower() != want.lower():
+            ok = False
+            err = "sha256 mismatch: got " + digest + ", want " + want
+            try:
+                os.remove(dest)
+            except OSError:
+                pass
     except OSError as e:
         ok = False
         err = str(e)
@@ -246,11 +260,15 @@ _emit({"ok": ok, "dest": dest, "sha256": digest, "error": err.strip()})
 `
 }
 
-// ValidateFetchURL accepts only absolute http/https URLs with a host.
+// ValidateFetchURL accepts only absolute https URLs with a host. Plain
+// http is rejected: the download runs on the VM via wget/curl and an
+// unauthenticated scheme would let the network substitute the payload.
+// No caller exposes an explicit http opt-in, so there is no opt-in path;
+// the generated snippet additionally enforces https-only in both tools.
 func ValidateFetchURL(raw string) error {
 	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
-		return errors.New("fetch: URL must be an absolute http(s) URL with a host")
+	if err != nil || u.Host == "" || u.Scheme != "https" {
+		return errors.New("fetch: URL must be an absolute https URL with a host")
 	}
 	return nil
 }
@@ -299,10 +317,14 @@ type Snapshot struct {
 }
 
 type TailResult struct {
-	Offset int64  `json:"offset"`
-	Chunk  string `json:"chunk"`
-	Exists bool   `json:"exists"`
-	Error  string `json:"error"`
+	// Offset is the next byte to read: the file size when the whole range
+	// fit, or start+bytes-read when the 1 MiB cap truncated a burst.
+	Offset int64 `json:"offset"`
+	// Truncated reports that more bytes remain after Offset.
+	Truncated bool   `json:"truncated,omitempty"`
+	Chunk     string `json:"chunk"`
+	Exists    bool   `json:"exists"`
+	Error     string `json:"error"`
 }
 
 // LinesResult is the output of the listing snippets (du, find). Older fixtures

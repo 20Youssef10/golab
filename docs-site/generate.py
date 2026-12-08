@@ -198,7 +198,7 @@ def render_page(path: Path, nav: list[dict]) -> dict:
 def page_html(page: dict, nav: list[dict]) -> str:
     title = page["title"]
     canonical = page["url"]
-    lede = f'<p class="lede">{page["lede"]}</p>' if page["lede"] else ""
+    lede = f'<p class="lede">{html.escape(page["lede"])}</p>' if page["lede"] else ""
     source = ""
     if page["source_file"]:
         edit = edit_url(page["source_file"])
@@ -226,7 +226,7 @@ def page_html(page: dict, nav: list[dict]) -> str:
   <meta name="color-scheme" content="light dark">
   <title>{html.escape(title)} · {SITE_TITLE}</title>
   <meta name="description" content="{html.escape(strip_html(page["lede"] or page["text"])[:180])}">
-  <link rel="icon" href="{relative_url('assets/favicon.svg')}" type="image/svg+xml">
+  <link rel="icon" href="{relative_url("assets/favicon.svg")}" type="image/svg+xml">
   <link rel="stylesheet" href="{relative_url("assets/css/site.css")}">
   <script>
     (function () {{
@@ -242,7 +242,7 @@ def page_html(page: dict, nav: list[dict]) -> str:
   <div class="progress" aria-hidden="true"><span id="progress-bar"></span></div>
   <header class="site-header">
     <a class="brand" href="{relative_url("/")}">
-      <img class="brand-mark" src="{relative_url('assets/favicon.svg')}" alt="" aria-hidden="true">
+      <img class="brand-mark" src="{relative_url("assets/favicon.svg")}" alt="" aria-hidden="true">
       <span class="brand-text">golab<span class="brand-dot">.</span><span class="brand-sub">docs</span></span>
     </a>
     <button class="search-trigger" type="button" data-search-open aria-label="Search documentation">
@@ -264,7 +264,7 @@ def page_html(page: dict, nav: list[dict]) -> str:
       {nav_html(nav, canonical)}
       <div class="sidebar-foot">
         <span class="status-dot" aria-hidden="true"></span>
-        <span>v0.5.0 · 42 MCP tools</span>
+        <span>46 MCP tools</span>
       </div>
     </aside>
     <main id="main" class="content" tabindex="-1">

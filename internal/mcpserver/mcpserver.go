@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -31,9 +32,12 @@ var skillDoc string
 var usageDoc string
 
 // Config configures the MCP server. An empty GolabBin defaults to "golab"
-// resolved on PATH at the time a tool is called. HomeDir and ProjectDir are
-// injected roots for the install tools; when empty they are resolved from the
-// host at call time. SkillsFS defaults to the embedded portable skill trees.
+// resolved on PATH at the time a tool is called; the embedded serve path
+// (RunServe, behind `golab mcp`) resolves an empty --golab-bin to the current
+// executable before constructing a Config, so the merged binary invokes
+// itself. HomeDir and ProjectDir are injected roots for the install tools;
+// when empty they are resolved from the host at call time. SkillsFS defaults
+// to the embedded portable skill trees.
 type Config struct {
 	GolabBin   string
 	HomeDir    string
@@ -43,9 +47,9 @@ type Config struct {
 	// AuthToken, when set, is required as "Authorization: Bearer <token>"
 	// on every streamable-HTTP request. It has no effect on stdio.
 	AuthToken string
-	// AllowInterfaces permits binding a wildcard address (0.0.0.0, ::, or an
-	// empty host). Wildcard binds are refused otherwise, and always require
-	// AuthToken even when allowed.
+	// AllowInterfaces additionally permits binding a wildcard address
+	// (0.0.0.0, ::, or an empty host). Any non-loopback bind — wildcard or a
+	// specific LAN address — always requires AuthToken.
 	AllowInterfaces bool
 }
 
@@ -58,7 +62,8 @@ func NewServer(cfg Config) (*mcp.Server, error) {
 		Description: "Manage Colab runtimes, execute code and inspect state through the golab CLI. Billable and destructive tools require confirm:true.",
 	}, nil)
 	registerTools(s, NewRunner(cfg.GolabBin), cfg)
-	addResources(s)
+	addResources(s, cfg)
+	addPrompts(s)
 	return s, nil
 }
 
@@ -90,7 +95,97 @@ func (cfg Config) installerFor() (*agentinstall.Installer, error) {
 	return inst, nil
 }
 
-func addResources(s *mcp.Server) {
+// addPrompts registers the workflow prompts (C13). Each returns a single
+// user message of instructions; arguments are optional session/error
+// context, sanitised (redacted, single-line, truncated) before interpolation.
+func addPrompts(s *mcp.Server) {
+	type promptSpec struct {
+		name        string
+		title       string
+		description string
+		body        string
+	}
+	specs := []promptSpec{
+		{
+			name:        "colab_debug_cuda_oom",
+			title:       "Debug a CUDA out-of-memory error",
+			description: "Workflow for diagnosing a GPU CUDA OOM in a Colab session",
+			body: "Debug a CUDA out-of-memory error on the Colab session {session}.\n" +
+				"Context: {error}\n" +
+				"Steps:\n" +
+				"1. Call colab_ps on the session to see GPU memory in use and the largest processes.\n" +
+				"2. Call colab_status and colab_usage before allocating anything new; respect budget_report results.\n" +
+				"3. Suggest reducing batch size, freeing tensors, or moving data to CPU before retrying; do not just retry the same allocation.\n" +
+				"4. Any code execution needs confirm:true; explain the change before running it.",
+		},
+		{
+			name:        "colab_safe_gpu_experiment",
+			title:       "Run a safe GPU experiment",
+			description: "Preflight checklist for a billable GPU experiment",
+			body: "Prepare a safe GPU experiment.\n" +
+				"Session/session hint: {session}\n" +
+				"1. Call colab_budget and colab_usage first; if the decision denies, stop and report why.\n" +
+				"2. Call colab_status to confirm the session state, then colab_ps for current GPU memory.\n" +
+				"3. Prefer colab_nb_list_cells / colab_nb_read_cell to inspect an existing notebook before editing it; edits need confirm:true.\n" +
+				"4. Run only the needed cell (colab_exec with a cell selector) instead of re-running data-loading cells.\n" +
+				"5. Report duration and exit status from colab_jobs/colab_logs when the run finishes.",
+		},
+		{
+			name:        "colab_security_audit",
+			title:       "Security audit",
+			description: "Read-only local security audit workflow",
+			body: "Run a read-only security audit of the local golab installation.\n" +
+				"1. Call colab_audit first (credential storage and file modes; it prints no credential values).\n" +
+				"2. Call colab_doctor for config/auth/API/update/wire signals; it never applies fixes.\n" +
+				"3. Call colab_state to check the sessions.json schema report without rewriting state.\n" +
+				"4. Summarise findings by severity and quote the exact remediation each tool reported; do not invent fixes or print tokens.",
+		},
+	}
+	for _, spec := range specs {
+		spec := spec
+		s.AddPrompt(&mcp.Prompt{
+			Name:        spec.name,
+			Title:       spec.title,
+			Description: spec.description,
+			Arguments: []*mcp.PromptArgument{
+				{Name: "session", Description: "Optional session name for context", Required: false},
+				{Name: "error", Description: "Optional error text for context (redacted before use)", Required: false},
+			},
+		}, func(_ context.Context, req *mcp.GetPromptRequest) (*mcp.GetPromptResult, error) {
+			text := spec.body
+			args := map[string]string{}
+			if req != nil && req.Params != nil {
+				args = req.Params.Arguments
+			}
+			text = strings.ReplaceAll(text, "{session}", promptArg(args["session"]))
+			text = strings.ReplaceAll(text, "{error}", promptArg(args["error"]))
+			return &mcp.GetPromptResult{
+				Description: spec.description,
+				Messages: []*mcp.PromptMessage{{
+					Role:    "user",
+					Content: &mcp.TextContent{Text: text},
+				}},
+			}, nil
+		})
+	}
+}
+
+// promptArg sanitises one prompt argument for interpolation: redacted,
+// single-line, length-bounded. Prompt text is instructions for an agent,
+// never code executed on a VM.
+func promptArg(v string) string {
+	v = logx.Redact(strings.TrimSpace(v))
+	v = strings.Join(strings.Fields(v), " ")
+	if len(v) > 512 {
+		v = v[:512] + "…"
+	}
+	if v == "" {
+		return "(not provided)"
+	}
+	return v
+}
+
+func addResources(s *mcp.Server, cfg Config) {
 	s.AddResource(&mcp.Resource{
 		URI:         "golab://docs/skill",
 		Name:        "golab agent skill",
@@ -111,6 +206,62 @@ func addResources(s *mcp.Server) {
 			URI: req.Params.URI, MIMEType: "text/markdown", Text: usageDoc,
 		}}}, nil
 	})
+
+	// Dynamic resource templates (C13): read-only live views via the same
+	// runner/tools the CLI exposes. Segments are single path components.
+	runner := NewRunner(cfg.GolabBin)
+	s.AddResourceTemplate(&mcp.ResourceTemplate{
+		URITemplate: "golab://session/{name}/status",
+		Name:        "session status",
+		Description: "Live status line for one session (read-only; runs golab status).",
+		MIMEType:    "text/plain",
+	}, func(ctx context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
+		name, err := templateSegment(req.Params.URI, "golab://session/", "/status")
+		if err != nil {
+			return nil, err
+		}
+		out, err := runner.Run(ctx, "colab_status", invocation{command: "status", flags: []string{"--session=" + name}})
+		if err != nil {
+			return nil, err
+		}
+		return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{{
+			URI: req.Params.URI, MIMEType: "text/plain", Text: out.Output,
+		}}}, nil
+	})
+	s.AddResourceTemplate(&mcp.ResourceTemplate{
+		URITemplate: "golab://jobs/{id}/log",
+		Name:        "detached job log",
+		Description: "Log of one detached run (read-only; runs golab logs without following).",
+		MIMEType:    "text/plain",
+	}, func(ctx context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
+		id, err := templateSegment(req.Params.URI, "golab://jobs/", "/log")
+		if err != nil {
+			return nil, err
+		}
+		out, err := runner.Run(ctx, "colab_logs", invocation{command: "logs", positional: []string{id}})
+		if err != nil {
+			return nil, err
+		}
+		return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{{
+			URI: req.Params.URI, MIMEType: "text/plain", Text: out.Output,
+		}}}, nil
+	})
+}
+
+// templateSegment extracts the single {segment} between prefix and suffix
+// in a golab:// template URI, rejecting empty or multi-segment values.
+func templateSegment(uri, prefix, suffix string) (string, error) {
+	if !strings.HasPrefix(uri, prefix) || !strings.HasSuffix(uri, suffix) {
+		return "", fmt.Errorf("resource URI %q does not match %s{…}%s", uri, prefix, suffix)
+	}
+	seg := strings.TrimSuffix(strings.TrimPrefix(uri, prefix), suffix)
+	if unescaped, err := url.PathUnescape(seg); err == nil {
+		seg = unescaped
+	}
+	if seg == "" || strings.Contains(seg, "/") || strings.ContainsRune(seg, 0) {
+		return "", fmt.Errorf("resource URI %q has an invalid segment", uri)
+	}
+	return seg, nil
 }
 
 // HTTPOptions configures the streamable HTTP transport. The zero value is a
@@ -193,14 +344,33 @@ func isWildcardAddr(addr string) bool {
 	}
 }
 
+// isLoopbackAddr reports whether addr binds only this host's loopback
+// interface (127.0.0.0/8, ::1, or the hostname "localhost"). A specific
+// LAN address is NOT loopback: the SDK's DNS-rebinding protection only
+// engages for loopback binds, so Serve requires a token for every
+// non-loopback bind, wildcard or specific.
+func isLoopbackAddr(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	host = strings.TrimSpace(host)
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
 // Serve runs the server over stdio or streamable HTTP until ctx is cancelled.
 // In stdio mode nothing but SDK JSON-RPC is written to stdout; logx must be
 // configured by the caller with a stderr sink (see cmd/golab-mcp).
 //
 // HTTP safety defaults: the listen address defaults to loopback, wildcard
-// binds require Config.AllowInterfaces AND Config.AuthToken, and the endpoint
-// is mounted only at /mcp. A loopback server without a token is still protected
-// by the SDK's DNS-rebinding checks.
+// binds require Config.AllowInterfaces AND Config.AuthToken, any other
+// non-loopback bind requires Config.AuthToken, and the endpoint is mounted
+// only at /mcp. A loopback server without a token is still protected by the
+// SDK's DNS-rebinding checks.
 func Serve(ctx context.Context, cfg Config, transport, addr string) error {
 	s, err := NewServer(cfg)
 	if err != nil {
@@ -213,13 +383,11 @@ func Serve(ctx context.Context, cfg Config, transport, addr string) error {
 		if addr == "" {
 			addr = "127.0.0.1:8080"
 		}
-		if isWildcardAddr(addr) {
-			if !cfg.AllowInterfaces {
-				return fmt.Errorf("refusing to bind %q: wildcard MCP listeners are disabled by default; pass --allow-interfaces and --auth-token to expose the server", addr)
-			}
-			if cfg.AuthToken == "" {
-				return fmt.Errorf("refusing to bind %q without --auth-token: a wildcard MCP listener must be authenticated", addr)
-			}
+		if isWildcardAddr(addr) && !cfg.AllowInterfaces {
+			return fmt.Errorf("refusing to bind %q: wildcard MCP listeners are disabled by default; pass --allow-interfaces and --auth-token to expose the server", addr)
+		}
+		if !isLoopbackAddr(addr) && cfg.AuthToken == "" {
+			return fmt.Errorf("refusing to bind %q without --auth-token: a non-loopback MCP listener must be authenticated", addr)
 		}
 		if cfg.AuthToken == "" {
 			logx.Logger().Warn("golab-mcp: HTTP transport has no auth token; keep it on loopback or put it behind an authenticating reverse proxy", "addr", addr)

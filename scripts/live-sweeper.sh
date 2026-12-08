@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
 # Live-e2e orphan/leak sweeper (docs/07 §9 safety rule 2).
 #
-# Lists Colab sessions and unassigns those older than MAX_AGE_MIN (default 60).
-# DRY RUN BY DEFAULT: set APPLY=1 to actually call `colab stop`.
+# Drives the structured surface only: `golab sessions --json` for the plan
+# and `golab reap --yes` for orphans. No awk field scraping and no
+# sessions.json mtime heuristics: ages come from each session's persisted
+# created_at in the JSON document.
 #
-# The binary prints named sessions on stdout (formatSessionLine) and the
-# "[colab] No active sessions found on server." notice on stderr when empty.
-# Orphans are rendered with the name "?" and have no local session record, so
-# `colab stop -s` cannot target them; they are reported for manual cleanup
-# (TODO: a future CLI flag for unassigning by endpoint would close this gap).
+# DRY RUN BY DEFAULT: set APPLY=1 to actually stop old named sessions and
+# reap orphans. Parse failures, a missing python3, or a failing
+# `sessions --json` call are fail-safe: the sweeper exits non-zero and
+# mutates nothing.
 set -euo pipefail
 
-COLAB_BIN="${COLAB_BIN:-colab}"
+COLAB_BIN="${COLAB_BIN:-golab}"
 max_age="${MAX_AGE_MIN:-60}"
 apply="${APPLY:-0}"
 
@@ -19,67 +20,108 @@ if ! command -v "$COLAB_BIN" >/dev/null 2>&1 && [[ ! -x "$COLAB_BIN" ]]; then
   echo "sweeper: COLAB_BIN '$COLAB_BIN' not found" >&2
   exit 1
 fi
-
-stderr_file="$(mktemp)"
-trap 'rm -f "$stderr_file"' EXIT
-stdout="$("$COLAB_BIN" sessions 2>"$stderr_file")"
-stderr="$(cat "$stderr_file")"
-
-if [[ -z "$stdout" ]]; then
-  echo "sweeper: no assignments (${stderr:-no message})"
-  exit 0
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "sweeper: python3 is required to parse 'sessions --json' safely" >&2
+  exit 1
 fi
 
-echo "sweeper: current assignments:"
-echo "$stdout"
+json="$("$COLAB_BIN" sessions --json 2>/dev/null)" || {
+  echo "sweeper: 'sessions --json' failed; refusing to act on unparsed state" >&2
+  exit 1
+}
 
-state_file="${COLAB_SESSIONS_FILE:-}"
-if [[ -z "$state_file" ]]; then
-  for candidate in "$HOME/.config/colab-cli/sessions.json" "${XDG_CONFIG_HOME:-$HOME/.config}/colab-cli/sessions.json"; do
-    if [[ -f "$candidate" ]]; then state_file="$candidate"; break; fi
-  done
-fi
+tmp="$(mktemp)"
+trap 'rm -f "$tmp"' EXIT
 
-now="$(date +%s)"
+# Plan phase (python3 stdlib only): prints human lines to stdout and a
+# machine-readable plan file ($tmp) with STOP<TAB>name lines and an
+# ORPHANS<count> line. Any parse error exits non-zero before $tmp is
+# trusted by the action phase.
+PLAN_JSON="$json" PLAN_OUT="$tmp" MAX_AGE_MIN="$max_age" python3 - <<'PY'
+import json, os, sys
+from datetime import datetime, timezone
+
+raw = os.environ.get("PLAN_JSON", "")
+try:
+    doc = json.loads(raw)
+except Exception as e:
+    print(f"sweeper: failed to parse sessions --json: {e}", file=sys.stderr)
+    sys.exit(2)
+sessions = doc.get("sessions") if isinstance(doc, dict) else None
+if not isinstance(sessions, list):
+    print("sweeper: sessions --json has no sessions list; refusing to act", file=sys.stderr)
+    sys.exit(2)
+try:
+    max_age = int(os.environ.get("MAX_AGE_MIN", "60"))
+except ValueError:
+    print("sweeper: MAX_AGE_MIN must be an integer", file=sys.stderr)
+    sys.exit(2)
+
+now = datetime.now(timezone.utc)
+stops, orphans, unknown = [], 0, 0
+for s in sessions:
+    if not isinstance(s, dict):
+        print("sweeper: malformed session entry; refusing to act", file=sys.stderr)
+        sys.exit(2)
+    name = s.get("name") or "?"
+    endpoint = s.get("endpoint") or ""
+    if s.get("local") is not True:
+        orphans += 1
+        print(f"sweeper: ORPHAN endpoint={endpoint} has no local record; reap handles it")
+        continue
+    created_raw = s.get("created_at") or ""
+    age_min = None
+    if created_raw:
+        try:
+            created = datetime.fromisoformat(str(created_raw).replace("Z", "+00:00"))
+            if created.tzinfo is None:
+                created = created.replace(tzinfo=timezone.utc)
+            age_min = int((now - created.astimezone(timezone.utc)).total_seconds() // 60)
+        except Exception:
+            age_min = None
+    if age_min is None:
+        unknown += 1
+        print(f"sweeper: '{name}' has no usable created_at; keeping (age unknown)")
+        continue
+    if age_min < max_age:
+        print(f"sweeper: '{name}' is {age_min}m old (< {max_age}m), keeping")
+        continue
+    stops.append(name)
+    print(f"sweeper: '{name}' is {age_min}m old (>= {max_age}m)")
+
+with open(os.environ["PLAN_OUT"], "w") as f:
+    for name in stops:
+        f.write(f"STOP\t{name}\n")
+    f.write(f"ORPHANS\t{orphans}\n")
+    f.write(f"UNKNOWN\t{unknown}\n")
+PY
+
+orphans="$(awk -F '\t' '$1=="ORPHANS"{print $2}' "$tmp")"
 stopped=0
-orphans=0
-while IFS= read -r line; do
-  [[ -z "$line" ]] && continue
-  # formatSessionLine: "<name>  <endpoint>  ..." (whitespace separated).
-  name="$(printf '%s\n' "$line" | awk '{print $1}')"
-  endpoint="$(printf '%s\n' "$line" | awk '{print $2}')"
-
-  if [[ "$name" == "?" || -z "$endpoint" ]]; then
-    echo "sweeper: ORPHAN endpoint=$endpoint has no local name; needs manual unassign" >&2
-    orphans=$((orphans + 1))
-    continue
-  fi
-
-  # Age source: per-session CreatedAt is authoritative; fall back to the
-  # sessions.json mtime (all sessions share it). TODO: use per-session
-  # CreatedAt once exposed via `colab sessions --json`.
-  age_min=""
-  if [[ -n "$state_file" && -f "$state_file" ]]; then
-    mtime="$(date -r "$state_file" +%s 2>/dev/null || stat -c %Y "$state_file" 2>/dev/null || echo "$now")"
-    age_min=$(( (now - mtime) / 60 ))
-  fi
-  if [[ -n "$age_min" ]] && (( age_min < max_age )); then
-    echo "sweeper: '$name' is ${age_min}m old (< ${max_age}m), keeping"
-    continue
-  fi
-
+while IFS=$'\t' read -r kind name; do
+  [[ "$kind" == "STOP" ]] || continue
   if [[ "$apply" == "1" ]]; then
-    echo "sweeper: unassigning '$name' (age ${age_min:-unknown}m)"
+    echo "sweeper: unassigning '$name'"
     "$COLAB_BIN" stop -s "$name" >/dev/null 2>&1 || echo "sweeper: stop '$name' failed" >&2
     stopped=$((stopped + 1))
   else
-    echo "sweeper: DRY-RUN would stop '$name' (age ${age_min:-unknown}m)"
+    echo "sweeper: DRY-RUN would stop '$name'"
   fi
-done <<<"$stdout"
+done <"$tmp"
 
-echo "sweeper: stopped=$stopped orphans=$orphans apply=$apply"
-# Orphans are billable leaks: fail so a human notices, even in dry-run.
+if [[ "$apply" == "1" ]]; then
+  if (( orphans > 0 )); then
+    echo "sweeper: reaping $orphans orphan(s) via reap --yes"
+    "$COLAB_BIN" reap --yes >/dev/null
+  fi
+  echo "sweeper: stopped=$stopped orphans=$orphans apply=$apply"
+  exit 0
+fi
+
+echo "sweeper: stopped=$stopped orphans=$orphans apply=$apply (dry-run)"
+# Orphans are billable leaks: fail in dry-run too so a human notices and
+# re-runs with APPLY=1 (which drives reap --yes) deliberately.
 if (( orphans > 0 )); then
-  echo "sweeper: FAIL - $orphans orphan(s) need explicit unassign (AGENTS.md live-test rules)" >&2
+  echo "sweeper: FAIL - $orphans orphan(s); re-run with APPLY=1 to reap them" >&2
   exit 1
 fi

@@ -32,14 +32,10 @@ func (r *Runner) Run(ctx context.Context) (int, error) {
 	var interrupted atomic.Bool
 	// Always install handlers: a piped `ssh -- CMD` must turn SIGINT into 130,
 	// --rm needs SIGHUP, and interactive mode must restore the console.
-	stopSignals := InstallTerminationSignals(func(os.Signal) {
-		interrupted.Store(true)
-		_ = teardown.Run(context.Background())
-		cancel()
-	})
+	stopSignals := InstallTerminationSignals(terminationHandler(cancel, teardown, &interrupted))
 	defer stopSignals()
 
-	key, err := ResolveKey(r.cfg.Identity)
+	key, err := ResolveKeyWithWriter(r.cfg.Identity, r.cfg.Stderr)
 	if err != nil {
 		return 2, err
 	}
@@ -71,6 +67,18 @@ func (r *Runner) Run(ctx context.Context) (int, error) {
 		return 0, nil
 	}
 	return rc, err
+}
+
+// terminationHandler builds the signal callback for Runner.Run. Cancellation
+// runs BEFORE teardown: a slow --rm callback must not delay unblocking the
+// session (the callback is still exactly-once via Teardown's sync.Once, and
+// Run's deferred teardown.Run waits for it).
+func terminationHandler(cancel context.CancelFunc, teardown *Teardown, interrupted *atomic.Bool) func(os.Signal) {
+	return func(os.Signal) {
+		interrupted.Store(true)
+		cancel()
+		_ = teardown.Run(context.Background())
+	}
 }
 
 func (r *Runner) interruptedExitCode() int {

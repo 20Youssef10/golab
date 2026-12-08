@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	golabtrace "github.com/20Youssef10/golab/internal/trace"
 )
 
 func runTraceCommand(t *testing.T, h *testHarness, args ...string) int {
@@ -54,6 +56,26 @@ func TestTraceCommandRecordsWrappedSubcommand(t *testing.T) {
 	}
 	if !strings.Contains(s, `"query_keys":["authuser"]`) {
 		t.Fatalf("query keys not recorded: %s", s)
+	}
+}
+
+// Wave-2 (H-09 item 7 follow-up): the trace wrapper installs its recorder on
+// the shared Deps for the wrapped command; it must restore the previous
+// recorder afterwards so a reused Deps (embedding, tests) does not leak the
+// trace recorder into later commands.
+func TestTraceCommandRestoresPreviousRecorder(t *testing.T) {
+	h := newHarness(t)
+	prev, err := golabtrace.New(golabtrace.Config{Path: filepath.Join(h.dir, "prev.ndjson")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.deps.Trace = prev
+	path := filepath.Join(h.dir, "wire.ndjson")
+	if code := runTraceCommand(t, h, "trace", "--output", path, "--", "sessions"); code != 0 {
+		t.Fatalf("exit = %d, stderr = %s", code, h.stderr.String())
+	}
+	if h.deps.Trace != prev {
+		t.Fatalf("previous recorder not restored after trace (deps.Trace = %p, want %p)", h.deps.Trace, prev)
 	}
 }
 

@@ -1,8 +1,11 @@
-# Golden fixtures (L3) — currently empty
+# Golden fixtures (L3) — eight scenarios checked in
 
 `scripts/golden.sh` runs scenarios in `testdata/golden/<scenario>/` and compares
 normalised output with the checked-in fixtures. The harness and the `wire`
-secret scan work today; the scenario fixtures do not exist yet.
+secret scan work today; the checked-in scenarios are `audit-local`,
+`compat-report`, `doctor-config`, `help-version`, `readme`, `skill`,
+`state-report` and `version`. They cover local/read-only behaviour only;
+live/allocating scenarios remain human-only (see `docs/CONFORMANCE.md`).
 
 ## Layout
 

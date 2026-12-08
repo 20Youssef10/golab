@@ -17,10 +17,12 @@ trap 'rm -f "$tmp"' EXIT
 [[ -d "$root/.agents/skills/golab-operations" ]] || { echo "missing golab-operations skill" >&2; exit 1; }
 [[ -d "$root/.agents/skills/colab-mcp" ]] || { echo "missing colab-mcp skill" >&2; exit 1; }
 
-# Reproducible bytes: sorted names, fixed mtime/owner/mode and a gzip stream
-# without a timestamp or original filename.
+# Reproducible bytes: sorted names, fixed mtime/owner and a gzip stream
+# without a timestamp or original filename. The mode must preserve +x on
+# directories (a+rX keeps search bits on dirs/executables only), otherwise
+# non-root extraction into the skills dir fails with EACCES.
 tar --sort=name --format=gnu --owner=0 --group=0 --numeric-owner \
-  --mtime='@0' --mode=0644 -cf "$tmp" \
+  --mtime='@0' --mode=a+rX,u+w,go-w -cf "$tmp" \
   -C "$root/.agents/skills" golab-operations colab-mcp
 gzip -n -c "$tmp" > "$out"
 printf 'created %s\n' "$out" >&2

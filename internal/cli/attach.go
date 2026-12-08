@@ -6,6 +6,7 @@ package cli
 
 import (
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -114,6 +115,7 @@ func assignmentsMatch(a, b colabapi.ListedAssignment) bool {
 // proxy token is a logx.Secret, so it cannot leak through formatting.
 func sessionFromAssignment(a colabapi.ListedAssignment, name string) state.Session {
 	expiry := a.RuntimeProxyInfo.ExpiresAt(nowUTC())
+	created := nowUTC()
 	return state.Session{
 		Name:           name,
 		Token:          a.RuntimeProxyInfo.Token,
@@ -124,6 +126,7 @@ func sessionFromAssignment(a colabapi.ListedAssignment, name string) state.Sessi
 		Variant:        a.Variant.String(),
 		Accelerator:    string(a.Accelerator),
 		MachineShape:   a.MachineShape.String(),
+		CreatedAt:      &created,
 	}
 }
 
@@ -213,7 +216,15 @@ func attachRefresh(d *app.Deps, assignments []colabapi.ListedAssignment, want st
 	}
 	updated := 0
 	missing := []string{}
-	for name, s := range local {
+	// Deterministic order: refresh (and the missing-runtime report below)
+	// follow sorted session names, never Go map iteration order.
+	names := make([]string, 0, len(local))
+	for n := range local {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		s := local[name]
 		a, ok := findAssignmentForSession(s, assignments)
 		if !ok {
 			missing = append(missing, name)

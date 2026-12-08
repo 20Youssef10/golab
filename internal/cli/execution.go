@@ -315,11 +315,32 @@ func redactedExecError(err error, red *execRedactor) error {
 	return exitf(1, "%s", red.Redact(mapped.Error()))
 }
 
+// newJSONCellWriter chooses the exec/run --json framing deliberately:
+//
+//   - --output ndjson (wrapped streamWriter, the MCP runner path): the root
+//     owns golab/1 framing and cell records are forwarded as typed output
+//     events, one per line. agentout.NewCellWriter detects the wrapped
+//     writer itself (viaEvents), so the format argument is ignored there.
+//   - --output json: root pass-through gives raw stdout and stamps the
+//     requested format on the context, so records form ONE
+//     {"schema":"golab/1","cells":[…]} document (never JSON-in-string events).
+//   - text (unwrapped): one NDJSON cell record per line, the upstream shape.
+func newJSONCellWriter(cmd *cobra.Command, d *app.Deps) (*agentout.CellWriter, error) {
+	if agentout.IsWrapped(d.Stdout) {
+		return agentout.NewCellWriter(d.Stdout, "ndjson")
+	}
+	if requestedOutputFormat(cmd) == "json" {
+		return agentout.NewCellWriter(d.Stdout, "json")
+	}
+	return agentout.NewCellWriter(d.Stdout, "ndjson")
+}
+
 func execCommand() *cobra.Command {
 	var name, file, outputImage string
 	var timeout float64
 	var env []string
 	var secretNames, envFiles []string
+	var cellSelectors []string
 	var jsonOutput bool
 	cmd := &cobra.Command{
 		Use:   "exec",
@@ -364,6 +385,34 @@ func execCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if len(cellSelectors) > 0 {
+				// Resolve every selector before attach/allocation: a bad
+				// selector must cost zero kernel executions, and prior
+				// cells are not re-run when a later cell is selected.
+				if notebook == nil {
+					return usagef("[colab] exec --cell requires a notebook (.ipynb) file.")
+				}
+				selected := map[int]bool{}
+				for _, sel := range cellSelectors {
+					idxs, rErr := nb.ResolveCellSelector(notebook, sel)
+					if rErr != nil {
+						return usagef("[colab] exec --cell: %v", rErr)
+					}
+					for _, idx := range idxs {
+						selected[idx] = true
+					}
+				}
+				filtered := make([]codeBlock, 0, len(blocks))
+				for _, b := range blocks {
+					if selected[b.cellIdx] {
+						filtered = append(filtered, b)
+					}
+				}
+				if len(filtered) == 0 {
+					return usagef("[colab] exec --cell: no code cells selected.")
+				}
+				blocks = filtered
+			}
 			hasCode := false
 			for _, b := range blocks {
 				if strings.TrimSpace(b.code) != "" {
@@ -379,15 +428,12 @@ func execCommand() *cobra.Command {
 				return err
 			}
 			// --json keeps stdout for records only; every [colab] progress line
-			// already goes to stderr. Default to NDJSON (one record per cell)
-			// and let the root --output json flag upgrade to a single document.
+			// already goes to stderr. Framing is deliberate (see
+			// newJSONCellWriter): --output json -> one cells document,
+			// --output ndjson -> golab/1 events, text -> NDJSON cell lines.
 			var cells *agentout.CellWriter
 			if jsonOutput {
-				format := "ndjson"
-				if agentout.IsWrapped(d.Stdout) {
-					format = "json"
-				}
-				cells, err = agentout.NewCellWriter(d.Stdout, format)
+				cells, err = newJSONCellWriter(cmd, d)
 				if err != nil {
 					return mapAgentOutError(err)
 				}
@@ -455,7 +501,7 @@ func execCommand() *cobra.Command {
 						// outputs; report it in the same record shape before
 						// failing with the original exit status.
 						rec := agentout.CellResult{
-							CellIndex: i, CellID: cellID, Status: "error",
+							CellIndex: block.cellIdx, CellID: cellID, Status: "error",
 							Data: []agentout.DataItem{}, Images: []string{},
 							Error: &agentout.CellError{
 								EName:     clientErrorEname(err),
@@ -474,7 +520,7 @@ func execCommand() *cobra.Command {
 					return pruneLost(d, s.Name, err)
 				}
 				if jsonOutput {
-					rec, buildErr := buildCellRecord(res.Outputs, i, cellID, outputImage, red, d.Stderr)
+					rec, buildErr := buildCellRecord(res.Outputs, block.cellIdx, cellID, outputImage, red, d.Stderr)
 					if buildErr != nil {
 						return buildErr
 					}
@@ -491,7 +537,7 @@ func execCommand() *cobra.Command {
 				}
 				extra := map[string]any{}
 				if isNB {
-					extra["cell_index"] = i
+					extra["cell_index"] = block.cellIdx
 					extra["cell_id"] = block.id
 				}
 				logExecution(d, s.Name, red.Redact(code), safeOutputs, extra)
@@ -514,6 +560,7 @@ func execCommand() *cobra.Command {
 	cmd.Flags().StringArrayVar(&secretNames, "secret", nil, "Inject NAME from the process environment or OS keyring into the kernel (repeatable)")
 	cmd.Flags().StringArrayVar(&envFiles, "env-file", nil, "Load KEY=VALUE from a mode-0600 file into the kernel (repeatable)")
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Print one JSON record per executed cell on stdout (exit 1 if any cell failed)")
+	cmd.Flags().StringArrayVar(&cellSelectors, "cell", nil, "Run only the selected notebook cell(s): 0-based index, cell id, or # @title label (repeatable; requires a .ipynb file)")
 	return cmd
 }
 
@@ -531,6 +578,96 @@ type replKernel struct {
 	name   string
 }
 
+// replOutputFromRuntime converts one runtime output for the REPL frontend.
+// Both the streaming hook and the aggregate result loop must use it: the
+// loop previously accepted only string Data values and silently dropped
+// []byte payloads that the hook faithfully converted (H-09 item 6).
+func replOutputFromRuntime(o runtime.Output) repl.Output {
+	converted := repl.Output{
+		OutputType: o.OutputType, Name: o.Name, Text: o.Text,
+		Ename: o.EName, Evalue: o.EValue, Traceback: o.Traceback,
+		Data: map[string]string{},
+	}
+	for mime, value := range o.Data {
+		switch v := value.(type) {
+		case string:
+			converted.Data[mime] = v
+		case []byte:
+			converted.Data[mime] = string(v)
+		}
+	}
+	return converted
+}
+
+// replHistoryText prepares one text field for a history event. The REPL has
+// no injected secrets to scrub (unlike exec/run, whose redactor starts from
+// logx.Redact with zero values here), so the pass is the shared logx one
+// plus terminal sanitisation: kernel text must not persist OSC/DCS payloads
+// or stray control bytes into the JSONL log. history.Logger.Append applies
+// its own logx pass again; both are idempotent.
+func replHistoryText(s string) string {
+	return render.Sanitize(newExecRedactor().Redact(s))
+}
+
+// replHistoryValue sanitises one decoded Data/Metadata value for history,
+// converting []byte payloads to their sanitised string form so the event
+// schema (plain JSON values under data/metadata) is unchanged in shape.
+func replHistoryValue(v any) any {
+	switch x := v.(type) {
+	case string:
+		return replHistoryText(x)
+	case []byte:
+		return replHistoryText(string(x))
+	case []any:
+		out := make([]any, len(x))
+		for i := range x {
+			out[i] = replHistoryValue(x[i])
+		}
+		return out
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, value := range x {
+			out[k] = replHistoryValue(value)
+		}
+		return out
+	default:
+		return v
+	}
+}
+
+// replHistoryOutputs returns a sanitised copy of the outputs for the
+// history event only; the caller's outputs (and the REPL result built from
+// them) are not mutated.
+func replHistoryOutputs(outs []runtime.Output) []runtime.Output {
+	safe := make([]runtime.Output, len(outs))
+	for i, o := range outs {
+		c := o
+		c.Text = replHistoryText(o.Text)
+		c.EName = replHistoryText(o.EName)
+		c.EValue = replHistoryText(o.EValue)
+		if o.Traceback != nil {
+			c.Traceback = make([]string, len(o.Traceback))
+			for j, line := range o.Traceback {
+				c.Traceback[j] = replHistoryText(line)
+			}
+		}
+		if o.Data != nil {
+			c.Data = make(map[string]any, len(o.Data))
+			for mime, value := range o.Data {
+				c.Data[mime] = replHistoryValue(value)
+			}
+		}
+		if o.Metadata != nil {
+			c.Metadata = make(map[string]any, len(o.Metadata))
+			for key, value := range o.Metadata {
+				c.Metadata[key] = replHistoryValue(value)
+			}
+		}
+		safe[i] = c
+	}
+	return safe
+}
+
 func (k *replKernel) Execute(ctx context.Context, code string, opts repl.ExecOptions) (repl.Result, error) {
 	res, err := k.kernel.Execute(ctx, code, runtime.ExecOptions{
 		IdleTimeout: opts.Timeout,
@@ -538,39 +675,21 @@ func (k *replKernel) Execute(ctx context.Context, code string, opts repl.ExecOpt
 			if opts.OutputHook == nil {
 				return
 			}
-			converted := repl.Output{
-				OutputType: o.OutputType, Name: o.Name, Text: o.Text,
-				Ename: o.EName, Evalue: o.EValue, Traceback: o.Traceback,
-				Data: map[string]string{},
-			}
-			for mime, value := range o.Data {
-				switch v := value.(type) {
-				case string:
-					converted.Data[mime] = v
-				case []byte:
-					converted.Data[mime] = string(v)
-				}
-			}
-			opts.OutputHook(converted)
+			opts.OutputHook(replOutputFromRuntime(o))
 		},
 	})
 	if err != nil {
 		return repl.Result{}, err
 	}
-	writeEvent(k.d, k.name, "execution", map[string]any{"code": code, "outputs": runtimeOutputsAsMaps(res.Outputs)})
+	// History gets the sanitised copy (H-09 item 6); the event schema
+	// (execution + code/outputs via runtimeOutputsAsMaps) is unchanged.
+	writeEvent(k.d, k.name, "execution", map[string]any{
+		"code":    replHistoryText(code),
+		"outputs": runtimeOutputsAsMaps(replHistoryOutputs(res.Outputs)),
+	})
 	out := repl.Result{Outputs: make([]repl.Output, 0, len(res.Outputs))}
 	for _, o := range res.Outputs {
-		converted := repl.Output{
-			OutputType: o.OutputType, Name: o.Name, Text: o.Text,
-			Ename: o.EName, Evalue: o.EValue, Traceback: o.Traceback,
-			Data: map[string]string{},
-		}
-		for mime, value := range o.Data {
-			if s, ok := value.(string); ok {
-				converted.Data[mime] = s
-			}
-		}
-		out.Outputs = append(out.Outputs, converted)
+		out.Outputs = append(out.Outputs, replOutputFromRuntime(o))
 	}
 	return out, err
 }

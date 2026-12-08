@@ -142,10 +142,8 @@ func (f *baseFrontend) saveImage(mime, b64 string) error {
 		}
 		tempPath := tmp.Name()
 		path = tempPath
-		// The fallback file is an internal render artifact: the save notice
-		// is printed before this deferred removal runs. A user-requested
-		// --output-image save (the other branch) is never removed.
-		defer func() { _ = os.Remove(tempPath) }()
+		// F-04: the reported "[Image saved to: ...]" path must stay valid, so
+		// the fallback file persists (in the temp dir); it is not removed.
 		if _, err := tmp.Write(raw); err != nil {
 			_ = tmp.Close()
 			return err

@@ -76,7 +76,7 @@ func defaultWaitProbe(ctx context.Context, d *app.Deps, s *state.Session, mode s
 			return false, nil
 		}
 		defer k.Close()
-		_, err = k.Execute(ctx, "pass\n", runtime.ExecOptions{IdleTimeout: 5 * time.Second, StoreHistory: runtime.StoreHistoryDisabled()})
+		_, err = k.Execute(ctx, "pass\n", runtime.ExecOptions{IdleTimeout: waitIdleTimeout(ctx), StoreHistory: runtime.StoreHistoryDisabled()})
 		if err != nil {
 			return false, nil
 		}
@@ -86,8 +86,24 @@ func defaultWaitProbe(ctx context.Context, d *app.Deps, s *state.Session, mode s
 	}
 }
 
+// waitIdleTimeout bounds one idle-mode probe execution. When the probe
+// context carries the overall wait deadline (waitFor installs one), the
+// probe honours the remaining --timeout budget instead of a hardcoded 5s
+// that could overrun it; without a deadline the historical 5s cap applies.
+func waitIdleTimeout(ctx context.Context) time.Duration {
+	if deadline, ok := ctx.Deadline(); ok {
+		if rem := time.Until(deadline); rem > 0 {
+			return rem
+		}
+		return time.Millisecond // budget spent; the probe fails on its context
+	}
+	return 5 * time.Second
+}
+
 // waitFor polls at most until timeout. Both the deadline and the context bound
-// the loop; a timeout returns the typed ErrWaitTimeout cause.
+// the loop; a timeout returns the typed ErrWaitTimeout cause. Every probe
+// receives a context carrying the wait deadline (never the bare parent), so
+// a single slow readiness check cannot overrun --timeout.
 func waitFor(ctx context.Context, d *app.Deps, s *state.Session, mode string, timeout, interval time.Duration) error {
 	if interval <= 0 {
 		interval = time.Second
@@ -95,12 +111,19 @@ func waitFor(ctx context.Context, d *app.Deps, s *state.Session, mode string, ti
 	deadline := time.Now().Add(timeout)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
+	deadlineTimer := time.NewTimer(time.Until(deadline))
+	defer deadlineTimer.Stop()
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		ok, err := waitProbeFn(ctx, d, s, mode)
+		probeCtx, cancel := context.WithDeadline(ctx, deadline)
+		ok, err := waitProbeFn(probeCtx, d, s, mode)
+		cancel()
 		if err != nil {
+			if errors.Is(err, context.DeadlineExceeded) && !time.Now().Before(deadline) {
+				return &waitTimeoutError{mode: mode, timeout: timeout}
+			}
 			return err
 		}
 		if ok {
@@ -112,6 +135,8 @@ func waitFor(ctx context.Context, d *app.Deps, s *state.Session, mode string, ti
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
+		case <-deadlineTimer.C:
+			return &waitTimeoutError{mode: mode, timeout: timeout}
 		case <-ticker.C:
 		}
 	}

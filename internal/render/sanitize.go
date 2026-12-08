@@ -79,6 +79,20 @@ func (sw *sanitizeWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// trustedWriter is implemented by writers that can carry locally generated,
+// already-safe escape sequences past the untrusted-text sanitiser (F-04:
+// Kitty APC / iTerm2 OSC 1337 image payloads built by ImageWithConfig).
+type trustedWriter interface {
+	writeTrusted([]byte) error
+}
+
+// writeTrusted forwards p verbatim to the underlying writer, bypassing the
+// scanner. Scanner state is left untouched: this is only for bytes this
+// process generated itself, never for remote/kernel text.
+func (sw *sanitizeWriter) writeTrusted(p []byte) error {
+	return writeAll(sw.w, p)
+}
+
 // write processes one chunk (plus any cached partial rune) and emits accepted
 // bytes to dst. A sequence is never emitted until its final byte is known,
 // which is what makes streaming safe. Output is accumulated in a local buffer
@@ -116,6 +130,22 @@ func (s *sanitizer) write(dst io.Writer, p []byte) error {
 			case b >= 0x80:
 				r, size := utf8.DecodeRune(data[i:])
 				if r == utf8.RuneError && size == 1 {
+					// A lone 0x80-0x9f byte is a raw 8-bit C1 control (the
+					// single-byte form of ESC sequences). Continuation bytes
+					// of valid UTF-8 never reach this branch: DecodeRune
+					// consumes a whole rune before we see another byte.
+					// Without this, a raw CSI/OSC payload would leak as text.
+					if b >= 0x80 && b <= 0x9f {
+						switch b {
+						case 0x9b: // CSI
+							s.resetSequence()
+							s.state = stCSI
+						case 0x9d, 0x90, 0x9f, 0x9e: // OSC, DCS, APC, PM
+							s.state = stString
+						}
+						i++
+						continue
+					}
 					// Invalid byte, or a rune truncated by the chunk boundary.
 					if exp := utf8LeadLen(b); exp > 1 && i+exp > len(data) {
 						s.pendN = copy(s.pend[:], data[i:])
@@ -158,8 +188,8 @@ func (s *sanitizer) write(dst io.Writer, p []byte) error {
 				s.resetSequence()
 				s.state = stCSI
 				i++
-			case b == ']' || b == 'P' || b == '_' || b == '^':
-				s.state = stString
+			case b == ']' || b == 'P' || b == '_' || b == '^' || b == 'X':
+				s.state = stString // OSC, DCS, APC, PM, SOS
 				i++
 			case b == '\\': // bare ST
 				s.state = stGround
@@ -201,13 +231,17 @@ func (s *sanitizer) write(dst io.Writer, p []byte) error {
 
 		case stCSI:
 			switch {
-			case b >= 0x30 && b <= 0x3f: // parameter bytes 0-9;:<=>?
+			case b >= 0x30 && b <= 0x3b: // parameter bytes 0-9 : ;
 				if s.csiN < maxCSIParam && !s.csiDrop {
 					s.csi[s.csiN] = b
 					s.csiN++
 				} else {
 					s.csiDrop = true
 				}
+				i++
+
+			case b >= 0x3c && b <= 0x3f: // private-mode prefix < = > ?: never SGR
+				s.csiDrop = true
 				i++
 
 			case b >= 0x20 && b <= 0x2f: // intermediate byte: never SGR
@@ -240,7 +274,7 @@ func (s *sanitizer) write(dst io.Writer, p []byte) error {
 
 		case stString:
 			switch {
-			case b == 0x07: // BEL terminates OSC
+			case b == 0x07 || b == 0x9c: // BEL or 8-bit ST terminates the string
 				s.state = stGround
 				i++
 			case b == 0x1b:
@@ -252,7 +286,7 @@ func (s *sanitizer) write(dst io.Writer, p []byte) error {
 
 		case stStringESC:
 			switch {
-			case b == '\\': // ST terminates the string
+			case b == '\\' || b == 0x07 || b == 0x9c: // ST / BEL terminates the string
 				s.state = stGround
 				i++
 			case b == 0x07: // tolerate BEL as a terminator here too

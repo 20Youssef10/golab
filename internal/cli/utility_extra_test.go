@@ -80,7 +80,9 @@ func TestWhoamiNeverPrintsToken(t *testing.T) {
 	const token = "SUPER_SECRET_ACCESS_TOKEN_DO_NOT_PRINT_12345"
 	h := newHarness(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("access_token") != token {
+		// H-09: the token must travel in the Authorization header, never
+		// in the URL query string (URLs leak into logs and proxies).
+		if r.Header.Get("Authorization") != "Bearer "+token || r.URL.Query().Get("access_token") != "" {
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = w.Write([]byte(`{"error":"invalid_token"}`))
 			return

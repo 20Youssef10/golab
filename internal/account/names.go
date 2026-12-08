@@ -57,3 +57,13 @@ func SessionsFileName(name string) string {
 	}
 	return "sessions_" + safeName(name) + ".json"
 }
+
+// SettingsFileName is the isolated settings file for an account (its
+// default_session and capability cache must not leak across profiles). The
+// default account keeps settings.json for compatibility.
+func SettingsFileName(name string) string {
+	if safeName(name) == DefaultName {
+		return "settings.json"
+	}
+	return "settings_" + safeName(name) + ".json"
+}

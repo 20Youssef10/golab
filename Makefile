@@ -54,7 +54,7 @@ coverage-gate: coverage
 golden: build
 	COLAB_BIN=./golab bash scripts/golden.sh
 
-# goleak wiring gate (hard gate; wiring landed in runtime/sshx/repl/update).
+# goleak wiring gate (hard gate; wiring landed in runtime/sshx/repl/update/cli/auth/mcpserver).
 goleak-check:
 	bash scripts/goleak-check.sh
 

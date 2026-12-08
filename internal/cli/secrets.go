@@ -62,7 +62,8 @@ func defaultKeyringProbe(_ context.Context, service, user string) (string, error
 	return keyring.Get(service, user)
 }
 
-// keyringFlight is one in-flight probe shared by all concurrent Get callers.
+// keyringFlight is one in-flight probe shared by concurrent Get callers for
+// the same (service, user) key.
 // finish publishes the result exactly once: the timer and the probe goroutine
 // race to settle the flight, and only the winner decides the verdict.
 type keyringFlight struct {
@@ -87,11 +88,15 @@ func (f *keyringFlight) finish(value string, err error) bool {
 // state rule: it must outlive the many short-lived osSecretKeyring{} values a
 // long repl session creates. Tests inject their own state, so they never
 // touch or reset the process-wide default.
+//
+// Flights are keyed by (service, user): concurrent lookups for DIFFERENT
+// keys must never share a flight — a single global flight returned the
+// first caller's secret value for every concurrent key (H-06).
 type keyringProbeState struct {
 	mu          sync.Mutex
 	timeout     time.Duration // zero means keyringProbeTimeout
 	unavailable bool
-	flight      *keyringFlight
+	flights     map[string]*keyringFlight
 }
 
 var defaultKeyringProbeState keyringProbeState
@@ -118,18 +123,22 @@ func (k osSecretKeyring) Get(service, user string) (string, error) {
 		timeout = keyringProbeTimeout
 	}
 
+	key := service + "\x00" + user
 	state.mu.Lock()
 	if state.unavailable {
 		state.mu.Unlock()
 		return "", errKeyringUnavailable
 	}
-	if fl := state.flight; fl != nil {
+	if state.flights == nil {
+		state.flights = make(map[string]*keyringFlight)
+	}
+	if fl := state.flights[key]; fl != nil {
 		state.mu.Unlock()
-		<-fl.done // single-flight: share the owner's probe and its bound
+		<-fl.done // single-flight for THIS key: share the owner's probe and its bound
 		return fl.value, fl.err
 	}
 	fl := &keyringFlight{done: make(chan struct{})}
-	state.flight = fl
+	state.flights[key] = fl
 	state.mu.Unlock()
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -141,28 +150,35 @@ func (k osSecretKeyring) Get(service, user string) (string, error) {
 
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
+	removeFlight := func() {
+		state.mu.Lock()
+		if state.flights[key] == fl {
+			delete(state.flights, key)
+		}
+		state.mu.Unlock()
+	}
 	select {
 	case <-fl.done:
-		state.mu.Lock()
-		state.flight = nil
+		removeFlight()
 		// Only a confirmed timeout poisons the cache; ErrNotFound and other
 		// backend errors say nothing about the keyring's availability.
 		if errors.Is(fl.err, errKeyringUnavailable) {
+			state.mu.Lock()
 			state.unavailable = true
+			state.mu.Unlock()
 		}
-		state.mu.Unlock()
 		return fl.value, fl.err
 	case <-timer.C:
 		// Settle before cancelling so the timeout message wins the race with
 		// a probe that unwinds on ctx.Done().
 		timedOut := fl.finish("", errKeyringUnavailable)
 		cancel()
-		state.mu.Lock()
-		state.flight = nil
+		removeFlight()
 		if timedOut {
+			state.mu.Lock()
 			state.unavailable = true
+			state.mu.Unlock()
 		}
-		state.mu.Unlock()
 		return fl.value, fl.err
 	}
 }

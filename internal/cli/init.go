@@ -3,11 +3,11 @@ package cli
 import (
 	"fmt"
 	"os"
-	"path/filepath"
 
 	"github.com/spf13/cobra"
 
 	"github.com/20Youssef10/golab/internal/logx"
+	"github.com/20Youssef10/golab/internal/platform"
 )
 
 // initGolabYAML is a strict-schema budget profile. It includes a named
@@ -41,6 +41,16 @@ venv/
 node_modules/
 dist/
 *_output.ipynb
+.env
+.env.*
+*.pem
+*.key
+id_rsa*
+id_ed25519*
+id_ecdsa*
+id_dsa*
+.aws/
+.ssh/
 `
 
 type scaffoldFile struct {
@@ -48,31 +58,11 @@ type scaffoldFile struct {
 	content string
 }
 
-// writeScaffoldFile writes one file atomically with owner-only permissions.
+// writeScaffoldFile writes one file atomically with owner-only permissions
+// via the shared atomic-write helper (SEC-07), so `init --force` overwrites
+// work on Windows too.
 func writeScaffoldFile(name, content string) error {
-	dir := filepath.Dir(name)
-	tmp, err := os.CreateTemp(dir, ".golab-init-*")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	defer func() { _ = os.Remove(tmpPath) }()
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if _, err := tmp.WriteString(content); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmpPath, name)
+	return platform.WriteFileAtomic(name, []byte(content), 0o600)
 }
 
 func initCommand() *cobra.Command {

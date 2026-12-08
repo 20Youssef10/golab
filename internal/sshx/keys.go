@@ -16,6 +16,7 @@ import (
 	"sync"
 
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/term"
 )
 
 // KeyMaterial is the result of key discovery. PublicLine is sent verbatim in
@@ -48,6 +49,51 @@ func PublicKeyType(line string) (string, error) {
 	default:
 		return "", fmt.Errorf("%w: %q", ErrUnsupportedKeyType, typ)
 	}
+}
+
+// passphraseTTYHook reports whether passphrase prompts may be shown on w.
+// Test seam; production code requires a real terminal file.
+var passphraseTTYHook = func(w io.Writer) bool {
+	f, ok := w.(*os.File)
+	return ok && term.IsTerminal(int(f.Fd()))
+}
+
+// readPassphraseHook reads a passphrase without echo. Test seam; production
+// code (nil) uses term.ReadPassword on stdin.
+var readPassphraseHook func() ([]byte, error)
+
+// signerFromPrivateKey parses b, prompting for a passphrase on a TTY warns-to
+// writer when the key is passphrase-protected (BUG-09). It reports
+// ([signer], true) on success and (nil, false) when no signer could be
+// obtained: unparsable key, no TTY (non-interactive), or a failed prompt.
+// The passphrase itself is never written anywhere.
+func signerFromPrivateKey(b []byte, warn io.Writer, path string) (ssh.Signer, bool) {
+	signer, err := ssh.ParsePrivateKey(b)
+	if err == nil {
+		return signer, true
+	}
+	var missing *ssh.PassphraseMissingError
+	if !errors.As(err, &missing) {
+		return nil, false
+	}
+	if !passphraseTTYHook(warn) {
+		return nil, false
+	}
+	fmt.Fprintf(warn, "Enter passphrase for %s: ", path)
+	read := readPassphraseHook
+	if read == nil {
+		read = func() ([]byte, error) { return term.ReadPassword(int(os.Stdin.Fd())) }
+	}
+	pass, readErr := read()
+	fmt.Fprintln(warn)
+	if readErr != nil {
+		return nil, false
+	}
+	signer, err = ssh.ParsePrivateKeyWithPassphrase(b, pass)
+	if err != nil {
+		return nil, false
+	}
+	return signer, true
 }
 
 // ResolveKey implements the documented discovery order (ADR-005):
@@ -91,12 +137,19 @@ func ResolveKeyWithWriter(identity string, warn io.Writer) (KeyMaterial, error) 
 			if err != nil {
 				return KeyMaterial{}, err
 			}
-			if signer, err := ssh.ParsePrivateKey(b); err == nil {
+			if signer, ok := signerFromPrivateKey(b, warn, priv); ok {
 				km.Signers = append(km.Signers, signer)
-			} else {
-				km.Signers = append(km.Signers, agentSigners()...)
+				return km, nil
 			}
-			return km, nil
+			if agents := agentSigners(); len(agents) > 0 {
+				km.Signers = append(km.Signers, agents...)
+				return km, nil
+			}
+			// BUG-09: nothing can sign with this key (e.g. passphrase-
+			// protected with no TTY and no agent). Continue discovery to
+			// the next default key instead of returning a signer-less
+			// KeyMaterial silently.
+			continue
 		}
 		if info, err := os.Stat(pub); err == nil && !info.IsDir() {
 			b, err := mustRead(pub)
@@ -142,7 +195,7 @@ func resolveIdentity(identity string, warn io.Writer) (KeyMaterial, error) {
 				if err != nil {
 					return KeyMaterial{}, err
 				}
-				if signer, err := ssh.ParsePrivateKey(b); err == nil {
+				if signer, ok := signerFromPrivateKey(b, warn, privPath); ok {
 					km.Signers = append([]ssh.Signer{signer}, km.Signers...)
 				}
 			}
@@ -160,17 +213,17 @@ func resolveIdentity(identity string, warn io.Writer) (KeyMaterial, error) {
 		if err != nil {
 			return KeyMaterial{}, err
 		}
-		if signer, err := ssh.ParsePrivateKey(b); err == nil {
+		if signer, ok := signerFromPrivateKey(b, warn, privPath); ok {
 			km.Signers = append(km.Signers, signer)
 		} else {
 			km.Signers = append(km.Signers, agentSigners()...)
 		}
 		return km, nil
 	}
-	if _, err := os.Stat(identity); err != nil {
-		return KeyMaterial{}, &KeyError{Path: identity, Reason: "file not found."}
+	if _, err := os.Stat(expanded); err != nil {
+		return KeyMaterial{}, &KeyError{Path: expanded, Reason: "file not found."}
 	}
-	return KeyMaterial{}, &KeyError{Path: identity, Reason: "no public key could be derived."}
+	return KeyMaterial{}, &KeyError{Path: expanded, Reason: "no public key could be derived."}
 }
 
 // loosePermWarningsEnabled reports whether mode bits are a meaningful access

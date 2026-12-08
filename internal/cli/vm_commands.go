@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
 	"path"
 	"strings"
@@ -206,6 +207,10 @@ func tailCommand() *cobra.Command {
 }
 
 // tailPoll runs a single kernel execution and decodes one tail envelope.
+// The returned offset is TailResult.Offset: for a follow poll whose burst
+// exceeded the 1 MiB cap that is start+bytes-read (Truncated=true), so the
+// caller's next poll resumes there without skipping bytes. `tail -f` and
+// `logs -f` both thread this offset through unchanged.
 func tailPoll(ctx context.Context, r *vmRunner, path string, n int, offset int64, initial bool, timeout float64) (string, int64, error) {
 	out, err := r.Exec(ctx, vmstat.BuildTailCode(path, n, offset, initial), timeoutOption(timeout))
 	if err != nil {
@@ -378,8 +383,10 @@ func fetchCommand() *cobra.Command {
 			if len(args) == 2 {
 				dest = args[1]
 			}
-			if timeout <= 0 {
-				return usagef("[colab] fetch: --timeout must be positive")
+			// Like exec/run/tail/ps, --timeout 0 disables the limit; only a
+			// negative value is a usage error.
+			if err := validateTimeout(timeout); err != nil {
+				return err
 			}
 			fmt.Fprintf(d.Stderr, "[colab] Fetching %s -> %s...\n", logx.Redact(args[0]), logx.Redact(dest))
 			ctx := cmd.Context()
@@ -388,8 +395,19 @@ func fetchCommand() *cobra.Command {
 				return err
 			}
 			defer r.Close()
-			out, err := r.Exec(ctx, vmstat.BuildFetchCode(args[0], dest, sha256, int(timeout)),
-				timeoutOption(timeout)+30*time.Second)
+			// The kernel-side wget/curl bound is whole seconds (BuildFetchCode
+			// takes int seconds), so a fractional --timeout is rounded UP:
+			// truncating 0.5s to 0 would mean "already expired". The idle
+			// bound mirrors the download bound plus a fixed grace, and stays
+			// unlimited (0) when the user disabled the limit — a download
+			// produces no kernel output while running, so a 30s idle grace
+			// alone would abort every long fetch.
+			idleTimeout := timeoutOption(timeout)
+			if timeout > 0 {
+				idleTimeout += 30 * time.Second
+			}
+			out, err := r.Exec(ctx, vmstat.BuildFetchCode(args[0], dest, sha256, fetchTimeoutSeconds(timeout)),
+				idleTimeout)
 			if err != nil {
 				return err
 			}
@@ -410,7 +428,7 @@ func fetchCommand() *cobra.Command {
 	}
 	cmd.Flags().StringVarP(&name, "session", "s", "", "Session name")
 	cmd.Flags().StringVar(&sha256, "sha256", "", "Expected SHA-256 hex digest of the download")
-	cmd.Flags().Float64Var(&timeout, "timeout", 600, "Download timeout in seconds")
+	cmd.Flags().Float64Var(&timeout, "timeout", 600, "Download timeout in seconds (0 for no limit)")
 	return cmd
 }
 
@@ -425,6 +443,24 @@ func registerVMCommands(root *cobra.Command) {
 	root.AddCommand(duCommand())
 	root.AddCommand(findCommand())
 	root.AddCommand(fetchCommand())
+}
+
+// fetchNoLimitSeconds is the whole-seconds sentinel passed to the kernel
+// snippet when the user disables the fetch timeout with --timeout 0.
+// BuildFetchCode takes int seconds and feeds the value to
+// subprocess.run(timeout=...), where 0 would expire immediately; the
+// largest int32 is effectively unbounded for any real download.
+const fetchNoLimitSeconds = math.MaxInt32
+
+// fetchTimeoutSeconds converts a fractional --timeout into the whole
+// seconds BuildFetchCode accepts, rounding up so a sub-second budget
+// (0 < t < 1) never truncates to an already-expired 0. A non-positive
+// value means "no limit" (see fetchNoLimitSeconds).
+func fetchTimeoutSeconds(timeout float64) int {
+	if timeout <= 0 {
+		return fetchNoLimitSeconds
+	}
+	return int(math.Ceil(timeout))
 }
 
 // rangeArgs mirrors exactArgs/maxArgs for fetch's optional DEST.

@@ -115,7 +115,7 @@ func (l *Ledger) Append(s Sample) error {
 		if err := f.Close(); err != nil {
 			return err
 		}
-		if err := os.Rename(tmp, l.path); err != nil {
+		if err := platform.ReplaceAtomic(tmp, l.path); err != nil {
 			return err
 		}
 		return platform.MakePrivate(l.path)

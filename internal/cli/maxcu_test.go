@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -12,8 +13,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 
+	"github.com/20Youssef10/golab/internal/app"
 	"github.com/20Youssef10/golab/internal/colabapi"
 	"github.com/20Youssef10/golab/internal/state"
 )
@@ -140,6 +143,10 @@ func TestCUMonitorNoBreachDoesNotCancel(t *testing.T) {
 	require.Empty(t, stderr.String())
 }
 
+// H-02 (AUDIT-05): with --max-cu already breached, the pre-check must refuse
+// BEFORE allocating a billable VM — no assign request, no stored session, no
+// submitted cell. (Previously the VM was allocated first and only sampled
+// at t=0 by the in-run monitor.)
 func TestRunMaxCUEnforcedAbortsAndStops(t *testing.T) {
 	h := newHarness(t)
 	h.ctrl.SetConsumption(5, 1, 1) // below the 20 CU floor at first sample
@@ -148,23 +155,53 @@ func TestRunMaxCUEnforcedAbortsAndStops(t *testing.T) {
 
 	code := h.run(t, "", "run", "--max-cu", "20", "--enforce", "-s", "capped", script)
 	require.NotEqual(t, 0, code, "breach must abort the run")
-	// The monitor writes the breach warning from its own goroutine. By the
-	// time run returns, Stop must have joined it: no write may be in flight,
-	// and the harness buffer must be reached only through the shared seam.
-	sw, ok := h.deps.Stderr.(*syncWriter)
-	require.True(t, ok, "run with --max-cu must install the synchronized stderr writer")
-	require.Zero(t, sw.inFlight(), "CU monitor must be joined before the command returns")
-	require.Same(t, &h.stderr, sw.w, "synchronized writer must wrap the harness stderr")
 	require.Contains(t, h.stderr.String(), "compute unit")
+	for _, r := range h.ctrl.Requests() {
+		if r.Method == http.MethodPost && strings.Contains(r.Path, "/assign") && !strings.Contains(r.Path, "/unassign") {
+			t.Fatalf("pre-check allocated a VM despite the breach: %s %s", r.Method, r.Path)
+		}
+	}
+	require.Empty(t, h.kernel.Executions(), "no cell may run after a refused pre-check")
+	_, err := h.deps.Store.Get("capped")
+	require.ErrorIs(t, err, state.ErrNotFound)
+}
+
+// H-02: if starting the CU monitor fails AFTER createSession allocated the
+// VM, the run must tear that VM down instead of returning and orphaning it.
+func TestRunCUMonitorStartFailureTearsDownVM(t *testing.T) {
+	orig := runCUMonitorStarter
+	runCUMonitorStarter = func(ctx context.Context, _ *app.Deps, _ *cobra.Command, _ float64, _ bool) (context.Context, *runCUMonitor, error) {
+		return ctx, nil, errors.New("injected CU monitor start failure")
+	}
+	t.Cleanup(func() { runCUMonitorStarter = orig })
+
+	h := newHarness(t)
+	h.ctrl.SetConsumption(100, 1, 1) // above the floor: the pre-check must pass and allocate
+	script := filepath.Join(t.TempDir(), "cap.py")
+	require.NoError(t, os.WriteFile(script, []byte("print('never')\n"), 0o600))
+
+	code := h.run(t, "", "run", "--max-cu", "20", "--enforce", "-s", "capped", script)
+	require.NotEqual(t, 0, code, "monitor start failure must abort the run")
 	var unassigned bool
 	for _, r := range h.ctrl.Requests() {
 		if r.Method == http.MethodPost && strings.Contains(r.Path, "/unassign/") {
 			unassigned = true
 		}
 	}
-	require.True(t, unassigned, "breach must stop the runtime")
+	require.True(t, unassigned, "monitor start failure must tear down the allocated runtime")
 	_, err := h.deps.Store.Get("capped")
 	require.ErrorIs(t, err, state.ErrNotFound)
+}
+
+// H-02: an --enforce CU breach cancels the run context, which can surface as
+// a transport-style error (timeout/connection lost). That must NOT be
+// treated like a genuine transport interruption that preserves the session
+// for `resume` — the enforced breach tears the allocated VM down.
+func TestEffectiveTeardownReasonOnEnforcedBreach(t *testing.T) {
+	require.Equal(t, "run_failed", effectiveTeardownReason("transport_interrupted", true))
+	require.Equal(t, "transport_interrupted", effectiveTeardownReason("transport_interrupted", false))
+	require.Equal(t, "run_completed", effectiveTeardownReason("run_completed", true))
+	require.Equal(t, "run_failed", effectiveTeardownReason("run_failed", false))
 }
 
 func waitForText(t *testing.T, b *syncBuffer, needle string) {

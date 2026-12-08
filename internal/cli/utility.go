@@ -11,12 +11,12 @@ import (
 	"path/filepath"
 	goruntime "runtime"
 	"strings"
-	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/20Youssef10/golab/internal/app"
 	"github.com/20Youssef10/golab/internal/history"
+	"github.com/20Youssef10/golab/internal/platform"
 	"github.com/20Youssef10/golab/internal/version"
 )
 
@@ -132,20 +132,9 @@ func logCommand() *cobra.Command {
 				if err != nil {
 					return exitf(1, "[colab] %s", err)
 				}
-				tmp, err := os.CreateTemp(filepath.Dir(output), ".golab-log-*")
-				if err != nil {
-					return err
-				}
-				tmpPath := tmp.Name()
-				defer func() { _ = os.Remove(tmpPath) }()
-				if _, err := tmp.Write(data); err != nil {
-					_ = tmp.Close()
-					return err
-				}
-				if err := tmp.Close(); err != nil {
-					return err
-				}
-				if err := os.Rename(tmpPath, output); err != nil {
+				// Shared atomic write (SEC-07): overwriting an existing
+				// export works on Windows (no pre-delete window).
+				if err := platform.WriteFileAtomic(output, data, 0o600); err != nil {
 					return err
 				}
 				return nil
@@ -243,21 +232,40 @@ func versionCommand() *cobra.Command {
 
 func helpCommand() *cobra.Command {
 	return &cobra.Command{
-		Use:         "help [COMMAND]",
+		Use:         "help [COMMAND...]",
 		Annotations: map[string]string{noTTLEnforcementAnnotation: "true"},
 		Short:       "Show help for a command",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			d := depsOf(cmd)
 			root := cmd.Root()
-			if len(args) == 0 {
-				fmt.Fprint(d.Stdout, root.UsageString())
-				return nil
+			target := root
+			if len(args) > 0 {
+				// root.Find resolves the whole path ("account list" -> the
+				// list subcommand) and reports any unconsumed remainder.
+				// The rejection test is therefore "the found command is the
+				// root, lookup failed, or args remain" — comparing
+				// target.Name() to args[0] would reject every subcommand
+				// path, since Name() is the LAST element ("list").
+				found, remaining, err := root.Find(args)
+				if err != nil || found == nil || found == root || len(remaining) > 0 {
+					return exitf(2, "No such command '%s'.", args[0])
+				}
+				target = found
 			}
-			target, _, err := root.Find(args)
-			if err != nil || target == nil || target.Name() != args[0] {
-				return exitf(2, "No such command '%s'.", args[0])
+			// Help() (not UsageString()) so the Long description is shown.
+			// Render into a buffer and write through d.Stdout so the text
+			// still honours the command's configured output stream (the
+			// agentout wrapper under --output, the captured buffer in
+			// tests) instead of cobra's own writer.
+			var buf bytes.Buffer
+			prevOut := target.OutOrStdout()
+			target.SetOut(&buf)
+			helpErr := target.Help()
+			target.SetOut(prevOut)
+			if helpErr != nil {
+				return helpErr
 			}
-			fmt.Fprint(d.Stdout, target.UsageString())
+			fmt.Fprint(d.Stdout, buf.String())
 			return nil
 		},
 	}
@@ -338,19 +346,20 @@ func detectWSL() bool {
 	return strings.Contains(v, "microsoft") || strings.Contains(v, "wsl")
 }
 
-// launchSystemBrowser makes a best-effort, bounded attempt to open the URL.
-// Start() does not block the command, and with no Stdout/Stderr wired the
-// launcher's output goes to os.DevNull — piped stdout stays byte-exact. On a
-// headless host the caller has already printed the URL, so a false return is
+// launchSystemBrowser makes a best-effort, detached attempt to open the URL.
+// It deliberately uses plain exec.Command (not CommandContext): this is a
+// fire-and-forget launcher, so the timeout context would only strand the
+// stdlib Cmd watcher goroutine when it fired (there is no waiter). Start()
+// does not block the command, and with no Stdout/Stderr wired the launcher's
+// output goes to os.DevNull — piped stdout stays byte-exact. On a headless
+// host the caller has already printed the URL, so a false return is
 // harmless; no URL (which may carry a token) is ever put in an error message.
 func launchSystemBrowser(target string) bool {
 	name, args := browserLaunchCommand(target, goruntime.GOOS, detectWSL(), exec.LookPath)
 	if _, err := exec.LookPath(name); err != nil {
 		return false
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, name, args...) // #nosec G204 -- fixed launcher, URL is an argument
+	cmd := exec.Command(name, args...) // #nosec G204 -- fixed launcher, URL is an argument
 	return cmd.Start() == nil
 }
 

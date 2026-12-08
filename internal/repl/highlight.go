@@ -10,6 +10,24 @@ import (
 	"github.com/mattn/go-runewidth"
 )
 
+// scanCSI returns the end offset (exclusive) of the CSI sequence starting at
+// s[start] (the first parameter byte), or len(s) for a malformed sequence.
+// It is the stateless byte-span helper used by visibleRunes on an in-memory
+// highlighted line; stream sanitisation lives in internal/render.
+func scanCSI(s string, start int) (end int) {
+	i := start
+	for i < len(s) && s[i] >= 0x30 && s[i] <= 0x3f { // parameter bytes
+		i++
+	}
+	for i < len(s) && s[i] >= 0x20 && s[i] <= 0x2f { // intermediate bytes
+		i++
+	}
+	if i >= len(s) || s[i] < 0x40 || s[i] > 0x7e {
+		return len(s) // malformed: drop the rest
+	}
+	return i + 1
+}
+
 // HighlightPython colourises a Python source snippet with chroma using the
 // terminal256 formatter, matching the PygmentsLexer(PythonLexer) used by
 // upstream's prompt_toolkit session. On any failure the input is returned

@@ -17,6 +17,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/20Youssef10/golab/internal/app"
+	"github.com/20Youssef10/golab/internal/contents"
 	"github.com/20Youssef10/golab/internal/detach"
 	"github.com/20Youssef10/golab/internal/logx"
 	"github.com/20Youssef10/golab/internal/runtime"
@@ -140,7 +141,12 @@ func runDetached(cmd *cobra.Command, args []string, ttl time.Duration) error {
 	// Write the local manifest AFTER the cell is accepted: a failed submission
 	// must not leave a run id that points at nothing.
 	if err := saveDetachRecord(d, rec); err != nil {
-		return err
+		// BUG-07: the launcher already started work on an allocated VM. If
+		// the local record cannot be persisted, `jobs`/`logs` could never
+		// find that VM again — tear it down instead of orphaning a billable
+		// runtime, and fail loudly.
+		teardown(context.Background(), d, name, s, "detach_failed")
+		return fmt.Errorf("[colab] detached run %s started on session '%s' but recording it locally failed: %v; torn down the session to avoid an orphaned billable VM", id, name, err)
 	}
 	writeEvent(d, name, "detached_run_started", map[string]any{
 		"run_id": id, "ttl": rec.TTL, "deadline": rec.DeadlineAt.Format(time.RFC3339),
@@ -204,13 +210,28 @@ func saveDetachRecord(d *app.Deps, rec detach.Record) error {
 	return detach.SaveManifest(p, m)
 }
 
+// jobView is the structured form of one `jobs` row (text and --json share
+// the same collected rows).
+type jobView struct {
+	ID              string `json:"id"`
+	Session         string `json:"session"`
+	Script          string `json:"script"`
+	Status          string `json:"status"`
+	ExitCode        string `json:"exit_code"`
+	TTL             string `json:"ttl"`
+	DurationSeconds int64  `json:"duration_seconds"`
+	StartedAt       string `json:"started_at,omitempty"`
+}
+
 // jobsCommand polls the Contents API on demand for each locally indexed run.
 // It starts nothing and holds nothing open (ADR-001: no local daemon).
 func jobsCommand() *cobra.Command {
+	var asJSON bool
 	cmd := &cobra.Command{
-		Use:   "jobs",
-		Short: "List detached runs with status, exit code and duration",
-		Args:  noArgs,
+		Use:         "jobs",
+		Annotations: map[string]string{noTTLEnforcementAnnotation: "true"},
+		Short:       "List detached runs with status, exit code and duration",
+		Args:        noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			d := depsOf(cmd)
 			m, _, err := manifestFor(d)
@@ -218,6 +239,15 @@ func jobsCommand() *cobra.Command {
 				return exitf(1, "[colab] jobs: %s", logx.Redact(err.Error()))
 			}
 			if len(m.Runs) == 0 {
+				if asJSON {
+					b, _ := json.MarshalIndent(struct {
+						Schema string    `json:"schema"`
+						Count  int       `json:"count"`
+						Jobs   []jobView `json:"jobs"`
+					}{Schema: "golab/jobs/1", Count: 0, Jobs: []jobView{}}, "", "  ")
+					fmt.Fprintln(d.Stdout, string(b))
+					return nil
+				}
 				fmt.Fprintln(d.Stderr, "[colab] No detached runs.")
 				return nil
 			}
@@ -226,6 +256,7 @@ func jobsCommand() *cobra.Command {
 				ids = append(ids, id)
 			}
 			sort.Strings(ids)
+			views := make([]jobView, 0, len(ids))
 			for _, id := range ids {
 				rec := m.Runs[id]
 				status, exitCode, ttlState := "unknown", "-", "unknown"
@@ -280,12 +311,36 @@ func jobsCommand() *cobra.Command {
 				if dur < 0 {
 					dur = 0
 				}
+				view := jobView{
+					ID: rec.ID, Session: rec.Session, Script: rec.Script,
+					Status: status, ExitCode: exitCode, TTL: ttlState,
+					DurationSeconds: int64(dur.Round(time.Second) / time.Second),
+				}
+				if !rec.StartedAt.IsZero() {
+					view.StartedAt = rec.StartedAt.UTC().Format(time.RFC3339)
+				}
+				views = append(views, view)
+			}
+			if asJSON {
+				b, err := json.MarshalIndent(struct {
+					Schema string    `json:"schema"`
+					Count  int       `json:"count"`
+					Jobs   []jobView `json:"jobs"`
+				}{Schema: "golab/jobs/1", Count: len(views), Jobs: views}, "", "  ")
+				if err != nil {
+					return err
+				}
+				fmt.Fprintln(d.Stdout, string(b))
+				return nil
+			}
+			for _, v := range views {
 				fmt.Fprintf(d.Stdout, "%s\t%s\texit=%s\tttl=%s\tduration=%s\tsession=%s\tscript=%s\n",
-					rec.ID, status, exitCode, ttlState, dur.Round(time.Second), rec.Session, rec.Script)
+					v.ID, v.Status, v.ExitCode, v.TTL, (time.Duration(v.DurationSeconds) * time.Second).Round(time.Second), v.Session, v.Script)
 			}
 			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&asJSON, "json", false, "Emit jobs as one native JSON document on stdout")
 	return cmd
 }
 
@@ -295,9 +350,10 @@ func logsCommand() *cobra.Command {
 	var interval time.Duration
 	var maxIterations int
 	cmd := &cobra.Command{
-		Use:   "logs ID",
-		Short: "Show (and optionally follow) a detached run's log",
-		Args:  exactArgs(1),
+		Use:         "logs ID",
+		Annotations: map[string]string{noTTLEnforcementAnnotation: "true"},
+		Short:       "Show (and optionally follow) a detached run's log",
+		Args:        exactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			d := depsOf(cmd)
 			id := args[0]
@@ -343,28 +399,8 @@ func logsCommand() *cobra.Command {
 			} else if maxIterations <= 0 {
 				maxIterations = 30
 			}
-			for i := 0; maxIterations == 0 || i < maxIterations; i++ {
-				timer := time.NewTimer(interval)
-				select {
-				case <-cmd.Context().Done():
-					timer.Stop()
-					return cmd.Context().Err()
-				case <-timer.C:
-				}
-				content = readLog()
-				if len(content) > printed {
-					fmt.Fprint(d.Stdout, string(content[printed:]))
-					printed = len(content)
-				}
-				if _, eErr := client.Read(cmd.Context(), exitPath); eErr == nil {
-					content = readLog()
-					if len(content) > printed {
-						fmt.Fprint(d.Stdout, string(content[printed:]))
-					}
-					return nil
-				}
-			}
-			return nil // bounded: never tail forever
+			return followRunLog(cmd, d, client, rec.Session, logPath, exitPath, int64(printed), interval, maxIterations)
+
 		},
 	}
 	cmd.Flags().BoolVarP(&follow, "follow", "f", false, "Follow the log with bounded polling")
@@ -372,4 +408,79 @@ func logsCommand() *cobra.Command {
 	cmd.Flags().DurationVar(&interval, "interval", time.Second, "Poll interval when following")
 	cmd.Flags().IntVar(&maxIterations, "max", 30, "Maximum follow iterations (bounded)")
 	return cmd
+}
+
+// followRunLog polls a detached run's log with bounded kernel-tail reads
+// (vmstat.BuildTailCode via tailPoll, the same engine as `tail -f`): each
+// poll transfers only the bytes appended since the last one, instead of
+// re-downloading the whole log from byte 0 through the Contents API every
+// interval. The Contents plane still owns the exit-marker check, which is
+// tested BEFORE each poll — never after sleeping a full interval — so a
+// finished run ends the follow immediately.
+//
+// Cancellation semantics mirror `tail -f`: user cancellation (Ctrl+C) is
+// the normal way to stop following, so it exits 0 silently; any other poll
+// or attach failure still fails the command.
+func followRunLog(cmd *cobra.Command, d *app.Deps, client contents.Client, sessionName, logPath, exitPath string, offset int64, interval time.Duration, maxIterations int) error {
+	ctx := cmd.Context()
+	cancelled := func(err error) bool {
+		return ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+	}
+	runner, err := newVMRunner(ctx, d, sessionName)
+	if err != nil {
+		if cancelled(err) {
+			return nil
+		}
+		return err
+	}
+	defer runner.Close()
+	poll := func() (string, error) {
+		chunk, next, err := tailPoll(ctx, runner, logPath, 0, offset, false, 15)
+		if err != nil {
+			return "", err
+		}
+		offset = next
+		return chunk, nil
+	}
+	// pollOnce runs one bounded read and maps a cancellation racing it to a
+	// clean (empty, nil) result; the caller checks ctx.Err() before reuse.
+	pollOnce := func() error {
+		chunk, err := poll()
+		if err != nil {
+			if cancelled(err) {
+				return nil
+			}
+			return err
+		}
+		fmt.Fprint(d.Stdout, chunk)
+		return nil
+	}
+	for i := 0; maxIterations == 0 || i < maxIterations; i++ {
+		if ctx.Err() != nil {
+			return nil
+		}
+		if _, eErr := client.Read(ctx, exitPath); eErr == nil {
+			if err := pollOnce(); err != nil {
+				return err
+			}
+			return nil
+		}
+		if err := pollOnce(); err != nil {
+			return err
+		}
+		if ctx.Err() != nil {
+			return nil
+		}
+		if maxIterations > 0 && i == maxIterations-1 {
+			break // bounded follow is done; do not sleep a final interval
+		}
+		timer := time.NewTimer(interval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil
+		case <-timer.C:
+		}
+	}
+	return nil // bounded: never tail forever
 }

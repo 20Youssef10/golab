@@ -18,21 +18,26 @@ echo "$PREFIX"          # e.g. /data/data/com.termux/files/usr
 command -v curl tar sha256sum
 ```
 
-## 2. Download the linux/arm64 release (v0.1.9)
+## 2. Download the latest linux/arm64 release
 
-Termux on ARM devices uses the standard **`linux/arm64`** Go release asset. There is no `GOOS=android` artifact — `.goreleaser.yaml` builds only `linux`, `darwin`, `windows` and `freebsd`, and `arm64` is in the GOARCH matrix.
+Termux on ARM devices uses the standard **`linux/arm64`** Go release asset. There is no `GOOS=android` artifact — `.goreleaser.yaml` builds only `linux`, `darwin`, `windows` and `freebsd`, and `arm64` is in the GOARCH matrix. The steps below fetch the **latest** release tag at install time (not a pinned version), so re-running them upgrades you:
 
 ```bash
 cd "$HOME"
-REL=https://github.com/20Youssef10/golab/releases/download/v0.1.9
+TAG="$(curl -fsSL https://api.github.com/repos/20Youssef10/golab/releases/latest \
+  | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n 1)"
+test -n "$TAG" || { echo "could not resolve the latest release tag" >&2; exit 1; }
+ASSET="golab_${TAG#v}_linux_arm64.tar.gz"
+REL="https://github.com/20Youssef10/golab/releases/download/$TAG"
 for f in \
-  golab_0.1.9_linux_arm64.tar.gz \
-  golab_0.1.9_linux_arm64.tar.gz.sigstore.json \
-  golab_0.1.9_linux_arm64.tar.gz.sbom.sigstore.json \
+  "$ASSET" \
+  "$ASSET.sigstore.json" \
+  "$ASSET.sbom.sigstore.json" \
   checksums.txt; do
   curl -fsSLO "$REL/$f"
 done
-ls -1 golab_0.1.9_linux_arm64*
+ls -1 golab_*_linux_arm64*
+echo "$TAG"   # remember this: §3/§4 use $TAG/$ASSET from this shell
 ```
 
 ## 3. Verify before installing
@@ -43,19 +48,19 @@ ls -1 golab_0.1.9_linux_arm64*
 
 ```bash
 sha256sum -c checksums.txt                                   # all downloaded assets
-grep 'golab_0.1.9_linux_arm64.tar.gz$' checksums.txt | sha256sum -c -   # this archive only
+grep "${ASSET}$" checksums.txt | sha256sum -c -   # this archive only (needs $ASSET from §2)
 ```
 
 ### 3.2 Keyless signature (needs `cosign`)
 
-This is the same identity the release workflow pins: repository `20Youssef10/golab`, workflow file `release.yml`, tag `v0.1.9`, issuer `https://token.actions.githubusercontent.com`.
+This is the same identity the release workflow pins: repository `20Youssef10/golab`, workflow file `release.yml`, the downloaded `$TAG`, issuer `https://token.actions.githubusercontent.com`.
 
 ```bash
 cosign verify-blob \
-  --certificate-identity 'https://github.com/20Youssef10/golab/.github/workflows/release.yml@refs/tags/v0.1.9' \
+  --certificate-identity "https://github.com/20Youssef10/golab/.github/workflows/release.yml@refs/tags/$TAG" \
   --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
-  --bundle golab_0.1.9_linux_arm64.tar.gz.sigstore.json \
-  golab_0.1.9_linux_arm64.tar.gz
+  --bundle "$ASSET.sigstore.json" \
+  "$ASSET"
 ```
 
 ### 3.3 Signed SBOM attestation (needs `cosign`)
@@ -65,10 +70,10 @@ The updater also binds a CycloneDX SBOM to the archive; verify that too. The exa
 ```bash
 cosign verify-blob-attestation \
   --type https://cyclonedx.org/schema/bom-1.5 \
-  --certificate-identity 'https://github.com/20Youssef10/golab/.github/workflows/release.yml@refs/tags/v0.1.9' \
+  --certificate-identity "https://github.com/20Youssef10/golab/.github/workflows/release.yml@refs/tags/$TAG" \
   --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
-  --bundle golab_0.1.9_linux_arm64.tar.gz.sbom.sigstore.json \
-  golab_0.1.9_linux_arm64.tar.gz
+  --bundle "$ASSET.sbom.sigstore.json" \
+  "$ASSET"
 ```
 
 If `cosign` is not installed, skip 3.2/3.3 and rely on the checksum plus the signed self-update step in §7 — but note that `golab update --install` performs all three checks for you.
@@ -79,13 +84,13 @@ The archive is flat (no directory components) and contains the `golab` binary pl
 
 ```bash
 mkdir -p "$PREFIX/bin"
-tar -xzf golab_0.1.9_linux_arm64.tar.gz -C "$PREFIX/bin" golab
+tar -xzf "$ASSET" -C "$PREFIX/bin" golab
 chmod 755 "$PREFIX/bin/golab"
 hash -r            # or open a new shell so PATH picks up the new file
 golab version
 ```
 
-You should see `golab 0.1.9`. The file is a statically linked ELF (`CGO_ENABLED=0`, `-trimpath`): it has no libc or Python dependency and does not need a bundled interpreter, virtualenv or system OpenSSH. `which colab` may still find a globally installed Python CLI; use `golab version` to confirm which binary you are running.
+You should see `golab <version>` matching the `$TAG` you downloaded (without the leading `v`). The file is a statically linked ELF (`CGO_ENABLED=0`, `-trimpath`): it has no libc or Python dependency and does not need a bundled interpreter, virtualenv or system OpenSSH. `which colab` may still find a globally installed Python CLI; use `golab version` to confirm which binary you are running.
 
 ## 5. Configuration, state and credentials
 
@@ -139,7 +144,7 @@ The billable commands (`new`, `run`, `exec`, `ssh`, `upload`, …) are documente
 
 This is an honest account, not a certification:
 
-- **Done in this repository environment (one Termux *host*, not a device):** the static `linux/arm64` binary was built with `CGO_ENABLED=0` and executed (`golab version`, `golab doctor`); the offline CLI surface and the flags shown above were checked against `internal/cli/`. The v0.1.9 release's checksum, cosign signature and signed SBOM were verified in CI (release run `45446096192`), and a signed self-update was proven end-to-end on that host — see [docs/CONFORMANCE.md §4](CONFORMANCE.md#4-release-pipeline-and-updater-identity).
+- **Done in this repository environment (one Termux *host*, not a device):** the static `linux/arm64` binary was built with `CGO_ENABLED=0` and executed (`golab version`, `golab doctor`); the offline CLI surface and the flags shown above were checked against `internal/cli/`. (historical record) the v0.1.9 release's checksum, cosign signature and signed SBOM were verified in CI (release run `45446096192`), and a signed self-update was proven end-to-end on that host — see [docs/CONFORMANCE.md §4](CONFORMANCE.md#4-release-pipeline-and-updater-identity).
 - **Device-unverified — needs a human on real hardware:** every step in §2–§7 as run on a physical phone/tablet; the Termux `termux-open-url` launcher for `pay`/`url`/Drive consent; `termux-wake-lock` behaviour during a long run; interactive `repl`/`ssh`; `drivemount`; the OS-keyring probe and its fallback on a specific device; and any billable `new`/`run` flow. No device matrix was run and no real-device result is claimed.
 - **Also unverified here:** the local `cosign verify-blob` / `verify-blob-attestation` commands in §3.2–3.3 (they require `cosign` on your device); `golab usage` (needs live auth); and `doctor --live` (opt-in, network).
 

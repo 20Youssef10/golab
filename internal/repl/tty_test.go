@@ -10,8 +10,12 @@ package repl
 import (
 	"bytes"
 	"context"
+	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/term"
 )
@@ -224,5 +228,110 @@ func TestHighlightPython(t *testing.T) {
 	}
 	if !strings.Contains(got, "return") {
 		t.Fatalf("HighlightPython = %q, want token text", got)
+	}
+}
+
+// F-06 regression: application-mode Down (ESC O B) must tail-reset exactly
+// like CSI Down (ESC [ B): past the newest entry the buffer clears.
+func TestEditorApplicationDownResetsToTail(t *testing.T) {
+	e := &lineEditor{
+		r:       bytes.NewReader([]byte("\x1b[A\x1bOB\r")),
+		raw:     true,
+		history: []string{"one", "two"},
+		histIdx: 2,
+	}
+	evs := drainEvents(e.Events(context.Background()))
+	if len(evs) < 1 || evs[0].kind != eventSubmit {
+		t.Fatalf("events = %+v, want submit", evs)
+	}
+	if evs[0].code != "" {
+		t.Fatalf("submit code = %q; want empty after ESC O B tail-reset", evs[0].code)
+	}
+	if e.histIdx != len(e.history) {
+		t.Fatalf("histIdx = %d; want %d (tail)", e.histIdx, len(e.history))
+	}
+}
+
+// F-06 regression: multi-line history entries must round-trip through the
+// persisted file instead of flattening into separate single lines.
+func TestREPLHistoryRoundTripsMultiLine(t *testing.T) {
+	t.Setenv("COLAB_CONFIG_DIR", t.TempDir())
+	entries := []string{"a\nb", "single()", "x\ty\"z\\w", "é"}
+	saveREPLHistory(entries)
+	got := loadREPLHistory()
+	if len(got) != len(entries) {
+		t.Fatalf("loaded %d entries %q; want %d %q", len(got), got, len(entries), entries)
+	}
+	for i := range entries {
+		if got[i] != entries[i] {
+			t.Fatalf("entry %d = %q; want %q (all: %q)", i, got[i], entries[i], got)
+		}
+	}
+}
+
+// Legacy plain-line history files must still load entry-per-line.
+func TestREPLHistoryLoadsLegacyPlainLines(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("COLAB_CONFIG_DIR", dir)
+	histDir := filepath.Join(dir, "history")
+	if err := os.MkdirAll(histDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(histDir, "repl_history"), []byte("one()\ntwo()\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := loadREPLHistory()
+	if len(got) != 2 || got[0] != "one()" || got[1] != "two()" {
+		t.Fatalf("legacy load = %q; want [one() two()]", got)
+	}
+}
+
+// F-06 regression: after a multi-line submit, the first redraw of the next
+// prompt must not move the cursor up over the previous output. prevLines is
+// reset when the editor clears its buffer on Enter.
+func TestEditorRedrawAfterSubmitDoesNotEraseOutput(t *testing.T) {
+	var out bytes.Buffer
+	f := &ttyFrontend{baseFrontend: baseFrontend{out: &out}}
+	pipeR, pipeW := io.Pipe()
+	defer func() { _ = pipeW.Close(); _ = pipeR.Close() }()
+	// reset wired exactly as ttyFrontend.Run wires it.
+	e := &lineEditor{r: pipeR, raw: true, redraw: f.makeRedraw(false), reset: f.resetPrevLines}
+	events := e.Events(context.Background())
+
+	// Type a two-line buffer: "a", Ctrl-J, "b" — redraw track 2 lines.
+	if _, err := io.WriteString(pipeW, "a\nb"); err != nil {
+		t.Fatal(err)
+	}
+	// Enter submits and clears the buffer.
+	if _, err := io.WriteString(pipeW, "\r"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case ev := <-events:
+		if ev.kind != eventSubmit || ev.code != "a\nb" {
+			t.Fatalf("events: %+v; want submit a\\nb", ev)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("no submit event")
+	}
+	mark := out.Len()
+
+	// First keystroke of the next prompt: redraw must not cursor-up.
+	if _, err := io.WriteString(pipeW, "x"); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if strings.Contains(out.String()[mark:], "x") {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	tail := out.String()[mark:]
+	if strings.Contains(tail, "\x1b[1A") {
+		t.Fatalf("redraw after submit erased prior output lines: %q (full %q)", tail, out.String())
+	}
+	_ = pipeW.Close()
+	for range events {
 	}
 }

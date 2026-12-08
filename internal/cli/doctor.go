@@ -11,6 +11,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/20Youssef10/golab/internal/account"
 	"github.com/20Youssef10/golab/internal/app"
 	"github.com/20Youssef10/golab/internal/auth"
 	"github.com/20Youssef10/golab/internal/doctor"
@@ -104,21 +105,33 @@ func NewDoctorCommand() *cobra.Command {
 // --apply is deliberately narrow: no network, no deletion, no escalation and
 // no fix that Inspect marked unsafe.
 func runDoctorFix(cmd *cobra.Command, d *app.Deps, apply bool) error {
-	configDir, err := platform.ConfigDir()
-	if err != nil {
-		return err
+	// Isolation (H-07): remediate the injected deps paths and the active
+	// account's token file, never the platform defaults.
+	configDir := d.ConfigDir
+	if configDir == "" {
+		var err error
+		configDir, err = platform.ConfigDir()
+		if err != nil {
+			return err
+		}
 	}
-	settingsPath, err := platform.SettingsPath()
-	if err != nil {
-		return err
+	settingsPath := ""
+	if d.SettingsStore != nil {
+		settingsPath = d.SettingsStore.Path()
+	}
+	active := currentAccountName(d)
+	legacyPath := ""
+	if active == account.DefaultName {
+		legacyPath = filepath.Join(configDir, auth.LegacyTokenFileName)
 	}
 	cfg := doctorfix.Config{
 		ConfigDir:       configDir,
 		SessionsPath:    d.Store.Path(),
 		SettingsPath:    settingsPath,
-		OAuthTokenPath:  filepath.Join(configDir, auth.OAuthTokenFileName),
-		LegacyTokenPath: filepath.Join(configDir, auth.LegacyTokenFileName),
+		OAuthTokenPath:  filepath.Join(configDir, account.TokenFileName(active)),
+		LegacyTokenPath: legacyPath,
 		KnownHostsPath:  filepath.Join(configDir, "known_hosts.json"),
+		AccountsPath:    filepath.Join(configDir, account.FileName),
 	}
 	fixes, err := doctorfix.Inspect(cmd.Context(), cfg, doctorfix.DefaultFS())
 	if err != nil {

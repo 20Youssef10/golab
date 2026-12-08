@@ -3,19 +3,20 @@
 # (internal/update/check.go: asset pattern `golab_*_<os>_<arch>.tar.gz`,
 # checksums.txt, *.sigstore.json, *.sbom.sigstore.json).
 #
-# Every archive carries BOTH static binaries (golab, golab-mcp) and ONE flat
-# member, golab-skills.tar.gz, holding both portable Agent Skills. The outer
-# archive MUST stay flat: a v0.2.0 binary's safeArchivePath rejects any member
-# containing "/", so nested .agents/skills/... entries broke signed self-update
-# to v0.3.0. Windows additionally gets a .zip repack from the SAME binaries for
-# winget, whose installer type has no tar.gz form; the updater keeps consuming
-# the untouched .tar.gz assets.
+# Every archive carries the single static golab binary (the MCP server is the
+# `golab mcp` subcommand; a copied binary named golab-mcp still dispatches to
+# it for compatibility) and ONE flat member, golab-skills.tar.gz, holding both
+# portable Agent Skills. The outer archive MUST stay flat: a v0.2.0 binary's
+# safeArchivePath rejects any member containing "/", so nested
+# .agents/skills/... entries broke signed self-update to v0.3.0. Windows
+# additionally gets a .zip repack from the SAME binary for winget, whose
+# installer type has no tar.gz form; the updater keeps consuming the untouched
+# .tar.gz assets.
 #
-# There is deliberately no standalone golab-mcp archive: the MCP server ships
-# inside every platform archive below. Publishing a second copy doubled the
-# release asset count (97 at v0.4.0) without giving users a different binary;
-# one archive per platform keeps the update path, signatures and SBOMs
-# unambiguous.
+# There is deliberately no standalone golab-mcp binary or archive: publishing
+# a second copy doubled release assets (97 at v0.4.0) without giving users a
+# different program; one archive per platform keeps the update path,
+# signatures and SBOMs unambiguous and prevents CLI/MCP version skew.
 #
 # Signing (cosign sign-blob + attest-blob) is done in .github/workflows/release.yml
 # after this pipeline runs, because the bundles must be uploaded to the same
@@ -61,40 +62,9 @@ builds:
         goarch: arm
       - goos: freebsd
         goarch: riscv64
-  - id: golab-mcp
-    # Same static matrix as the CLI: the MCP server is shipped in every
-    # archive, not via `go install`, so it has the same signed provenance.
-    main: ./cmd/golab-mcp
-    binary: golab-mcp
-    env:
-      - CGO_ENABLED=0
-    flags:
-      - -trimpath
-    ldflags:
-      - -s -w
-    mod_timestamp: "{{ .CommitTimestamp }}"
-    goos: [linux, darwin, windows, freebsd]
-    goarch: [amd64, arm64, "386", arm, riscv64]
-    goarm: ["7"]
-    ignore:
-      - goos: darwin
-        goarch: "386"
-      - goos: darwin
-        goarch: arm
-      - goos: darwin
-        goarch: riscv64
-      - goos: windows
-        goarch: arm
-      - goos: windows
-        goarch: riscv64
-      - goos: freebsd
-        goarch: arm
-      - goos: freebsd
-        goarch: riscv64
-
 archives:
   - id: default
-    ids: [golab, golab-mcp]
+    ids: [golab]
     # The updater expects .tar.gz for EVERY target, including Windows.
     formats: [tar.gz]
     # winget has no tar.gz installer type: emit an additional .zip from the

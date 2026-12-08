@@ -5,11 +5,10 @@
 > generated from these files by `docs-site/generate.py`; canonical prose stays
 > in `docs/*.md`, and the code wins when prose and code disagree.
 
-> **Current release: v0.5.0 (2026-12-02).** It is a hardening and parity
-> release: 42 MCP tools (up from 25), authenticated streamable HTTP, the
-> `strFlag` fix that restores 17 tools, runtime stall/leak fixes, detach flag
-> honesty, notebook/rendering corrections, and a 49-asset signed release (down
-> from 97). See [CHANGELOG.md](../CHANGELOG.md) and
+> **Current release: v0.6.0 (2026-12-08).** Single-binary MCP (`golab mcp`,
+> 46 tools with cell-level notebook tools), `init-gcp-project`, structured
+> `sessions`/`status`/`jobs --json`, parallel uploads, and the AUDIT-05
+> P0/P1 hardening pass. See [CHANGELOG.md](../CHANGELOG.md) and
 > [CONFORMANCE.md](CONFORMANCE.md). The dated design docs 01–08 describe
 > v0.1.0; use them for rationale, not for current status.
 
@@ -22,13 +21,14 @@ releases the VM. It keeps the Python CLI's commands, flags, exit codes and
 on-disk state layout so users can switch without re-logging-in, while fixing
 the upstream defects (unsafe state writes, code injection, missing timeouts,
 unbounded logs, unsigned self-update) and adding Go-only commands (`doctor`,
-`audit`, `budget`, `bundle`, `sync`, `agentout`) plus a 42-tool MCP server.
+`audit`, `budget`, `bundle`, `sync`, `agentout`) plus a 46-tool MCP server.
 There is no daemon: each command authenticates, does one job and exits.
 
 **Compatibility target:** `googlecolab/google-colab-cli` **0.8.x+HEAD**.
-Module path: `github.com/20Youssef10/golab`; binaries: `golab` and `golab-mcp`;
-Go 1.27.4 with `CGO_ENABLED=0`. See [COMPAT.md](COMPAT.md) for the exact drift
-status and [CHANGELOG.md](../CHANGELOG.md) for what shipped in v0.5.0.
+Module path: `github.com/20Youssef10/golab`; binary: `golab` (MCP is
+`golab mcp`); Go 1.27.4 with `CGO_ENABLED=0`. See [COMPAT.md](COMPAT.md) for
+the exact drift status and [CHANGELOG.md](../CHANGELOG.md) for what shipped
+in v0.6.0.
 
 > ⚠️ **Proof status — read before trusting any "done" claim.** Billable CPU-VM
 > live e2e passes have covered the core session, execution, file, SSH and

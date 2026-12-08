@@ -33,11 +33,11 @@ func newSSHClientConfig(signers []ssh.Signer, hostKey ssh.HostKeyCallback) *ssh.
 }
 
 func runCommand(ctx context.Context, nc net.Conn, key KeyMaterial, cfg Config, piped bool) (int, error) {
-	fd := uintptr(0)
+	fd, hasFD := uintptr(0), false
 	if f, ok := cfg.Stdin.(*os.File); ok {
-		fd = f.Fd()
+		fd, hasFD = f.Fd(), true
 	}
-	return runSSH(ctx, nc, key, cfg, RemoteCommand(cfg.Command), !piped, fd)
+	return runSSH(ctx, nc, key, cfg, RemoteCommand(cfg.Command), !piped, fd, hasFD)
 }
 
 func runInteractive(ctx context.Context, nc net.Conn, key KeyMaterial, cfg Config) (int, error) {
@@ -62,11 +62,14 @@ func runInteractive(ctx context.Context, nc net.Conn, key KeyMaterial, cfg Confi
 		// console handler installed there.
 		defer func() { _ = state.restore() }()
 	}
-	return runSSH(ctx, nc, key, cfg, RemoteInteractiveCommand(), true, fd)
+	// F-05: hasFD tracks "stdin is a raw-capable terminal" separately from the
+	// fd value — os.Stdin.Fd() is 0 on Unix, so fd != 0 must never gate the
+	// resize watcher.
+	return runSSH(ctx, nc, key, cfg, RemoteInteractiveCommand(), true, fd, rawOK)
 }
 
 func runSSH(ctx context.Context, nc net.Conn, key KeyMaterial, cfg Config,
-	command string, wantPTY bool, fd uintptr) (int, error) {
+	command string, wantPTY bool, fd uintptr, hasFD bool) (int, error) {
 
 	store := cfg.HostKeyStore
 	if store == nil {
@@ -91,19 +94,42 @@ func runSSH(ctx context.Context, nc net.Conn, key KeyMaterial, cfg Config,
 	}
 	defer session.Close()
 
+	// DRIFT-07: honour ctx cancellation locally. session.Run blocks until the
+	// remote command exits or its stdin/stdout copies finish; closing the
+	// session and client interrupts those copies even when the connection
+	// carries a different (e.g. background) context. done stops the watcher
+	// on normal return so no goroutine outlives runSSH.
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = session.Close()
+			_ = client.Close()
+		case <-done:
+		}
+	}()
+
 	if wantPTY {
-		width, height := terminalSize(fd)
+		width, height := 80, 24
+		if hasFD {
+			width, height = terminalSize(fd)
+		}
 		if err := session.RequestPty("xterm-256color", height, width, nil); err != nil {
 			return 255, fmt.Errorf("pty-req failed: %w", err)
 		}
 		sendWindowChange(session, width, height)
-		if fd != 0 {
+		if hasFD {
+			watcherCtx, stopWatcher := context.WithCancel(ctx)
+			defer stopWatcher()
 			sizes := make(chan windowSize, 1)
-			go startResizeWatcher(ctx, fd, sizes)
+			go startResizeWatcherFn(watcherCtx, fd, sizes)
 			go func() {
 				for {
 					select {
 					case <-ctx.Done():
+						return
+					case <-done:
 						return
 					case sz := <-sizes:
 						sendWindowChange(session, sz.width, sz.height)

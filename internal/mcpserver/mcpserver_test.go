@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"go.uber.org/goleak"
 
 	"github.com/20Youssef10/golab/internal/mcpserver"
 )
@@ -32,7 +33,14 @@ func TestMain(m *testing.M) {
 		runFakeGolab()
 		os.Exit(0)
 	}
-	os.Exit(m.Run())
+	// AUDIT-05 Track 5 item 1: fail the package if any goroutine outlives
+	// the suite. The fake-golab mode above exits before any test runs, so
+	// it is exempt; the real suite is goleak-checked (mirrors runtime/sshx).
+	// The MCP SDK's streamable-HTTP connection read loop outlives a test
+	// server's context until the SDK tears the connection down; its
+	// lifecycle belongs to the SDK, not to golab. Ignore ONLY that one
+	// library function (sshx precedent); all other goroutines are checked.
+	goleak.VerifyTestMain(m, goleak.IgnoreAnyFunction("github.com/modelcontextprotocol/go-sdk/mcp.(*streamableServerConn).Read"))
 }
 
 const (
@@ -64,6 +72,10 @@ func runFakeGolab() {
 		fmt.Fprintln(os.Stdout, fakeSecretDoc)
 	case "errorevent":
 		fmt.Fprintln(os.Stdout, `{"schema":"golab/1","events":[{"type":"output","text":"before failure"},{"type":"error","text":"kernel exploded"}]}`)
+	case "ndjson":
+		for _, text := range []string{"one", "two", "three"} {
+			fmt.Fprintf(os.Stdout, "{\"schema\":\"golab/1\",\"type\":\"output\",\"text\":%q}\n", text)
+		}
 	case "malformed":
 		fmt.Fprintln(os.Stdout, "not json at all")
 	default:
@@ -157,6 +169,7 @@ var allToolNames = []string{
 	"colab_env_freeze", "colab_exec", "colab_fetch",
 	"colab_find", "colab_grep", "colab_install", "colab_install_mcp",
 	"colab_install_skills", "colab_jobs", "colab_log", "colab_ls", "colab_logs",
+	"colab_nb_edit_cell", "colab_nb_insert_cell", "colab_nb_list_cells", "colab_nb_read_cell",
 	"colab_new", "colab_ps", "colab_reap", "colab_restart_kernel", "colab_resume",
 	"colab_rm", "colab_run", "colab_sessions", "colab_state", "colab_status",
 	"colab_stop", "colab_sync", "colab_tail", "colab_update", "colab_upload",
@@ -166,7 +179,8 @@ var allToolNames = []string{
 var confirmGated = []string{
 	"colab_attach", "colab_bundle_record", "colab_bundle_verify", "colab_detach",
 	"colab_env_freeze", "colab_exec", "colab_fetch", "colab_install",
-	"colab_install_mcp", "colab_install_skills", "colab_new", "colab_reap",
+	"colab_install_mcp", "colab_install_skills", "colab_nb_edit_cell", "colab_nb_insert_cell",
+	"colab_new", "colab_reap",
 	"colab_restart_kernel", "colab_resume", "colab_rm", "colab_run", "colab_stop",
 	"colab_sync", "colab_update", "colab_upload", "colab_download",
 	"colab_drivemount",
@@ -193,7 +207,7 @@ func minimalArgs(name string) map[string]any {
 	case "colab_update":
 		return map[string]any{"action": "install"}
 	case "colab_install_mcp":
-		return map[string]any{"agents": []any{"opencode"}, "mode": "auto", "dry_run": false, "golab_bin": "/bin/golab-mcp"}
+		return map[string]any{"agents": []any{"opencode"}, "mode": "auto", "dry_run": false, "golab_bin": "/bin/golab"}
 	case "colab_install_skills":
 		return map[string]any{"targets": []any{"unified"}, "dry_run": false}
 	case "colab_bundle_verify":
@@ -216,6 +230,10 @@ func minimalArgs(name string) map[string]any {
 		return map[string]any{"runtime": "runtimes/r-1"}
 	case "colab_install":
 		return map[string]any{"packages": []any{"requests"}}
+	case "colab_nb_edit_cell":
+		return map[string]any{"path": "/tmp/nb.ipynb", "cell": "cell-b", "source": "print('x')"}
+	case "colab_nb_insert_cell":
+		return map[string]any{"path": "/tmp/nb.ipynb", "source": "print('x')"}
 	case "colab_drivemount":
 		return map[string]any{"session": "vm"}
 	default:
@@ -367,12 +385,19 @@ func TestConfirmGate(t *testing.T) {
 			}
 			args := minimalArgs(name)
 			args["confirm"] = true
+			// NB edit/insert operate on a real local notebook (no subprocess).
+			if name == "colab_nb_edit_cell" {
+				args = map[string]any{"path": writeNBFile(t), "cell": "cell-b", "source": "print('gate')", "confirm": true}
+			}
+			if name == "colab_nb_insert_cell" {
+				args = map[string]any{"path": writeNBFile(t), "source": "print('gate')", "confirm": true}
+			}
 			res := call(t, cs, name, args)
 			if res.IsError {
 				t.Fatalf("%s with confirm: %q", name, textOf(t, res))
 			}
-			// Install tools act on local config only: they spawn no subprocess.
-			if name != "colab_install_mcp" && name != "colab_install_skills" {
+			// Install and NB tools act locally only: they spawn no subprocess.
+			if name != "colab_install_mcp" && name != "colab_install_skills" && !strings.HasPrefix(name, "colab_nb_") {
 				if _, err := os.Stat(log); err != nil {
 					t.Fatalf("%s: subprocess was not invoked: %v", name, err)
 				}
@@ -616,6 +641,13 @@ func TestHTTPWildcardRefusal(t *testing.T) {
 	err := mcpserver.Serve(ctx, mcpserver.Config{AllowInterfaces: true}, "http", "0.0.0.0:0")
 	if err == nil || !strings.Contains(err.Error(), "auth-token") {
 		t.Fatalf("wildcard without token: err = %v", err)
+	}
+	// A specific non-loopback address is not a wildcard, but it is still
+	// network-exposed: the SDK's localhost protection does not engage, so a
+	// token is required (M2).
+	err = mcpserver.Serve(ctx, mcpserver.Config{}, "http", "192.0.2.10:0")
+	if err == nil || !strings.Contains(err.Error(), "auth-token") {
+		t.Fatalf("non-loopback without token: err = %v", err)
 	}
 }
 
@@ -983,7 +1015,7 @@ func TestInstallMCPToolDryRunAndManual(t *testing.T) {
 	_, cs := newTestServerAt(t, mcpserver.Config{GolabBin: bin, HomeDir: home, ProjectDir: project})
 
 	dry := call(t, cs, "colab_install_mcp", map[string]any{
-		"agents": []any{"all"}, "golab_bin": "/bin/golab-mcp",
+		"agents": []any{"all"}, "golab_bin": "/bin/golab",
 	})
 	if dry.IsError {
 		t.Fatalf("dry run: %s", textOf(t, dry))
@@ -998,7 +1030,7 @@ func TestInstallMCPToolDryRunAndManual(t *testing.T) {
 	}
 	for _, p := range []string{
 		filepath.Join(home, ".config", "opencode", "opencode.json"),
-		filepath.Join(home, ".claude", "settings.json"),
+		filepath.Join(home, ".claude.json"),
 	} {
 		if _, err := os.Stat(p); !os.IsNotExist(err) {
 			t.Fatalf("dry run wrote %s: %v", p, err)
@@ -1006,7 +1038,7 @@ func TestInstallMCPToolDryRunAndManual(t *testing.T) {
 	}
 
 	manual := call(t, cs, "colab_install_mcp", map[string]any{
-		"agents": []any{"claude-code"}, "golab_bin": "/bin/golab-mcp", "mode": "manual",
+		"agents": []any{"claude-code"}, "golab_bin": "/bin/golab", "mode": "manual",
 	})
 	if manual.IsError {
 		t.Fatalf("manual: %s", textOf(t, manual))
@@ -1020,7 +1052,7 @@ func TestInstallMCPToolDryRunAndManual(t *testing.T) {
 	if entry["outcome"] != "snippet" || !strings.Contains(fmt.Sprint(entry["snippet"]), "golab") {
 		t.Fatalf("manual outcome: %v", entry)
 	}
-	if _, err := os.Stat(filepath.Join(home, ".claude", "settings.json")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(home, ".claude.json")); !os.IsNotExist(err) {
 		t.Fatalf("manual wrote config: %v", err)
 	}
 }
@@ -1033,7 +1065,7 @@ func TestInstallMCPToolConfirmedWrite(t *testing.T) {
 	_, cs := newTestServerAt(t, mcpserver.Config{GolabBin: bin, HomeDir: home, ProjectDir: project})
 
 	res := call(t, cs, "colab_install_mcp", map[string]any{
-		"agents": []any{"opencode", "claude-code"}, "golab_bin": "/bin/golab-mcp",
+		"agents": []any{"opencode", "claude-code"}, "golab_bin": "/bin/golab",
 		"dry_run": false, "confirm": true,
 	})
 	if res.IsError {
@@ -1124,5 +1156,82 @@ func TestNewToolsRejectInvalidInput(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(home, ".agents", "skills")); !os.IsNotExist(err) {
 		t.Fatalf("invalid input wrote skills: %v", err)
+	}
+}
+
+// TestMutatingToolsPassYesWhenConfirmed is the regression test for the
+// non-TTY CLI confirm gates: the CLI refuses `reap` (without --dry-run),
+// `stop --all` and the drivemount Enter prompt when stdin is not a TTY
+// unless --yes/COLAB_ASSUME_YES is set, and an MCP subprocess never has a
+// TTY. A tool call already gated by confirm:true must therefore forward
+// --yes; calls whose CLI has no such gate, and dry-run previews, must not
+// gain a stray --yes. (Unconfirmed calls never reach a subprocess at all —
+// covered by TestConfirmGate.)
+func TestMutatingToolsPassYesWhenConfirmed(t *testing.T) {
+	bin, log, _ := fakeGolabBin(t)
+	t.Setenv("FAKE_GOLAB_LOG", log)
+	_, cs := newTestServer(t, bin)
+	for _, tc := range []struct {
+		name    string
+		args    map[string]any
+		wantYes bool
+		want    []string
+	}{
+		{"colab_reap", map[string]any{"dry_run": false, "confirm": true}, true, []string{"reap"}},
+		{"colab_reap", map[string]any{"dry_run": true}, false, []string{"--dry-run"}},
+		{"colab_reap", map[string]any{}, false, []string{"--dry-run"}},
+		{"colab_stop", map[string]any{"all": true, "confirm": true}, true, []string{"--all"}},
+		{"colab_stop", map[string]any{"session": "vm", "confirm": true}, false, []string{"--session=vm"}},
+		{"colab_drivemount", map[string]any{"session": "vm", "confirm": true}, true, []string{"drivemount"}},
+		{"colab_exec", map[string]any{"session": "vm", "code": "print(1)", "confirm": true}, false, []string{"exec"}},
+		{"colab_rm", map[string]any{"path": "content/a.txt", "confirm": true}, false, []string{"rm"}},
+		{"colab_update", map[string]any{"action": "install", "confirm": true}, true, []string{"--install"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.Remove(log); err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			res := call(t, cs, tc.name, tc.args)
+			if res.IsError {
+				t.Fatalf("%s: %q", tc.name, textOf(t, res))
+			}
+			argv, err := os.ReadFile(log)
+			if err != nil {
+				t.Fatalf("%s: read argv log: %v", tc.name, err)
+			}
+			got := string(argv)
+			if tc.wantYes && !strings.Contains(got, "--yes") {
+				t.Errorf("%s: argv missing --yes: %q", tc.name, got)
+			}
+			if !tc.wantYes && strings.Contains(got, "--yes") {
+				t.Errorf("%s: argv unexpectedly contains --yes: %q", tc.name, got)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(got, want) {
+					t.Errorf("%s: argv %q missing %q", tc.name, got, want)
+				}
+			}
+		})
+	}
+}
+
+// TestResumeDescriptionDoesNotClaimRerun guards the description fix: resume
+// recovers an interrupted execution's output; it never resubmits code.
+func TestResumeDescriptionDoesNotClaimRerun(t *testing.T) {
+	bin, _, _ := fakeGolabBin(t)
+	_, cs := newTestServer(t, bin)
+	res, err := cs.ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tool, err := findTool(res.Tools, "colab_resume")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(tool.Description, "re-runs remote code") {
+		t.Fatalf("colab_resume description still claims it re-runs remote code: %q", tool.Description)
+	}
+	if !strings.Contains(tool.Description, "without resubmitting") {
+		t.Fatalf("colab_resume description must state it does not resubmit code: %q", tool.Description)
 	}
 }

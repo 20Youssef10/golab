@@ -173,9 +173,17 @@ func reapCommand() *cobra.Command {
 				}
 				report.Unassigned = append(report.Unassigned, target)
 			}
+			// A failed local prune is a reap failure, exactly like a failed
+			// unassign: it lands in report.Failed (the local record is
+			// identified by its session name in RuntimeName, since a local
+			// record has no server endpoint) and drives the exit code, so
+			// scripts cannot mistake a half-pruned store for success.
+			failedLocal := 0
 			for _, name := range eligible {
 				if err := d.PruneSession(name); err != nil {
-					fmt.Fprintf(d.Stderr, "[colab] Failed to prune local record %s: %v\n", name, err)
+					fmt.Fprintf(d.Stderr, "[colab] Failed to prune local record %s: %v\n", name, logx.Redact(err.Error()))
+					failedLocal++
+					report.Failed = append(report.Failed, reapTarget{RuntimeName: name})
 					continue
 				}
 				report.Pruned = append(report.Pruned, name)
@@ -185,7 +193,13 @@ func reapCommand() *cobra.Command {
 			if err := writeReapReport(d, asJSON, &report); err != nil {
 				return err
 			}
-			if len(report.Failed) > 0 {
+			switch {
+			case len(report.Failed) > 0 && failedLocal > 0:
+				return exitf(1, "[colab] Failed to unassign %d orphan(s) and prune %d local record(s).",
+					len(report.Failed)-failedLocal, failedLocal)
+			case failedLocal > 0:
+				return exitf(1, "[colab] Failed to prune %d local record(s).", failedLocal)
+			case len(report.Failed) > 0:
 				return exitf(1, "[colab] Failed to unassign %d orphan(s).", len(report.Failed))
 			}
 			return nil
@@ -213,6 +227,13 @@ func writeReapReport(d *app.Deps, asJSON bool, r *reapReport) error {
 	}
 	for _, name := range r.Pruned {
 		fmt.Fprintf(d.Stdout, "pruned %s\n", name)
+	}
+	for _, t := range r.Failed {
+		label := t.Endpoint
+		if label == "" {
+			label = t.RuntimeName
+		}
+		fmt.Fprintf(d.Stdout, "failed %s\n", label)
 	}
 	return nil
 }

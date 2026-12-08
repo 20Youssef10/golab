@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/20Youssef10/golab/internal/nb"
 	"go.yaml.in/yaml/v3"
@@ -89,6 +90,16 @@ func pyLiteral(v any, depth int) (string, error) {
 		return "False", nil
 	case string:
 		return quotePython(x), nil
+	case time.Time:
+		// YAML timestamps decode to time.Time under go.yaml.in/yaml/v3
+		// (that module exports no yaml.Time type). Emit the RFC3339 form
+		// as a quoted string so the value arrives in Python as data.
+		return quotePython(x.Format(time.RFC3339Nano)), nil
+	case *time.Time:
+		if x == nil {
+			return "None", nil
+		}
+		return quotePython(x.Format(time.RFC3339Nano)), nil
 	case json.Number:
 		return string(x), nil
 	case int:
@@ -121,11 +132,12 @@ func pyLiteral(v any, depth int) (string, error) {
 		}
 		return "[" + strings.Join(parts, ", ") + "]", nil
 	case map[string]any:
+		// Nested keys are data, not Python identifiers: only top-level
+		// parameter names become `NAME = ...` assignments (validated in
+		// ParseFile/ParseFlags). Valid JSON/YAML keys such as
+		// "learning-rate" or "0" are quoted strings in the literal.
 		keys := make([]string, 0, len(x))
 		for k := range x {
-			if err := checkKey(k); err != nil {
-				return "", err
-			}
 			keys = append(keys, k)
 		}
 		sort.Strings(keys)

@@ -172,13 +172,15 @@ See [USAGE.md §7](USAGE.md#7-structured-output-plans-and-confirmations).
 
 ## How does the MCP server work?
 
-`golab-mcp` wraps the CLI in the official MCP Go SDK. It exposes 42 tools: 20
-read-only and 22 confirm-gated (some only when a write or billable flag is set). Code is sent on stdin, never spliced into argv,
-and every mutating tool requires `confirm: true`. The default transport is
-stdio. For HTTP:
+`golab mcp` wraps the CLI in the official MCP Go SDK — same binary, no
+separate `golab-mcp` download (a copy named `golab-mcp` still works via argv0
+dispatch). It exposes 42 tools: 20 read-only and 22 confirm-gated (some only
+when a write or billable flag is set). Code is sent on stdin, never spliced
+into argv, and every mutating tool requires `confirm: true`. The default
+transport is stdio. For HTTP:
 
 ```bash
-golab-mcp --transport http --addr 127.0.0.1:8080 \
+golab mcp --transport http --addr 127.0.0.1:8080 \
   --auth-token "$(openssl rand -hex 32)"
 ```
 
@@ -187,7 +189,7 @@ refused unless both `--allow-interfaces` and `--auth-token` are supplied. Only
 `/mcp` and `/healthz` are mounted; `/` returns a 404 pointer. `colab_detach`
 submits a detached run; `colab_jobs` and `colab_logs` observe it. See
 [docs-site MCP page](https://20youssef10.github.io/golab/mcp/) and
-[docs/USAGE.md](USAGE.md#8-mcp-server).
+[docs/USAGE.md](USAGE.md#12-mcp-server-golab-mcp).
 
 ## Why is the chatter on stderr?
 

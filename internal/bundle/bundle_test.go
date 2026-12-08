@@ -140,6 +140,69 @@ func TestBundleRejectsSecretEnv(t *testing.T) {
 	}
 }
 
+// SEC-05 (zip audit): Verify must recompute CodeHash from the recorded
+// files, not merely check that the ID is self-consistent. A manifest whose
+// file digests (or code_hash) were tampered with and whose ID was then
+// recomputed to match must still fail fast on the code hash.
+func TestBundleVerifyRecomputesCodeHash(t *testing.T) {
+	m, err := New(sampleInput())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Files[0].SHA256 = Hash([]byte("tampered content"))
+	b, err := json.Marshal(m.canonical())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.ID = Hash(b) // attacker recomputes the ID so the old check passes
+	data, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Verify(data); err == nil || !strings.Contains(err.Error(), "code_hash") {
+		t.Fatalf("Verify error = %v, want code_hash mismatch", err)
+	}
+
+	m2, err := New(sampleInput())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m2.CodeHash = Hash([]byte("tampered code hash"))
+	b, err = json.Marshal(m2.canonical())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m2.ID = Hash(b)
+	data, err = json.Marshal(m2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Verify(data); err == nil || !strings.Contains(err.Error(), "code_hash") {
+		t.Fatalf("Verify error = %v, want code_hash mismatch", err)
+	}
+}
+
+// SEC-05: secret-shaped env detection follows logx.IsSensitiveKey semantics,
+// so ordinary keys containing "key" as a substring (MONKEY_PATCH,
+// PRIMARY_KEY) are not false positives, while canonical credential keys
+// still fail.
+func TestBundleSecretKeySemantics(t *testing.T) {
+	for _, key := range []string{"MONKEY_PATCH", "PRIMARY_KEY", "SEED", "MODE"} {
+		in := sampleInput()
+		in.Env[key] = "value"
+		if _, err := New(in); err != nil {
+			t.Fatalf("env key %q rejected: %v", key, err)
+		}
+	}
+	for _, key := range []string{"ACCESS_TOKEN", "API_KEY", "X_COLAB_SSH_TOKEN", "AWS_SECRET_ACCESS_KEY", "GITHUB_TOKEN", "OPENAI_API_KEY", "MY_PASSWORD"} {
+		in := sampleInput()
+		in.Env[key] = "value"
+		if _, err := New(in); err == nil {
+			t.Fatalf("env key %q accepted, want rejection", key)
+		}
+	}
+}
+
 // TestBundleWriteUsesPrivateMode verifies provenance files are owner-only.
 func TestBundleWriteUsesPrivateMode(t *testing.T) {
 	m, err := New(sampleInput())

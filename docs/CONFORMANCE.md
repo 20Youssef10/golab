@@ -8,6 +8,30 @@
 > marked "done" on the strength of fakes alone. This file is the mandatory
 > ledger required by `docs/07-testing-and-conformance.md` §2 and the target of
 > AUDIT-03 P1-1.
+>
+> **v0.6.0 wave status (2026-12-08, unreleased — AUDIT-05 Tracks 1–5).**
+> Fake-backed and unit-verified only; **no live proof is claimed for any
+> item below**. Verified by tests: the P0/P1 hardening fixes (installers,
+> agentinstall client schemas, TTL/run/budget/Public-API safety, state
+> atomicity, isolation), the merged `golab mcp` server (46 tools incl.
+> cell-level notebook tools, streamed `notifications/progress`, prompts
+> and resource templates) on MCP SDK v1.9.1, `exec --cell`, structured
+> `sessions`/`status`/`jobs --json` with persisted `created_at` and
+> guarded `ExpireTime` display, Public API Operations.Cancel on Ctrl+C,
+> read-only `init-gcp-project` checks with explain/confirm-gated
+> `--apply`, `status --all-accounts`, best-effort tokeninfo email on
+> `account add`, https-only `fetch`, `upload -j` (default 4), tail
+> truncation resumption, and the `sessions --json` + `reap --yes`
+> sweeper (exercised against a fake binary in dry-run, apply and
+> bad-JSON modes). **Still human-only (see §6):** live OAuth consent and
+> re-consent, Drive mount consent, interactive TTY `repl`/`ssh`, live
+> Public API `ExpireTime`/`:cancel` wire shapes (inferred, still no
+> captured `testdata/wire/` fixtures), a real `gcloud` run of
+> `init-gcp-project --apply`, QEMU/Termux-device/Windows-console passes,
+> Inspector checks against the new tools, and signed-release verification
+> for any future tag. L4 differential remains a skeleton (help/version
+> scenarios only; the version scenario intentionally diffs on binary
+> name/version, recorded here rather than forced green).
 
 ## 1. Test-layer status (L1–L7)
 
@@ -16,10 +40,10 @@
 | **L1 Unit** | every PR, 6 OSes, `-race` | ✅ | 664 `Test*`/`Fuzz*` functions in 103 `_test.go` files across 23 packages (25 total in `go list ./...`); `ci.yml` runs `go vet` + `go test -race -count=1` on 6 runners. |
 | **L2 Component (fakes)** | fakecolab / fakekernel / fakesshd scenario | 🟡 | All three fakes exist with fault injection; the full `new→exec→upload→download→ls→rm→stop` scenario is split across package tests, not one entry point. |
 | **L3 Golden** | fixtures + normalisation + `DELTAS.yaml` + `-update` | 🟡 | **Eight byte-exact fixtures** checked in: `version`, `help-version`, `readme`, `skill`, `compat-report`, `audit-local`, `state-report`, `doctor-config`. `make golden` runs them in CI; `--scenario wire` still needs human-supplied redacted captures. |
-| **L4 Differential** | Python ↔ Go via intercepting proxy, ≥40 scenarios | 🔴 → 🟡 | `scripts/differential.sh` skeleton (help/version + normalisation + diff); proxy/CA bootstrap and 38 scenarios are TODO (external tooling + human account). |
+| **L4 Differential** | Python ↔ Go via intercepting proxy, ≥40 scenarios | 🔴 → 🟡 | `scripts/differential.sh` skeleton (help/version + normalisation + diff; run locally 2026-12-08 against Python CLI 0.8.1.dev — `version` diffs intentionally on binary name/version); proxy/CA bootstrap and the remaining scenarios are TODO (external tooling + human account). |
 | **L5 Live e2e** | real CPU runtime, throw-away account, sweeper | 🟡 | `.github/workflows/live-e2e.yml` has manual dispatch, `LIVE_E2E_ENABLED=false` default, secrets gate, concurrency 1, GET-only default, 60-min sweeper and a final emptiness check. A billable CPU pass ran 2026-11-26/27 (allocation, `new`/`run`, VM inspection, detach, `reap`, `cost`, GET-only trace capture, sweeper; final `golab sessions` empty) and found/fixed two Tier 2 path/decoding bugs. Not a full matrix: see §6. |
 | **L6 Platform** | QEMU + Termux + devices + Windows consoles | 🟡 | `qemu-smoke.yml` and `termux-nightly.yml` skeletons added (disabled by default); no real runner/device proof. Tier-1 per-OS acceptance (docs/04 §9) has no recorded pass. |
-| **L7 Security/fuzz** | redaction, injection, fuzz ≥1 h, goleak, coverage | 🟡 | `ci.yml` now pins actions, runs `golangci-lint`, pinned `govulncheck`, `go mod verify`, both shell gates, 10 s fuzz smoke and a coverage gate. `goleak` is **wired and gating**: `go.uber.org/goleak` is a direct dependency, `runtime`/`sshx`/`repl` use `VerifyTestMain` and `update` uses `VerifyNone`, and `scripts/goleak-check.sh` is a hard CI gate. |
+| **L7 Security/fuzz** | redaction, injection, fuzz ≥1 h, goleak, coverage | 🟡 | `ci.yml` now pins actions, runs `golangci-lint`, pinned `govulncheck`, `go mod verify`, both shell gates, 10 s fuzz smoke and a coverage gate. `goleak` is **wired and gating**: `go.uber.org/goleak` is a direct dependency; `runtime`/`sshx`/`repl`/`cli`/`auth`/`mcpserver` use `VerifyTestMain` (SDK stream loop excepted by name) and `update` uses `VerifyNone`; `scripts/goleak-check.sh` is a hard CI gate. |
 
 ## 2. Upstream-test porting matrix (intent-level, estimate)
 
@@ -57,23 +81,20 @@ filled per-test and the L4/L5 layers have recorded passes.
 Measured with `make coverage` (`go test -covermode=atomic -coverprofile`) and
 aggregated by `scripts/coverage-gate.sh`:
 
-| Package | Coverage | docs/07 §11 target | Gated? |
-|---|---:|---:|---|
-| colabapi | 82.75% | 80% | yes |
-| runtime | 84.55% | 80% | yes |
-| state | 77.50% | 80% | yes |
-| sshx | 74.17% | 80% | yes |
-| auth | 82.93% | 80% | yes |
-| platform | 31.6% | 80% | yes (ratchet floor, no-regression) |
-| app | 47.2% | 80% | yes (ratchet floor, no-regression) |
-
-Total coverage is **75.8%**. `scripts/coverage-gate.sh` checks the five
-`docs/07 §11` target packages at the 80% target and additionally ratchets
-`platform` and `app` with floors just below their measured values (a
-no-regression gate; `COVERAGE_MIN_<pkg>` still overrides). CI floors the original
-five at 70% via `vars.COVERAGE_MIN` until the under-target packages (`state`,
-`sshx`) reach 80%. A 100% gate for the error-mapping table is still TODO (the
-profile cannot isolate that table).
+Measured 2026-12-08 (`go test -covermode=atomic -coverprofile=... ./...`,
+linux/arm64; the script header is the source of truth and is refreshed
+whenever the profile is regenerated): platform 40.6%, app 73.7%,
+state 77.8%, sshx 79.1%, cli 80.8%, update 80.2%, auditsec 81.0%,
+agentinstall 83.0%, mcpserver 85.7%, budget 88.6%, detach 76.6%,
+doctorfix 79.1%, with colabapi/runtime/auth above 80%. `scripts/coverage-gate.sh`
+gates **fifteen** packages: the five `docs/07 §11` targets
+(`colabapi`, `runtime`, `state`, `sshx`, `auth`) at the global floor
+(default 80%, CI temporarily 70% via `vars.COVERAGE_MIN`), plus
+ratchets just below measured values for `platform`, `app`, `state`,
+`sshx`, `mcpserver`, `agentinstall`, `detach`, `update`, `budget`,
+`auditsec`, `doctorfix` and `cli` (no-regression gates;
+`COVERAGE_MIN_<pkg>` still overrides). A 100% gate for the error-mapping
+table is still TODO (the profile cannot isolate that table).
 
 ## 4. Release pipeline and updater identity
 

@@ -34,10 +34,12 @@ func testAccountRegistry(t *testing.T, h *testHarness) *account.Registry {
 
 func stubAccountSeams(t *testing.T, signIn func(name string) error, clear func(name string) error) {
 	t.Helper()
-	oldSignIn, oldClear := accountSignIn, accountClearToken
+	oldSignIn, oldClear, oldLookup := accountSignIn, accountClearToken, accountLookupEmail
 	accountSignIn = func(_ context.Context, _ *app.Deps, name string) error { return signIn(name) }
 	accountClearToken = func(_ context.Context, _ *app.Deps, name string) error { return clear(name) }
-	t.Cleanup(func() { accountSignIn, accountClearToken = oldSignIn, oldClear })
+	// Best-effort email lookup is opt-in per test (see wave_remaining_d_test).
+	accountLookupEmail = func(_ context.Context, _ *app.Deps, _ string) (string, error) { return "", nil }
+	t.Cleanup(func() { accountSignIn, accountClearToken, accountLookupEmail = oldSignIn, oldClear, oldLookup })
 }
 
 func TestAccountCommandsAreRegistered(t *testing.T) {

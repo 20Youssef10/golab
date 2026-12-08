@@ -140,8 +140,13 @@ func TestUpdateDiagnosticsOnStderr(t *testing.T) {
 		if strings.Contains(h.stdout.String(), "[colab]") {
 			t.Fatalf("stdout must not contain [colab] diagnostics: %q", h.stdout.String())
 		}
-		if !strings.Contains(h.stderr.String(), "[colab] Colab CLI is up to date (version: 1.0.0).") {
-			t.Fatalf("stderr = %q", h.stderr.String())
+		// A3: the up-to-date result is program output on stdout (upstream
+		// tests/test_update.py:261), consistent with "new version available".
+		if !strings.Contains(h.stdout.String(), "Colab CLI is up to date (version: 1.0.0).") {
+			t.Fatalf("stdout = %q stderr=%q", h.stdout.String(), h.stderr.String())
+		}
+		if strings.Contains(h.stderr.String(), "up to date") {
+			t.Fatalf("up-to-date leaked to stderr: %q", h.stderr.String())
 		}
 	})
 	t.Run("new version result stays on stdout", func(t *testing.T) {

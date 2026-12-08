@@ -48,6 +48,8 @@ Reconcile local state with the server, prune sessions that are gone, refresh exp
 
 A `[?]` in the name column is a server-side assignment with no matching local record — usually an orphan to clean up explicitly. If nothing is active, the message goes to stderr and stdout stays empty.
 
+`golab sessions --web` is a read-only List on the active control plane (either plane): it also shows browser-created runtimes that have no local record, without pruning or refreshing anything. `golab sessions --json` emits one native JSON document (`golab/sessions/1`: name, endpoint, `local`, accelerator, variant, shape, and — only when the Public API exposed a real `ExpireTime` — `expire_time`/`expires_in_seconds`; local records created by current builds also carry `created_at`). When the server reports a remaining lifetime, text lines gain an `Expires in: …` segment; it is omitted rather than fabricated when the model exposes none.
+
 ### `golab reap`
 
 Unassign server runtimes that have no local session record (the `[?]` rows), and prune stale local records:
@@ -73,20 +75,38 @@ A runtime created in the Colab browser UI has no local `golab` record. On the Pu
 
 ```bash
 golab attach --runtime NAME [--session NAME]
+golab attach --all                      # import every unattached Web UI runtime
+golab attach --refresh [--runtime NAME] # refresh proxy token/URL/expiry of attached runtimes
 ```
 
-`--runtime NAME` is the runtime name from the Public API (`runtime.name`); `--session NAME` is the local name you will pass to `-s` / `--session` on other commands. This requires `COLAB_CLI_PUBLIC_API=1` or `--public-api`, plus the GCP quota-project prerequisites in [MIGRATION.md](MIGRATION.md#migrating-to-the-public-api). It attaches to the existing runtime; it does not allocate a new one. Run `golab attach --help` to confirm the flag surface in your build.
+`--runtime NAME` is the runtime name from the Public API (`runtime.name`); `--session NAME` is the local name you will pass to `-s` / `--session` on other commands. `--all` imports every discovered runtime not already attached (derived local names never overwrite existing records); `--refresh` re-reads the List and updates the stored proxy token, URL and expiry of already-attached runtimes (with `--runtime` to refresh just one). Both are local-state operations gated by `confirm`-style approval in MCP; on the CLI they change only local session files. This requires `COLAB_CLI_PUBLIC_API=1` or `--public-api`, plus the GCP quota-project prerequisites in [MIGRATION.md](MIGRATION.md#migrating-to-the-public-api). It attaches to the existing runtime; it does not allocate a new one. Run `golab attach --help` to confirm the flag surface in your build.
 
 ### `golab status`
 
 ```bash
 golab status            # all sessions, or the unique one
 golab status -s train
+golab status -s train --json
+golab status --all-accounts   # local-only summary across configured accounts (no network)
 ```
 
 Each line shows name, endpoint, hardware, shape, variant and `IDLE` / `BUSY (<what>)`. The shape shown is the one reported by the server (overlaid on the locally requested value at print time); the on-disk record is unchanged. A separately indented `Last Execution:` line shows the most recent execution kind, cell label (for notebooks) and timestamp. A `-s` name that does not exist locally prints `Session '<name>' not found.` to stderr.
 
+`golab status --json` emits one native JSON document (`golab/sessions/1`, same shape as `sessions --json`); `--json` cannot be combined with `--watch`. `golab status --all-accounts` prints each configured profile's local session count and names (active marked), reading only local stores — it makes no control-plane request for any profile. `--all-accounts` cannot be combined with `-s` or `--watch`; add `--json` for the `golab/status-accounts/1` document.
+
 `golab status --watch [--interval 5s]` refreshes until interrupted; `--interval DURATION` sets the poll period (default `5s`). This is bounded client-side polling, not a server push or a background service.
+
+### `golab account` (named profiles)
+
+```bash
+golab account add alice [--email ADDR] [--provider oauth2|adc]
+golab account list [--json]
+golab account use alice
+golab account show [NAME] [--json]
+golab account remove alice [--force]
+```
+
+Named accounts isolate credentials, `sessions_<name>.json`, settings and `history/<name>/` per profile (the legacy `default` profile keeps the original file names, so an existing install is adopted unchanged). `add` never switches the active account; sign-in itself is the human-only OAuth consent flow — `add` reports that plainly and still records the profile if consent is deferred. When `--email` is omitted, `add` best-effort fills `Profile.Email` from tokeninfo after sign-in; a lookup failure never fails the add. `remove` clears the account's token **before** deleting the profile, refuses the last profile and the active profile without `--force`, warns about still-tracked local sessions (their remote VMs are not stopped), and deletes isolated local leftovers. Select a profile per invocation with the persistent `--account NAME` flag or `GOLAB_ACCOUNT`; `golab status --all-accounts` summarises all profiles read-only.
 
 ### `golab stop`
 
@@ -159,6 +179,7 @@ echo 'print(2 + 2)' | golab exec -s train
 cat analysis.py | golab exec            # unique-session rule applies
 golab exec -s train -f notebook.ipynb
 golab exec -s train -f solve.py --json          # NDJSON records on stdout
+golab exec -s train -f notebook.ipynb --cell 'Load data'  # only that cell (index, id, or # @title)
 golab exec -s train -f solve.py --secret API_KEY --env-file .env
 ```
 
@@ -170,6 +191,7 @@ golab exec -s train -f solve.py --secret API_KEY --env-file .env
 | `--timeout SECONDS` | `30` | Seconds without output before failing; `0` disables the idle timeout. |
 | `--output-image PATH` | none | Save a displayed image to this path (otherwise images render inline on a TTY). |
 | `--json` | off | Emit one NDJSON record per cell on stdout (`cell_index`, `cell_id`, `status`, `stdout`, `stderr`, `data`, `images`, `error`); progress stays on stderr and exit codes are unchanged. |
+| `--cell SELECTOR` | none | For a `.ipynb` file only: run just the selected cell(s) — 0-based index, cell ID, or `# @title` label; repeatable. Prior cells are not re-run; an unknown selector fails before attaching. |
 | `--secret NAME` | none | Resolve a local secret from the process environment or OS keyring and inject it into the kernel. Never persisted, logged or printed. Repeatable. |
 | `--env-file PATH` | none | Load `KEY=VALUE` pairs from an owner-only (0600 on Unix) file; malformed keys exit 2. Repeatable. |
 
@@ -245,6 +267,7 @@ golab run train.py --max-cu 10 --enforce
 ```bash
 golab run --detach --ttl 1h train.py     # --ttl is mandatory
 golab jobs                               # status, exit code, duration
+golab jobs --json                        # same rows as one native JSON document (golab/jobs/1)
 golab logs <ID>                          # remote log
 golab logs <ID> -f --interval 2s --max 30  # bounded follow
 golab logs <ID> -f --until-exit            # follow until the run exits
@@ -278,12 +301,13 @@ golab ls -s train content/data     # a directory
 golab rm -s train content/old.csv
 golab upload -s train data.csv content/data.csv
 golab upload -s train -r ./dataset content/dataset
+golab upload -s train -r -j 1 ./dataset content/dataset   # sequential (default -j 4)
 golab download -s train content/results.csv ./results.csv
 golab download -s train -r content/checkpoints ./checkpoints
 golab edit -s train content/notes.txt
 ```
 
-- `upload` streams a single file into the Contents API in bounded chunks; small files use one atomic `chunk:1` PUT. Directories require `-r` / `--recursive`, with symlink and traversal guards.
+- `upload` streams a single file into the Contents API in bounded chunks; small files use one atomic `chunk:1` PUT. Directories require `-r` / `--recursive`, with symlink and traversal guards. Recursive uploads run with bounded parallelism: `-j` / `--jobs N` (default `4`; `1` is sequential).
 - `download` writes to a private temporary file in the destination directory and renames it into place, so an interrupted transfer cannot leave a partial file. Directories require `-r` / `--recursive`.
 - `edit` downloads to a private temp file (keeping the remote extension), opens `$VISUAL`, then `$EDITOR`, or a platform default (`notepad` on Windows, `nano` on Termux, `vi` elsewhere), compares SHA-256 before and after, and uploads only if the file actually changed. Only a 404 is treated as "new file"; any other download error aborts rather than risking overwriting the remote file with an empty buffer.
 - These operations record `file_operation` events in the session history.
@@ -311,7 +335,7 @@ golab fetch -s train https://example.com/data.zip content/data.zip \
 | `grep PATTERN PATH` | `-i`/`--ignore-case`, `--glob`, `--max-matches` (default `200`). |
 | `du PATH` | `--max-entries` (default `200`). |
 | `find NAME` | `--max-results` (default `200`); searches under remote `/content`. |
-| `fetch URL [DEST]` | `--sha256 HEX`, `--timeout` (seconds, default `600`); `wget` with a `curl` fallback. |
+| `fetch URL [DEST]` | `--sha256 HEX`, `--timeout` (seconds, default `600`); **https URLs only** — `wget --https-only` with a `curl --proto '=https'` fallback; a plain `http://` URL is rejected before any kernel call. |
 
 `tail -f` polls server-side with a byte offset; it is **not byte-perfect across log rotation** — a truncated or replaced file can skip early lines or re-read unrelated bytes. Treat it as a live tail for observing new output, not as a complete log archive. `fetch --sha256` verifies the downloaded bytes against the expected digest. All output is sanitised before it reaches the terminal.
 
@@ -396,6 +420,7 @@ These are additive commands with no Python counterpart:
 | `golab audit [--json]` | Local-only report on token-store tier, file modes, API capability cache and update verification; no request is made and no credential value is printed. |
 | `golab budget [--profile F] [--profile-name N] [--max-balance N] [--max-hourly N] [--enforce] [--json]` | Advisory compute-unit decision from `GET /tun/m/ccu-info`; never allocates. Without a profile it reports the current usage. `--max-balance` is a minimum reserve floor (deny at or below); `--max-hourly` is a rate ceiling (deny at or above). |
 | `golab bundle record [--out F] [--file P …] [--env K=V …] [--root DIR] [--shape S] [--variant V] [--accelerator A]` / `golab bundle verify MANIFEST [--files-root DIR] [--env]` | Create and verify a deterministic provenance manifest of local inputs. Verify is metadata-only unless `--env` is given, which allocates a fresh VM to re-check the recorded environment. |
+| `golab init-gcp-project [--project ID] [--dry-run] [--apply] [--check] [--json]` | Read-only GCP readiness checks for the Public API (auth scopes/account, ADC quota-project signal, project existence, `colaboratory.googleapis.com` enabled) via `gcloud` argv only. `--dry-run`/`--explain` print the exact apply plan (`config set quota/project`, `services enable colaboratory.googleapis.com`) and run nothing mutating. `--apply` prints that plan first and runs it only with `--yes` or an interactive confirmation — never silently. |
 | `golab sync LOCAL REMOTE [-s NAME] [--direction up\|down\|both] [--apply] [--delete] [--diff] [--include-outputs] [--watch] [--interval D] [--iterations N]` | One-shot directory sync with conflict detection. Dry-run is the default; `--apply` writes. Conflicts fail without changing anything. `--diff` compares two notebooks with volatile metadata and outputs stripped. `--watch` re-runs sync with bounded polling (no fsnotify). |
 | `golab compat report [--json] [--snapshot FILE]` | Compare the live command tree against an **embedded self-snapshot** baked into this binary, or against `FILE` from `compat refresh`. By default it performs no network I/O and is not a comparison with the Python CLI or a live upstream release; the report labels the snapshot kind and source. |
 | `golab compat refresh [--out FILE] [--ref REF]` | Fetch the official upstream Typer CLI source from `raw.githubusercontent.com` at a pinned ref and write a provenance-tagged, explicitly **partial** surface snapshot. Dry-run by default (`--out -` prints JSON to stdout); never synthesises flags from parameter names. This is a source parse, not a live upstream comparison. See "Compatibility snapshots" below. |
@@ -487,6 +512,8 @@ TTY behaviour matters in exactly three places: `exec` with no input errors when 
 | `COLAB_OUTPUT` | `text` | Default for `--output`. |
 | `COLAB_ASSUME_YES` | unset | Default for `--yes`. |
 | `GOLAB_BUDGET_PROFILE` | `default` | Named `golab.yaml` profile used by the budget guard on `new`/`run`/`ssh`; the persistent `--budget-profile` flag overrides it. |
+| `GOLAB_ACCOUNT` | unset | Named account profile for this invocation; the persistent `--account` flag overrides it. |
+| `GOLAB_MCP_AUTH_TOKEN` | unset | Bearer token required by `golab mcp --transport http` (see §12); `--auth-token` overrides it. |
 | `GOLAB_SESSION` | unset | Default session name, between an explicit `-s` and the `golab use` setting in resolution order (`-s` > env > default > unique). |
 | `GOLAB_TRACE` | unset | Path to an NDJSON wire trace; any command appends redacted events when this is set. `trace -- <cmd>` passes the same configuration without mutating the process environment. |
 | `GOLAB_TRACE_UNSAFE_BODIES` | unset | `1`/`true`/`yes`/`on` adds redacted JSON bodies to the trace; every such event is labelled `UNSAFE`. Never share an unsafe trace unreviewed. |
@@ -569,18 +596,20 @@ golab sessions                                # should be empty
 
 All stdout in the JSON pipeline above is `golab/1` JSON; `[colab] …` progress stays on stderr, so `jq`, a log shipper or an agent can consume the stream without filtering chatter.
 
-## 12. MCP server (`golab-mcp`)
+## 12. MCP server (`golab mcp`)
 
-`golab-mcp` is a **separate static binary** that exposes the CLI as a Model
-Context Protocol server. It ships inside every signed release archive next to
-`golab` (there is no separate MCP archive in v0.5.0).
+`golab mcp` is a subcommand of the single `golab` binary that exposes the CLI
+as a Model Context Protocol server. There is no separate MCP binary or
+archive. For compatibility, a copy or symlink of the binary named
+`golab-mcp` (including `golab-mcp.exe`) dispatches to the same server when
+invoked with serve flags, so existing client configs keep working.
 
 ```bash
-golab-mcp                                   # stdio transport (default)
-golab-mcp --transport stdio
-golab-mcp --transport http --addr 127.0.0.1:8080 \
+golab mcp                                   # stdio transport (default)
+golab mcp --transport stdio
+golab mcp --transport http --addr 127.0.0.1:8080 \
   --auth-token "$(openssl rand -hex 32)"
-golab-mcp --golab-bin /path/to/golab         # binary invoked by tool calls
+golab mcp --golab-bin /path/to/golab         # binary invoked by tool calls
 ```
 
 | Flag | Default | Meaning |
@@ -589,23 +618,23 @@ golab-mcp --golab-bin /path/to/golab         # binary invoked by tool calls
 | `--addr` | `127.0.0.1:8080` | HTTP listen address; used only with `--transport http`. |
 | `--auth-token` | `GOLAB_MCP_AUTH_TOKEN` | When set, every HTTP request must carry `Authorization: Bearer <token>`. |
 | `--allow-interfaces` | off | Permit a wildcard bind (`0.0.0.0`, `::`, empty host). A wildcard bind also requires `--auth-token`. |
-| `--golab-bin` | `golab` | Path to the `golab` binary that tool calls invoke. A missing binary is a startup warning, not a fatal error: `tools/list` must still work. |
+| `--golab-bin` | current executable | Path to the `golab` binary that tool calls invoke. Embedded mode defaults to this executable itself. A missing binary is a startup warning, not a fatal error: `tools/list` must still work. |
 
 Go's `flag` package accepts both `-flag` and `--flag`; the forms above are
 equivalent. In stdio mode nothing but SDK JSON-RPC is written to stdout — all
 diagnostics go to stderr (`COLAB_DEBUG=1` enables debug logging).
 
-**Tools and safety.** The server exposes 42 allow-listed `colab_*` tools:
-20 read-only and 22 confirm-gated (some only when a write or billable flag is set). Read-only: `colab_sessions`, `colab_status`,
+**Tools and safety.** The server exposes 46 allow-listed `colab_*` tools:
+22 read-only and 24 confirm-gated (some only when a write or billable flag is set). Read-only: `colab_sessions`, `colab_status`,
 `colab_usage`, `colab_cost`, `colab_ps`, `colab_cat`, `colab_tail`,
 `colab_grep`, `colab_du`, `colab_find`, `colab_logs`, `colab_wait`,
 `colab_jobs`, `colab_doctor`, `colab_compat`, `colab_ls`, `colab_budget`,
-`colab_audit`, `colab_state`, `colab_log`, `colab_bundle_verify` (read-only
+`colab_audit`, `colab_state`, `colab_log`, `colab_nb_list_cells`, `colab_nb_read_cell`, `colab_bundle_verify` (read-only
 unless `env:true`). Mutating/billable: `colab_new`, `colab_run`, `colab_exec`,
 `colab_stop`, `colab_reap`, `colab_fetch`, `colab_resume`, `colab_upload`,
 `colab_download`, `colab_rm`, `colab_restart_kernel`, `colab_env_freeze`,
 `colab_attach`, `colab_sync`, `colab_install`, `colab_drivemount`,
-`colab_detach`, `colab_bundle_record`. There is no shell tool, no
+`colab_detach`, `colab_bundle_record`, `colab_nb_edit_cell`, `colab_nb_insert_cell` (local `.ipynb` files only, no VM). There is no shell tool, no
 arbitrary-code tool and no raw-request tool. **Every mutating tool requires an
 explicit `confirm: true`**; without it the call fails before invoking `golab`.
 `colab_reap` and `colab_sync` are dry-run by default; they need both the
@@ -617,20 +646,26 @@ filter as the CLI. A CLI `error` event is returned as an `isError` tool result
 that keeps the output preceding it.
 
 **Resources and transport.** Two read-only resources are available:
-`golab://docs/skill` and `golab://docs/usage`. Over HTTP the streamable MCP
+`golab://docs/skill` and `golab://docs/usage`, plus resource templates
+`golab://session/{name}/status` and `golab://jobs/{id}/log` (read-only live
+views) and workflow prompts `colab_debug_cuda_oom`,
+`colab_safe_gpu_experiment` and `colab_security_audit`. When a client
+supplies a `progressToken`, long-running subprocess tools stream
+`--output ndjson` and forward `notifications/progress`; without one the
+buffered result is unchanged. Over HTTP the streamable MCP
 endpoint is `/mcp`; `/healthz` returns 200 for liveness probes and `/` returns a
 404 pointer. There is **no** legacy `/sse` endpoint. The implementation uses the
 official [`modelcontextprotocol/go-sdk`](https://github.com/modelcontextprotocol/go-sdk)
-(v1.7.0), which negotiates the protocol version and applies DNS-rebinding
+(v1.9.1), which negotiates the protocol version and applies DNS-rebinding
 protection for loopback binds; tests drive both the modern handshake and a
 legacy client requesting `2025-06-18`.
 
-**Packaging:** `.goreleaser.yaml` builds `golab-mcp` alongside `golab` and ships
-both binaries plus the two Agent Skills in every signed archive.
-`install.sh` / `install.ps1` install both binaries and the skills (skip with
-`--no-skills` / `-NoSkills`); the GHCR image carries them too. `golab-mcp` has no
-separate `update` command — replace it with the next signed release archive.
-`go install …/cmd/golab-mcp@latest` remains available. Tool behaviour is covered
+**Packaging:** `.goreleaser.yaml` builds only `golab` and ships it plus the
+two Agent Skills in every signed archive. `install.sh` / `install.ps1`
+install the binary and the skills (skip with `--no-skills` / `-NoSkills`);
+the GHCR image carries the same binary (`golab mcp --help` smoke test).
+`golab update --install` therefore upgrades the CLI and MCP server together.
+Tool behaviour is covered
 by fake-backed tests and argv-level regression tests; that is not a claim of
 live Colab proof. See
 [CONFORMANCE.md §6](CONFORMANCE.md#6-human-only--external-steps-blocking-done).

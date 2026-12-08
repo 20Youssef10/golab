@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install golab AND golab-mcp ONLY from a release whose SHA-256 checksum and
+# Install golab (including `golab mcp`) ONLY from a release whose SHA-256 checksum and
 # cosign keyless signature have both been verified against the pinned release
 # identity. There is deliberately no curl|bash path: downloaded bytes are
 # written to a temporary file, verified, and only then extracted and installed.
@@ -65,6 +65,8 @@ COSIGN_BIN=""
 COSIGN_FOUND=""
 # Global so the EXIT trap still resolves after install_main returns.
 GOLAB_TMP_DIR=""
+# verify_local bootstrap dir, cleaned by the EXIT trap even when die exits.
+GOLAB_VERIFY_TMP_DIR=""
 
 # ---------------------------------------------------------------------------
 # Capability resolvers. Every one fails CLOSED with an actionable message and
@@ -72,13 +74,14 @@ GOLAB_TMP_DIR=""
 # ---------------------------------------------------------------------------
 
 # http_get URL DEST — curl -> wget -> python3 urllib, HTTPS only. Redirects to
-# plaintext are rejected in the python path; curl/wget are invoked with the
-# https:// URL and GitHub's own redirects are HTTPS.
+# plaintext are rejected in the python path; curl is additionally pinned to
+# HTTPS for the initial request and every redirect (--proto/--proto-redir),
+# and wget is invoked with --https-only.
 http_get() {
   local url="$1" dest="$2"
   [[ "$url" == https://* ]] || die "refusing non-HTTPS download: $url"
   if have_cmd curl; then
-    if curl -fsSL --retry 3 --connect-timeout 15 -o "$dest" "$url"; then return 0; fi
+    if curl -fsSL --proto =https --proto-redir =https --retry 3 --connect-timeout 15 -o "$dest" "$url"; then return 0; fi
   fi
   if have_cmd wget; then
     if wget -q --https-only -O "$dest" "$url"; then return 0; fi
@@ -161,6 +164,41 @@ cleanup_temp() {
   elif have_cmd python3; then
     python3 -c 'import shutil,sys; shutil.rmtree(sys.argv[1], ignore_errors=True)' "$dir" 2>/dev/null || true
   fi
+}
+
+# cleanup_verify_temp — EXIT-trap handler for verify_local. die exits the
+# shell directly, bypassing verify_local's normal cleanup, so the trap must
+# remove the bootstrap dir on failure too. It also removes install_main's
+# temp dir when set, preserving that trap's behaviour after this trap
+# replaces it inside verify_local.
+cleanup_verify_temp() {
+  cleanup_temp "${GOLAB_VERIFY_TMP_DIR:-}"
+  if [[ -n "${GOLAB_TMP_DIR:-}" ]]; then
+    cleanup_temp "$GOLAB_TMP_DIR"
+  fi
+  GOLAB_VERIFY_TMP_DIR=""
+}
+
+# install_file SRC DEST — install -> cp+chmod -> python3, always mode 0755.
+# The script advertises zero prerequisites, so a missing `install` command
+# must not abort the install on minimal systems.
+install_file() {
+  local src="$1" dest="$2"
+  if have_cmd install; then
+    if install -m 0755 "$src" "$dest"; then return 0; fi
+  fi
+  if have_cmd cp && have_cmd chmod; then
+    if cp "$src" "$dest" && chmod 0755 "$dest"; then return 0; fi
+  fi
+  if have_cmd python3; then
+    if python3 - "$src" "$dest" <<'PY' 2>/dev/null
+import os, shutil, sys
+shutil.copyfile(sys.argv[1], sys.argv[2])
+os.chmod(sys.argv[2], 0o755)
+PY
+    then return 0; fi
+  fi
+  die "no usable file installer (needs install, cp+chmod or python3)"
 }
 
 # list_archive_members ARCHIVE — tar, or python3 tarfile, for the pre-extract
@@ -347,7 +385,7 @@ usage() {
 usage: install.sh [--version X.Y.Z] [--dir PATH] [--skills-dir PATH] [--no-skills]
        install.sh --verify-only ARTIFACT BUNDLE CHECKSUMS
 
-Installs golab, golab-mcp and (unless --no-skills) the two Agent Skills from
+Installs golab (MCP: `golab mcp`) and (unless --no-skills) the two Agent Skills from
 the same signed archive into a documented skills directory.
 
 Environment: GOLAB_VERSION, GOLAB_INSTALL_DIR (defaults to $HOME/.local/bin),
@@ -364,6 +402,10 @@ verify_local() {
   local artifact="$1" bundle="$2" checksums="$3"
   local boot_dir expected actual name
   boot_dir="$(make_temp_dir)"
+  # Clean the bootstrap dir on every exit path, including die inside this
+  # function (a failed cosign check must not leak temp directories).
+  GOLAB_VERIFY_TMP_DIR="$boot_dir"
+  trap 'cleanup_verify_temp' EXIT
   # Reject an old cosign before attempting verification: v0.3.0 bundles use
   # --new-bundle-format, which older binaries misreport as a bad signature.
   require_cosign_version "$boot_dir"
@@ -383,6 +425,7 @@ verify_local() {
     --certificate-identity-regexp "$IDENTITY_REGEXP" \
     || die "cosign signature verification failed for $name"
   cleanup_temp "$boot_dir"
+  GOLAB_VERIFY_TMP_DIR=""
   printf 'install: verified checksum and cosign signature for %s\n' "$name" >&2
 }
 
@@ -450,30 +493,26 @@ install_main() {
   # Validate the flat allowlist for BOTH extractors before writing any member.
   while IFS= read -r member; do
     case "$member" in
-      golab|golab-mcp|golab-skills.tar.gz|LICENSE|NOTICE|README.md|CHANGELOG.md) ;;
+      golab|golab-skills.tar.gz|LICENSE|NOTICE|README.md|CHANGELOG.md) ;;
       *) die "unexpected member in archive: $member" ;;
     esac
   done < <(list_archive_members "$tmp/$asset")
   if have_cmd tar; then
     # Extract ONLY known flat members: no arbitrary nested path from the outer
     # archive is ever written to disk (and a v0.2.0 updater discards the bundle).
-    tar -xzf "$tmp/$asset" -C "$tmp" golab golab-mcp
+    tar -xzf "$tmp/$asset" -C "$tmp" golab
     tar -xzf "$tmp/$asset" -C "$tmp" golab-skills.tar.gz
   else
-    extract_members "$tmp/$asset" "$tmp" flat golab golab-mcp golab-skills.tar.gz
+    extract_members "$tmp/$asset" "$tmp" flat golab golab-skills.tar.gz
   fi
-  for binary in golab golab-mcp; do
-    [[ -f "$tmp/$binary" && -x "$tmp/$binary" ]] || die "verified archive has no executable $binary"
-  done
+  [[ -f "$tmp/golab" && -x "$tmp/golab" ]] || die "verified archive has no executable golab"
   mkdir -p "$install_dir"
-  for binary in golab golab-mcp; do
-    install -m 0755 "$tmp/$binary" "$install_dir/$binary"
-    [[ -x "$install_dir/$binary" ]] || die "installed $binary is not executable"
-    # Smoke test the bytes we just installed, not the downloaded archive.
-    # Cobra exposes --help on golab; golab-mcp uses Go's standard flag package.
-    "$install_dir/$binary" --help >/dev/null 2>&1 || die "$binary --help failed after install"
-  done
-  printf 'install: installed golab and golab-mcp %s to %s\n' "$ver" "$install_dir"
+  install_file "$tmp/golab" "$install_dir/golab"
+  [[ -x "$install_dir/golab" ]] || die "installed golab is not executable"
+  # Smoke test the bytes we just installed, not the downloaded archive.
+  "$install_dir/golab" --help >/dev/null 2>&1 || die "golab --help failed after install"
+  "$install_dir/golab" mcp --help >/dev/null 2>&1 || die "golab mcp --help failed after install"
+  printf 'install: installed golab %s to %s\n' "$ver" "$install_dir"
 
   if (( install_skills )); then
     bundle="$tmp/golab-skills.tar.gz"

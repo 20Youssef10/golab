@@ -93,7 +93,7 @@ func TestBuildDuAndFindAreBounded(t *testing.T) {
 func TestBuildFetchCodeHasWgetCurlFallbackAndSHA(t *testing.T) {
 	code := BuildFetchCode("https://example.com/data.bin", "/content/data.bin", strings.Repeat("a", 64), 600)
 	for _, want := range []string{
-		JSONBegin, "json.loads", `"wget", "-c"`, `"curl"`, "hashlib.sha256", "timeout=",
+		JSONBegin, "json.loads", `"wget", "--https-only", "-c"`, `"curl"`, `"--proto", "=https"`, "hashlib.sha256", "timeout=",
 	} {
 		if !strings.Contains(code, want) {
 			t.Fatalf("fetch snippet missing %q:\n%s", want, code)
@@ -102,12 +102,15 @@ func TestBuildFetchCodeHasWgetCurlFallbackAndSHA(t *testing.T) {
 }
 
 func TestValidateFetchURLRejectsNonHTTP(t *testing.T) {
-	for _, bad := range []string{"", "ftp://example.com/x", "file:///etc/passwd", "http://", "://broken", "https://"} {
+	// SEC-04: fetch runs wget/curl on the VM, so plain http is rejected by
+	// default. No caller exposes an explicit http opt-in flag, so there is
+	// no opt-in path to exercise here.
+	for _, bad := range []string{"", "ftp://example.com/x", "file:///etc/passwd", "http://", "://broken", "https://", "http://127.0.0.1:8080/a?b=c", "http://example.com/x"} {
 		if err := ValidateFetchURL(bad); err == nil {
 			t.Fatalf("ValidateFetchURL(%q) unexpectedly accepted", bad)
 		}
 	}
-	for _, good := range []string{"https://example.com/x", "http://127.0.0.1:8080/a?b=c"} {
+	for _, good := range []string{"https://example.com/x"} {
 		if err := ValidateFetchURL(good); err != nil {
 			t.Fatalf("ValidateFetchURL(%q) rejected: %v", good, err)
 		}
@@ -254,6 +257,7 @@ func TestBuildInspectionPathsNormalizeRelativeToVMRoot(t *testing.T) {
 		{"tail", "path", func(p string) string { return BuildTailCode(p, 2, 0, true) }},
 		{"grep", "path", func(p string) string { return BuildGrepCode(GrepSpec{Pattern: "x", Path: p}) }},
 		{"du", "path", func(p string) string { return BuildDuCode(p, 25) }},
+		{"find", "path", func(p string) string { return BuildFindCode(p, "*.log", 5) }},
 	}
 	for _, b := range builders {
 		t.Run(b.name+"/relative", func(t *testing.T) {
@@ -266,6 +270,43 @@ func TestBuildInspectionPathsNormalizeRelativeToVMRoot(t *testing.T) {
 				t.Fatalf("%s payload %s = %v, want /x/y", b.name, b.key, got)
 			}
 		})
+	}
+}
+
+// BUG-04 (zip audit): Python's lines[-0:] is lines[0:], so a request for
+// zero lines must not emit the whole file. The follow-up (non-initial) read
+// must also be bounded to 1 MiB instead of reading size-start unbounded.
+func TestBuildTailCodeZeroLinesAndBoundedFollow(t *testing.T) {
+	initial := BuildTailCode("/content/app.log", 0, 0, true)
+	for _, want := range []string{"n > 0", "lines[-n:]"} {
+		if !strings.Contains(initial, want) {
+			t.Fatalf("zero-line tail snippet missing %q:\n%s", want, initial)
+		}
+	}
+	if got := codePayload(t, initial)["n"]; got != float64(0) {
+		t.Fatalf("tail payload n = %v, want 0", got)
+	}
+	follow := BuildTailCode("/content/app.log", 10, 4096, false)
+	if !strings.Contains(follow, "min(size - start, 1048576)") {
+		t.Fatalf("follow tail read is not bounded to 1 MiB:\n%s", follow)
+	}
+}
+
+// BUG-05 + SEC-04 (zip audit): a SHA-256 mismatch must produce an explicit
+// got/want error and remove the unverified destination, and both downloaders
+// must be restricted to https.
+func TestBuildFetchCodeRemovesUnverifiedAndForcesHTTPS(t *testing.T) {
+	code := BuildFetchCode("https://example.com/x", "/content/x", strings.Repeat("a", 64), 60)
+	for _, want := range []string{
+		`"--https-only"`,
+		`"--proto", "=https"`,
+		"sha256 mismatch: got ",
+		`", want "`,
+		"os.remove(dest)",
+	} {
+		if !strings.Contains(code, want) {
+			t.Fatalf("fetch snippet missing %q:\n%s", want, code)
+		}
 	}
 }
 

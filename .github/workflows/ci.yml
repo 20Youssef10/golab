@@ -35,6 +35,19 @@ jobs:
         shell: bash
         env:
           TEST_FLAGS: ${{ matrix.os == 'windows-11-arm' && '-count=1' || '-race -count=1' }}
+      # F-01 regression net: install.ps1 must parse under pwsh and the exact
+      # '^sha256:' digest strip must preserve leading hex digits (2e9f...).
+      - name: install.ps1 pwsh smoke
+        if: matrix.os == 'ubuntu-latest'
+        shell: pwsh
+        run: |
+          $tokens = $null; $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path install.ps1).Path, [ref]$tokens, [ref]$errors) | Out-Null
+          if ($errors.Count -gt 0) { $errors | ForEach-Object { Write-Host $_.Message }; exit 1 }
+          $digest = '2e9f08f50aef2c61098f84ab7e8f59f80709716a4c16d81fa96158753298b579'
+          $expected = ($digest.Trim() -replace '^sha256:', '').Trim().ToLowerInvariant()
+          if ($expected -ne $digest) { throw "digest prefix strip broke $digest -> $expected" }
+          Write-Host "install.ps1 smoke ok"
 
   lint:
     runs-on: ubuntu-latest
@@ -103,6 +116,6 @@ jobs:
           COLAB_BIN: ./golab
       # Short fuzz smoke on both seeds; nightly workflow runs the long gate.
       - run: make fuzz
-      # Hard gate: goleak wiring in runtime/sshx/repl/update is verified here
+      # Hard gate: goleak wiring in runtime/sshx/repl/update/cli/auth/mcpserver is verified here
       # and executed by the `go test -race ./...` job above. No advisory mode.
       - run: bash scripts/goleak-check.sh

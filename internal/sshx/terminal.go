@@ -69,6 +69,11 @@ func startResizeWatcher(ctx context.Context, fd uintptr, out chan<- windowSize) 
 	resizeLoop(ctx, fd, out)
 }
 
+// startResizeWatcherFn is a test seam (production default above) so tests can
+// observe whether runSSH started resize watching for a given fd — in
+// particular fd 0, os.Stdin's descriptor on Unix (F-05).
+var startResizeWatcherFn = startResizeWatcher
+
 // rawFD returns the fd if stdin is a terminal that can be put into raw mode;
 // otherwise it returns ok=false. x/term.MakeRaw works on Windows consoles too.
 func rawFD(f *os.File) (uintptr, bool) {

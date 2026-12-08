@@ -27,15 +27,19 @@
 >   (archives + SHA-256 checksums + cosign signatures + signed SBOMs) via
 >   `.goreleaser.yaml` and `.github/workflows/release.yml`, plus
 >   `go install github.com/20Youssef10/golab/cmd/golab@latest`. Updated
->   Updated 2026-11-28 for the current `v0.4.0` release: GoReleaser builds
->   **both** `golab` and `golab-mcp`, and every CLI archive carries both binaries
->   plus one flat `golab-skills.tar.gz` member holding the two Agent Skills.
->   Windows additionally gets three `.zip` repacks, and a second archive set
->   publishes standalone `golab-mcp_<version>_<os>_<arch>` downloads with the
->   same signed provenance. The root `install.sh` and `install.ps1` installers
->   verify the SHA-256 checksum and cosign keyless signature (cosign >= v2.6.5),
->   bootstrap missing dependencies instead of failing, then install both
->   binaries and the skills; they accept `--no-skills` / `--skills-dir` and
+>   Updated for the current `v0.5.0` release (superseding the v0.4.0
+>   two-binary layout): GoReleaser builds the single `golab` binary — the MCP
+>   server is its `golab mcp` subcommand (a copied binary named `golab-mcp`
+>   still dispatches to it, and `cmd/golab-mcp` remains as a thin shim) — and
+>   every archive carries that binary plus one flat `golab-skills.tar.gz`
+>   member holding the two Agent Skills. Windows additionally gets three
+>   `.zip` repacks of the same binary; there is no standalone
+>   `golab-mcp_<version>_<os>_<arch>` archive set (v0.4.0 shipped one; v0.5.0
+>   dropped it, 97 -> 49 signed assets). The root `install.sh` and
+>   `install.ps1` installers verify the SHA-256 checksum and cosign keyless
+>   signature (cosign >= v2.6.5), bootstrap missing dependencies instead of
+>   failing, then install the binary and the skills; they accept
+>   `--no-skills` / `--skills-dir` and
 >   `-NoSkills` / `-SkillsDir`. `install.sh --verify-only ARTIFACT BUNDLE
 >   CHECKSUMS` reuses that gate for local/CI checks. `Dockerfile` plus
 >   `.github/workflows/docker.yml` push a distroless nonroot image to
@@ -166,13 +170,13 @@ Optional later improvement: Tailscale's `androiddns` approach (query Android's `
 
 ## 7. Distribution channels
 
-| Channel | Platforms | Mechanism | Status (current: v0.4.0; v0.3.0 remains published) |
+| Channel | Platforms | Mechanism | Status (current: v0.5.0) |
 |---|---|---|---|
-| GitHub Releases (13 `.tar.gz` + 3 Windows `.zip`, checksums + cosign sigs + SBOM) | all | GoReleaser, both binaries + both skills in every archive | **v0.4.0 published** (97 assets, release run `46141971283`; v0.3.0 had 49); direct-archive download + checksum + both binaries smoke-tested in a live Colab VM |
-| Standalone `golab-mcp_<version>_<os>_<arch>.tar.gz` (+ Windows `.zip`) | all | second GoReleaser archive set, signed and attested like the CLI archives | shipped in v0.4.0 with the same signatures and SBOMs; `go install github.com/20Youssef10/golab/cmd/golab-mcp@v0.3.0` was verified live |
-| `install.sh` (SHA-256 + cosign, installs both binaries and skills; `--verify-only`, `--no-skills`, `--skills-dir`) | Linux, macOS, Termux | curl installer | **live-verified in a Colab VM with cosign v2.6.5** (checksum + signature + both binaries + both skills). Requires cosign >= v2.6.5; older versions are rejected with an actionable error |
-| `install.ps1` (SHA-256 + cosign, installs both binaries and skills; `-NoSkills`, `-SkillsDir`) | Windows | PowerShell installer | config/schema verified; no Windows host available here for a live install |
-| GHCR image `ghcr.io/20youssef10/golab` | all with Docker | `Dockerfile` (distroless nonroot, both binaries + skills) + `.github/workflows/docker.yml` | GHCR publish workflow green; image pull smoke test not run on this host |
+| GitHub Releases (13 `.tar.gz` + 3 Windows `.zip`, checksums + cosign sigs + SBOM = 49 assets) | all | GoReleaser, single `golab` binary (MCP is the `golab mcp` subcommand) + both skills in every archive | **v0.5.0 published** (49 assets; v0.4.0's 97 included a standalone `golab-mcp` archive set, since dropped); direct-archive download + checksum smoke-tested in a live Colab VM |
+| Standalone `golab-mcp_<version>_<os>_<arch>.tar.gz` (+ Windows `.zip`) | all | second GoReleaser archive set, signed and attested like the CLI archives | **dropped in v0.5.0** (shipped in v0.4.0 with the same signatures and SBOMs; `go install github.com/20Youssef10/golab/cmd/golab-mcp@v0.3.0` was verified live back then). The MCP server now ships inside `golab` as `golab mcp`; `cmd/golab-mcp` remains a thin compatibility shim |
+| `install.sh` (SHA-256 + cosign, installs the binary and skills; `--verify-only`, `--no-skills`, `--skills-dir`) | Linux, macOS, Termux | curl installer | **live-verified in a Colab VM with cosign v2.6.5** (checksum + signature + binary + both skills). Requires cosign >= v2.6.5; older versions are rejected with an actionable error |
+| `install.ps1` (SHA-256 + cosign, installs the binary and skills; `-NoSkills`, `-SkillsDir`) | Windows | PowerShell installer | config/schema verified; no Windows host available here for a live install |
+| GHCR image `ghcr.io/20youssef10/golab` | all with Docker | `Dockerfile` (distroless nonroot, single binary + skills) + `.github/workflows/docker.yml` | GHCR publish workflow green; image pull smoke test not run on this host |
 | Homebrew tap | macOS, Linux | `packaging/golab.rb` formula | manifests pinned to signed release archives; no brew binary here — schema only |
 | Scoop bucket | Windows | `packaging/golab.json` manifest | manifests pinned to signed release archives; no scoop binary here — schema only |
 | winget | Windows | `packaging/20Youssef10.golab*.yaml` → PR to `winget-pkgs`, using the new `.zip` assets | `.zip` blocker resolved; manifests pin real signed `.zip` hashes from `checksums.txt`; `winget validate` still needs a Windows host |

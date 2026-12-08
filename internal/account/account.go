@@ -240,42 +240,13 @@ func (r *Registry) writeLocked(f File) error {
 		return err
 	}
 	b = append(b, '\n')
-	dir := filepath.Dir(r.path)
-	tmp, err := os.CreateTemp(dir, ".golab-tmp-*")
-	if err != nil {
+	// Shared atomic write (SEC-07/H-08): temp + fsync + Windows-safe
+	// replace without pre-deleting accounts.json (the old delete-then-rename
+	// left a crash window with no registry at all) + parent-dir fsync.
+	if err := platform.WriteFileAtomic(r.path, b, 0o600); err != nil {
 		return err
 	}
-	name := tmp.Name()
-	defer func() { _ = os.Remove(name) }()
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(b); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if runtime.GOOS == "windows" {
-		_ = os.Remove(r.path)
-	}
-	if err := os.Rename(name, r.path); err != nil {
-		return err
-	}
-	if err := platform.MakePrivate(r.path); err != nil {
-		return err
-	}
-	if d, err := os.Open(dir); err == nil {
-		_ = d.Sync()
-		_ = d.Close()
-	}
-	return nil
+	return platform.MakePrivate(r.path)
 }
 
 // List returns profiles sorted by name.

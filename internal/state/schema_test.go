@@ -114,6 +114,59 @@ func TestMigrationAbortsOnCorrupt(t *testing.T) {
 	}
 }
 
+// Wave-2: TTLPrunePending is an additive, omitempty flag on Session. It must
+// round-trip through the store, stay absent from the file when false, and
+// tolerate legacy files that predate the field (loading as false). A negative
+// schema_version is still corrupt and must be rejected on load.
+func TestTTLPrunePendingRoundTripAndLegacyTolerance(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "sessions.json")
+	s, err := NewStore(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Put(Session{Name: "s1", Endpoint: "m-s-1", TTLPrunePending: true}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"ttl_prune_pending": true`) {
+		t.Fatalf("pending flag not persisted: %s", raw)
+	}
+	got, err := s.Get("s1")
+	if err != nil || !got.TTLPrunePending {
+		t.Fatalf("round trip pending = %+v, %v", got, err)
+	}
+
+	// False is the zero value: omitted from disk, loads back as false.
+	if err := s.Put(Session{Name: "s1", Endpoint: "m-s-1"}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err = os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "ttl_prune_pending") {
+		t.Fatalf("false pending flag written to disk: %s", raw)
+	}
+	if got, err := s.Get("s1"); err != nil || got.TTLPrunePending {
+		t.Fatalf("cleared pending = %+v, %v", got, err)
+	}
+
+	// Legacy file without the field (and without schema_version) loads false.
+	writeLegacy(t, p, `{"s1":{"name":"s1","endpoint":"m-s-1"}}`)
+	if got, err := s.Get("s1"); err != nil || got.TTLPrunePending || got.Endpoint != "m-s-1" {
+		t.Fatalf("legacy load = %+v, %v", got, err)
+	}
+
+	// v < 0 is still rejected, not silently treated as legacy version 0.
+	writeLegacy(t, p, `{"schema_version":-1,"s1":{"name":"s1"}}`)
+	if _, err := s.List(); !errors.Is(err, ErrCorrupt) {
+		t.Fatalf("negative schema version err = %v, want ErrCorrupt", err)
+	}
+}
+
 func TestNewerSchemaIsRefused(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "sessions.json")
 	writeLegacy(t, p, `{"schema_version":99,"s1":{"name":"s1"}}`)

@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/oauth2"
@@ -129,16 +130,20 @@ func tokenFromStored(s storedToken) *oauth2.Token {
 }
 
 type oauth2Provider struct {
-	cfg         Config
-	store       TokenStore
-	logger      *slog.Logger
-	stderr      io.Writer
-	stdout      io.Writer
-	prompt      io.Writer // where the "Enter the authorization code:" prompt goes
-	stdin       *bufio.Reader
-	tokenHTTP   *http.Client
-	httpTimeout time.Duration
-	scopeMode   ScopeMode
+	cfg    Config
+	store  TokenStore
+	logger *slog.Logger
+	stderr io.Writer
+	stdout io.Writer
+	prompt io.Writer // where the "Enter the authorization code:" prompt goes
+	// promptSeparate records that Config.PromptWriter was explicitly set
+	// (structured-output callers): SetStreams then keeps the prompt on
+	// stderr instead of following stdout.
+	promptSeparate bool
+	stdin          *bufio.Reader
+	tokenHTTP      *http.Client
+	httpTimeout    time.Duration
+	scopeMode      ScopeMode
 }
 
 // loadClientConfig reads -c, then ~/.colab-cli-oauth-config.json, then the
@@ -332,7 +337,77 @@ func (p *oauth2Provider) HTTPClient(ctx context.Context, scopes []string) (*http
 	}
 
 	conf.Scopes = granted
-	return authenticatedClient(ctx, conf.TokenSource(ctx, tok), p.httpTimeout), nil
+	return authenticatedClient(ctx, p.tokenSource(ctx, conf, tok, s, granted, scopes, cc), p.httpTimeout), nil
+}
+
+// refreshHTTPClient returns the bounded client used for background token
+// refreshes performed by the oauth2 library on behalf of a TokenSource
+// (long after HTTPClient has returned). It clones the provider's
+// token-exchange client — preserving any injected transport — and applies
+// the provider's per-request HTTP timeout, instead of letting the library
+// fall back to http.DefaultClient (unbounded Timeout).
+func (p *oauth2Provider) refreshHTTPClient() *http.Client {
+	client := &http.Client{Transport: newBaseTransport(), Timeout: p.httpTimeout}
+	if p.tokenHTTP != nil {
+		clone := *p.tokenHTTP
+		if p.httpTimeout > 0 {
+			clone.Timeout = p.httpTimeout
+		}
+		client = &clone
+	}
+	return client
+}
+
+// tokenSource builds the TokenSource handed to authenticatedClient. Two
+// things the bare conf.TokenSource(ctx, tok) got wrong (H-06):
+//
+//  1. The refresh HTTP client: oauth2.TokenSource refreshes use the client
+//     found in ctx under oauth2.HTTPClient, falling back to
+//     http.DefaultClient. We attach the bounded refresh client explicitly.
+//  2. Rotated refresh tokens: Google may return a NEW refresh_token on
+//     refresh; the bare reuse source would keep it only in memory and the
+//     next process would present the stale (possibly revoked) one. The
+//     wrapper persists a changed refresh token via the same save() path
+//     (refresh token + metadata only, S-4) exactly once per rotation.
+func (p *oauth2Provider) tokenSource(ctx context.Context, conf *oauth2.Config, tok *oauth2.Token, old storedToken, granted, requested []string, cc clientConfig) oauth2.TokenSource {
+	rctx := context.WithValue(ctx, oauth2.HTTPClient, p.refreshHTTPClient())
+	return &persistingTokenSource{
+		src:         conf.TokenSource(rctx, tok),
+		p:           p,
+		old:         old,
+		granted:     append([]string(nil), granted...),
+		requested:   append([]string(nil), requested...),
+		cc:          cc,
+		lastRefresh: tok.RefreshToken,
+	}
+}
+
+// persistingTokenSource wraps an oauth2.TokenSource and persists rotated
+// refresh tokens as they appear. Token() is safe for concurrent use (the
+// oauth2 transport may call it from many goroutines).
+type persistingTokenSource struct {
+	mu          sync.Mutex
+	src         oauth2.TokenSource
+	p           *oauth2Provider
+	old         storedToken
+	granted     []string
+	requested   []string
+	cc          clientConfig
+	lastRefresh string
+}
+
+func (t *persistingTokenSource) Token() (*oauth2.Token, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	tok, err := t.src.Token()
+	if err != nil || tok == nil {
+		return tok, err
+	}
+	if tok.RefreshToken != "" && tok.RefreshToken != t.lastRefresh {
+		t.p.save(t.old, tok, t.granted, t.requested, t.cc)
+		t.lastRefresh = tok.RefreshToken
+	}
+	return tok, nil
 }
 
 func (p *oauth2Provider) refresh(ctx context.Context, conf *oauth2.Config, tok *oauth2.Token, granted []string) (*oauth2.Token, []string, error) {

@@ -405,3 +405,32 @@ func TestRunNotebookWarnsOnExtraArgs(t *testing.T) {
 		t.Fatalf("script args were injected into the cell: %q", execs[1].Code)
 	}
 }
+
+// H-02 (AUDIT-05): when execution fails BEFORE cell 1 runs (here: the
+// lockfile probe reports a mismatched interpreter), no *_output.ipynb may be
+// written — mirroring exec, whose deferred write is only registered after
+// the session prelude succeeds. Writing an untouched copy of the input
+// notebook would look like a completed run.
+func TestRunNotebookNoOutputWhenLockfileFailsBeforeCells(t *testing.T) {
+	h := newHarness(t)
+	lock := tier4Lockfile(t, "3.11.9", []string{"numpy==1.26.0"}, "12.1", "Tesla T4", "T4")
+	queueTier4Exec(h)                                                        // /content prelude
+	queueTier4Exec(h, tier4ProbeStep(t, "3.10.12", nil, "12.1", "Tesla T4")) // probe: python mismatch
+
+	c1 := nb.NewCodeCell("print('never')")
+	c1.ID = "cell-never"
+	path, outPath := writeRunNotebook(t, ".ipynb", c1)
+
+	if code := h.run(t, "", "run", "--gpu", "t4", "--lockfile", lock, path); code == 0 {
+		t.Fatalf("lockfile mismatch exited 0; stderr=%q", h.stderr.String())
+	}
+	if !strings.Contains(h.stderr.String(), "Environment mismatch") {
+		t.Fatalf("stderr lacks the mismatch detail: %q", h.stderr.String())
+	}
+	if _, err := os.Stat(outPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("output notebook written despite failure before cell 1 (err=%v)", err)
+	}
+	if got := h.kernel.Executions(); len(got) != 2 {
+		t.Fatalf("executions = %d, want 2 (prelude + probe, no user cell): %+v", len(got), got)
+	}
+}

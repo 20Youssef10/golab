@@ -195,16 +195,20 @@ func readNameservers(p string) []string {
 	}
 	var out []string
 	for _, line := range strings.Split(string(b), "\n") {
-		line = strings.TrimSpace(line)
-		if !strings.HasPrefix(line, "nameserver") {
-			continue
-		}
+		// Tokenise rather than HasPrefix: a comment mentioning
+		// "nameserver" (field 0 "#") or a "nameserverevil" token must not
+		// be mistaken for a directive, while leading whitespace is fine.
 		fields := strings.Fields(line)
-		if len(fields) < 2 {
+		if len(fields) < 2 || fields[0] != "nameserver" {
 			continue
 		}
 		host := fields[1]
-		if !strings.Contains(host, ":") {
+		if _, _, err := net.SplitHostPort(host); err != nil {
+			// No port yet. Strip optional IPv6 brackets, then let
+			// JoinHostPort add both the brackets an IPv6 literal needs
+			// and the default DNS port: bare "2001:db8::1" and
+			// bracketed "[2001:db8::1]" both become "[2001:db8::1]:53".
+			host = strings.TrimPrefix(strings.TrimSuffix(host, "]"), "[")
 			host = net.JoinHostPort(host, "53")
 		}
 		out = append(out, host)

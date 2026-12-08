@@ -3,10 +3,12 @@ package cli
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/20Youssef10/golab/internal/app"
+	"github.com/20Youssef10/golab/internal/logx"
 )
 
 // ttlNow is a test seam with a time.Now default. The TTL check is deliberately
@@ -72,7 +74,15 @@ func checkExpiredSessions(ctx context.Context, d *app.Deps) {
 		return
 	}
 	now := ttlNow()
-	for name, s := range local {
+	// Deterministic order (H-01): warnings and stops follow sorted session
+	// names, never Go map iteration order.
+	names := make([]string, 0, len(local))
+	for name := range local {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		s := local[name]
 		if s.ExpiresAt == nil || !now.After(*s.ExpiresAt) {
 			continue
 		}
@@ -80,12 +90,38 @@ func checkExpiredSessions(ctx context.Context, d *app.Deps) {
 		if s.TTLAction != ttlActionStop {
 			continue
 		}
-		// Best-effort: an expired credential may already be gone, and a local
-		// check must never make an unrelated command fail. The local record is
-		// removed either way so the warning is not repeated forever.
-		if client, err := d.ColabClient(ctx); err == nil {
-			_ = client.UnassignRuntime(ctx, s.Endpoint, s.RuntimeName)
+		// H-01: the local record is deleted ONLY after UnassignRuntime
+		// succeeds. Deleting it after a failed unassign (transient 503,
+		// expired auth) would orphan a billable VM with no local tracking.
+		// On failure the record is kept — prune pending — the failure is
+		// surfaced on stderr, and the next invocation retries. The check
+		// itself stays non-fatal for the invoking command.
+		var stopErr error
+		client, err := d.ColabClient(ctx)
+		if err != nil {
+			stopErr = err
+		} else {
+			stopErr = client.UnassignRuntime(ctx, s.Endpoint, s.RuntimeName)
 		}
-		_ = d.Store.Delete(name)
+		if stopErr != nil {
+			// Persist the pending state so later commands (and `sessions`)
+			// can tell this record is awaiting a remote stop that has not
+			// succeeded yet, instead of inferring it from the failure text.
+			if !s.TTLPrunePending {
+				s.TTLPrunePending = true
+				_ = d.Store.Put(s)
+			}
+			fmt.Fprintf(d.Stderr, "[colab] session %s expired %s ago; stopping it failed (%s): local record kept (prune pending) so the runtime stays tracked.\n",
+				name, humanDuration(now.Sub(*s.ExpiresAt)), logx.Redact(stopErr.Error()))
+			continue
+		}
+		if err := d.Store.Delete(name); err != nil {
+			if !s.TTLPrunePending {
+				s.TTLPrunePending = true
+				_ = d.Store.Put(s)
+			}
+			fmt.Fprintf(d.Stderr, "[colab] session %s expired %s ago; runtime stopped but removing the local record failed (%s): prune pending.\n",
+				name, humanDuration(now.Sub(*s.ExpiresAt)), logx.Redact(err.Error()))
+		}
 	}
 }

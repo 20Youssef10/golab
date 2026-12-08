@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/20Youssef10/golab/internal/nb"
 )
@@ -137,5 +138,78 @@ func TestInjectAfterParametersCell(t *testing.T) {
 	plain.Cells = []nb.Cell{nb.NewCodeCell("print(1)")}
 	if err := Inject(plain, as); !errors.Is(err, ErrNoParametersCell) {
 		t.Fatalf("Inject without tagged cell = %v, want ErrNoParametersCell", err)
+	}
+}
+
+// Wave-2 (AUDIT-05 §3 item 3): only top-level parameter names become Python
+// assignments, so only they must be Python identifiers. Nested dict keys are
+// data (quoted strings in the generated literal) and may be any JSON/YAML
+// key such as "learning-rate" or "0". A top-level invalid name is still
+// rejected because it would become `learning-rate = ...` source.
+func TestParseFileNestedKeysAreDataNotIdentifiers(t *testing.T) {
+	got, err := ParseFile([]byte(`{"cfg":{"learning-rate":0.1,"0":true,"":null}}`), ".json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Name != "cfg" {
+		t.Fatalf("assignments = %+v", got)
+	}
+	if want := `{"": None, "0": True, "learning-rate": 0.1}`; got[0].Literal != want {
+		t.Fatalf("nested literal = %s, want %s", got[0].Literal, want)
+	}
+
+	// Same rule through YAML, including a deeply nested occurrence.
+	got, err = ParseFile([]byte("outer:\n  inner:\n    some-key: 1\n"), ".yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Literal != `{"inner": {"some-key": 1}}` {
+		t.Fatalf("yaml nested = %+v", got)
+	}
+
+	// Top-level names still must be identifiers: they are emitted as
+	// `NAME = literal` assignments, so "learning-rate" there is invalid.
+	if _, err := ParseFile([]byte(`{"learning-rate":0.1}`), ".json"); !errors.Is(err, ErrInvalidKey) {
+		t.Fatalf("top-level invalid name err = %v, want ErrInvalidKey", err)
+	}
+	if _, err := ParseFile([]byte(`{"0":true}`), ".json"); !errors.Is(err, ErrInvalidKey) {
+		t.Fatalf("top-level numeric name err = %v, want ErrInvalidKey", err)
+	}
+}
+
+// Wave-2 (AUDIT-05 §3 item 3): YAML timestamps decode into time.Time values
+// (go.yaml.in/yaml/v3 has no exported yaml.Time type; its resolver produces
+// time.Time). pyLiteral must support them — as a quoted RFC3339 string, never
+// as spliced source — instead of failing with "unsupported value type".
+func TestParseFileTimeValues(t *testing.T) {
+	got, err := ParseFile([]byte("when: 2024-01-02T03:04:05Z\nnested:\n  at: 2024-01-02\n"), ".yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := map[string]string{}
+	for _, a := range got {
+		m[a.Name] = a.Literal
+	}
+	if m["when"] != `"2024-01-02T03:04:05Z"` {
+		t.Errorf("when literal = %s", m["when"])
+	}
+	if m["nested"] != `{"at": "2024-01-02T00:00:00Z"}` {
+		t.Errorf("nested literal = %s", m["nested"])
+	}
+
+	ts := time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC)
+	lit, err := pyLiteral(ts, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lit != `"2024-01-02T03:04:05Z"` {
+		t.Fatalf("pyLiteral(time.Time) = %s", lit)
+	}
+	lit, err = pyLiteral(&ts, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lit != `"2024-01-02T03:04:05Z"` {
+		t.Fatalf("pyLiteral(*time.Time) = %s", lit)
 	}
 }

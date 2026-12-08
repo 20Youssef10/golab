@@ -13,10 +13,11 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"runtime"
 	"strings"
+	"sync"
 
 	"github.com/20Youssef10/golab/internal/logx"
+	"github.com/20Youssef10/golab/internal/platform"
 )
 
 // This file ports upstream PR #267 (recursive upload/download) with the
@@ -39,7 +40,7 @@ func (c *client) Mkdir(ctx context.Context, remotePath string) error {
 	if err != nil {
 		return fmt.Errorf("contents: encode directory model: %w", err)
 	}
-	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	ctx, cancel := context.WithTimeout(ctx, c.reqTimeout())
 	defer cancel()
 	resp, err := c.send(ctx, "mkdir", http.MethodPut, clean, nil, bytes.NewReader(body))
 	if err != nil {
@@ -52,11 +53,55 @@ func (c *client) Mkdir(ctx context.Context, remotePath string) error {
 	return nil
 }
 
+// ensuredDirs remembers remote directories already created successfully
+// during one UploadDir, so a directory ensured as a parent fallback (or
+// created by the walk) is never PUT again within the same upload. Only
+// successes are remembered: a failed Mkdir keeps its current retry and
+// recursion behaviour.
+type ensuredDirs struct {
+	mu  sync.Mutex
+	set map[string]struct{}
+}
+
+func newEnsuredDirs() *ensuredDirs {
+	return &ensuredDirs{set: make(map[string]struct{})}
+}
+
+func (e *ensuredDirs) has(p string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	_, ok := e.set[p]
+	return ok
+}
+
+func (e *ensuredDirs) add(p string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.set[p] = struct{}{}
+}
+
+// mkdirOnce creates remotePath unless this upload already created it.
+func (c *client) mkdirOnce(ctx context.Context, ensured *ensuredDirs, remotePath string) error {
+	if ensured.has(remotePath) {
+		return nil
+	}
+	if err := c.Mkdir(ctx, remotePath); err != nil {
+		return err
+	}
+	ensured.add(remotePath)
+	return nil
+}
+
 // ensureRemoteDir creates remotePath, creating missing parents on a 404 or
 // 500. It deliberately stops at the "content" root and never recurses on a
 // 4xx such as 403 (upstream test_upload_dir_does_not_recurse_on_403).
-func (c *client) ensureRemoteDir(ctx context.Context, remotePath string) error {
-	err := c.Mkdir(ctx, remotePath)
+// Directories it creates are remembered in ensured so the walk does not
+// repeat the same Mkdir PUT later in the same upload.
+func (c *client) ensureRemoteDir(ctx context.Context, ensured *ensuredDirs, remotePath string) error {
+	if ensured.has(remotePath) {
+		return nil
+	}
+	err := c.mkdirOnce(ctx, ensured, remotePath)
 	if err == nil {
 		return nil
 	}
@@ -70,10 +115,10 @@ func (c *client) ensureRemoteDir(ctx context.Context, remotePath string) error {
 	if parent == "." || parent == remotePath || parent == "content" {
 		return err
 	}
-	if err := c.ensureRemoteDir(ctx, parent); err != nil {
+	if err := c.ensureRemoteDir(ctx, ensured, parent); err != nil {
 		return err
 	}
-	return c.Mkdir(ctx, remotePath)
+	return c.mkdirOnce(ctx, ensured, remotePath)
 }
 
 // normalizeRemotePath strips outer slashes and normalises with POSIX `path`.
@@ -111,8 +156,32 @@ func validateEntryName(name string) error {
 // directories are skipped. A symlinked *root* is resolved first so uploading
 // `~/link-to-project` does not silently upload zero files (the walk would
 // otherwise Lstat the root, see a symlink, and skip it). It returns the number
-// of files uploaded.
+// of files uploaded. UploadDir is UploadDirJobs with jobs=1: the exact
+// sequential walk, wire order and error semantics.
 func (c *client) UploadDir(ctx context.Context, localDir, remoteDir string) (int, error) {
+	return c.UploadDirJobs(ctx, localDir, remoteDir, 1)
+}
+
+// UploadDirJobs is UploadDir with bounded-concurrency file uploads. With
+// jobs <= 1 it is the sequential walk. With jobs > 1 the tree is first
+// collected and every directory created sequentially (so parents exist
+// before files reference them and directory PUTs stay deduplicated via
+// ensuredDirs); files then upload through a worker pool over the client's
+// single reused HTTP transport. The first failure cancels the derived
+// context so no new file starts, in-flight uploads finish or fail fast,
+// and that first error is returned with the count completed so far. All
+// workers have exited before this returns (no goroutine leak).
+func (c *client) UploadDirJobs(ctx context.Context, localDir, remoteDir string, jobs int) (int, error) {
+	// Defensive ceiling: each worker holds an open file and an in-flight
+	// request, so an unbounded jobs value would exhaust file descriptors.
+	// The CLI validates the same range; library callers get clamped here.
+	const maxUploadJobs = 32
+	if jobs < 1 {
+		jobs = 1
+	}
+	if jobs > maxUploadJobs {
+		jobs = maxUploadJobs
+	}
 	// Resolve the root once. os.Stat follows the link, so the directory check
 	// already passed; WalkDir uses Lstat and would skip the link itself.
 	root, err := filepath.EvalSymlinks(localDir)
@@ -130,13 +199,23 @@ func (c *client) UploadDir(ctx context.Context, localDir, remoteDir string) (int
 	if err != nil {
 		return 0, err
 	}
+	ensured := newEnsuredDirs()
 	if base != "" {
-		if err := c.ensureRemoteDir(ctx, base); err != nil {
+		if err := c.ensureRemoteDir(ctx, ensured, base); err != nil {
 			return 0, err
 		}
 	}
+	if jobs <= 1 {
+		return c.uploadDirSequential(ctx, root, base, ensured)
+	}
+	return c.uploadDirParallel(ctx, root, base, ensured, jobs)
+}
+
+// uploadDirSequential is the original top-down walk: directory PUTs and
+// file PUTs interleave in walk order, and the first error stops the walk.
+func (c *client) uploadDirSequential(ctx context.Context, root, base string, ensured *ensuredDirs) (int, error) {
 	count := 0
-	err = filepath.WalkDir(root, func(local string, entry fs.DirEntry, walkErr error) error {
+	err := filepath.WalkDir(root, func(local string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
@@ -156,7 +235,7 @@ func (c *client) UploadDir(ctx context.Context, localDir, remoteDir string) (int
 		}
 		if entry.IsDir() {
 			if rel != "." {
-				return c.Mkdir(ctx, remote)
+				return c.mkdirOnce(ctx, ensured, remote)
 			}
 			return nil
 		}
@@ -169,6 +248,107 @@ func (c *client) UploadDir(ctx context.Context, localDir, remoteDir string) (int
 		return nil
 	})
 	return count, err
+}
+
+type uploadTask struct {
+	local  string
+	remote string
+}
+
+// uploadDirParallel collects the tree, creates directories sequentially,
+// then uploads files through a bounded worker pool.
+func (c *client) uploadDirParallel(ctx context.Context, root, base string, ensured *ensuredDirs, jobs int) (int, error) {
+	var dirs []string
+	var files []uploadTask
+	err := filepath.WalkDir(root, func(local string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if entry.Type()&os.ModeSymlink != 0 {
+			if entry.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		rel, err := filepath.Rel(root, local)
+		if err != nil {
+			return err
+		}
+		remote := base
+		if rel != "." {
+			remote = path.Join(base, filepath.ToSlash(rel))
+		}
+		if entry.IsDir() {
+			if rel != "." {
+				dirs = append(dirs, remote)
+			}
+			return nil
+		}
+		files = append(files, uploadTask{local: local, remote: remote})
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	for _, dir := range dirs {
+		if err := c.mkdirOnce(ctx, ensured, dir); err != nil {
+			return 0, err
+		}
+	}
+	if len(files) == 0 {
+		return 0, nil
+	}
+	if jobs > len(files) {
+		jobs = len(files)
+	}
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	tasks := make(chan uploadTask)
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	count := 0
+	var firstErr error
+	recordErr := func(err error) {
+		mu.Lock()
+		if firstErr == nil {
+			firstErr = err
+			cancel()
+		}
+		mu.Unlock()
+	}
+	for w := 0; w < jobs; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for task := range tasks {
+				if ctx.Err() != nil {
+					continue
+				}
+				if err := c.uploadOne(ctx, root, task.local, task.remote); err != nil {
+					recordErr(err)
+					continue
+				}
+				mu.Lock()
+				count++
+				mu.Unlock()
+			}
+		}()
+	}
+feed:
+	for _, task := range files {
+		select {
+		case tasks <- task:
+		case <-ctx.Done():
+			break feed
+		}
+	}
+	close(tasks)
+	wg.Wait()
+	if firstErr != nil {
+		return count, firstErr
+	}
+	return count, nil
 }
 
 // uploadOne verifies containment and streams a single file to the VM. It is
@@ -210,27 +390,50 @@ func (c *client) downloadDir(ctx context.Context, remotePath, localPath string, 
 	if err != nil {
 		return 0, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
-	defer cancel()
-	resp, err := c.send(ctx, "download", http.MethodGet, clean, url.Values{"content": {"1"}}, nil)
-	if err != nil {
-		return 0, err
-	}
-	var m *Model
-	func() {
-		defer resp.Body.Close()
-		m, err = decodeModel(newJSONDecoder(resp.Body), nil)
-	}()
-	if err != nil {
-		return 0, fmt.Errorf("contents: decode %s: %w", logxRedactPath(clean), err)
-	}
-	if m.Type != "directory" {
-		return c.downloadSingle(clean, localPath, m)
-	}
-
 	if isLocalSymlink(localPath) {
 		return 0, fmt.Errorf("%w: refusing to traverse %s", ErrSymlink, localPath)
 	}
+	// The timeout is scoped to this single send+decode. Children receive
+	// the caller's ctx below, never this derived one, so each request in
+	// the tree gets a fresh budget instead of inheriting every ancestor's
+	// deadline (BUG-06: the old code passed the parent's timed context to
+	// all descendants, failing whole trees part-way through).
+	reqCtx, cancel := context.WithTimeout(ctx, c.reqTimeout())
+	resp, err := c.send(reqCtx, "download", http.MethodGet, clean, url.Values{"content": {"1"}}, nil)
+	if err != nil {
+		cancel()
+		return 0, err
+	}
+	// Stream decoded content into a temp file on the destination
+	// filesystem (mirroring ReadStream) instead of retaining whole files
+	// in RAM. A directory model ignores the writer and only carries
+	// entries; its empty temp file is removed below.
+	parent := filepath.Dir(localPath)
+	if err := os.MkdirAll(parent, 0o700); err != nil {
+		_ = resp.Body.Close()
+		cancel()
+		return 0, err
+	}
+	tmp, err := os.CreateTemp(parent, ".golab-recursive-*")
+	if err != nil {
+		_ = resp.Body.Close()
+		cancel()
+		return 0, err
+	}
+	tmpName := tmp.Name()
+	m, decErr := decodeModel(newJSONDecoder(resp.Body), tmp)
+	_ = resp.Body.Close()
+	cancel()
+	if decErr != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return 0, fmt.Errorf("contents: decode %s: %w", logxRedactPath(clean), decErr)
+	}
+	if m.Type != "directory" {
+		return c.downloadSingleFromTemp(clean, localPath, m, tmp, tmpName)
+	}
+	_ = tmp.Close()
+	_ = os.Remove(tmpName)
 	if err := os.MkdirAll(localPath, 0o700); err != nil {
 		return 0, err
 	}
@@ -257,7 +460,16 @@ func (c *client) downloadDir(ctx context.Context, remotePath, localPath string, 
 	return count, nil
 }
 
-func (c *client) downloadSingle(remotePath, localPath string, m *Model) (int, error) {
+// downloadSingleFromTemp finishes a streamed single-file download: the
+// content already sits in tmp (written by decodeModel), so this only
+// resolves the destination (including the directory-target rules),
+// verifies presence and containment, then atomically renames the temp
+// file into place. It owns tmp and tmpName.
+func (c *client) downloadSingleFromTemp(remotePath, localPath string, m *Model, tmp *os.File, tmpName string) (int, error) {
+	defer func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+	}()
 	if isLocalSymlink(localPath) {
 		return 0, fmt.Errorf("%w: refusing to overwrite %s", ErrSymlink, localPath)
 	}
@@ -293,7 +505,19 @@ func (c *client) downloadSingle(remotePath, localPath string, m *Model) (int, er
 	} else if err := os.MkdirAll(filepath.Dir(localPath), 0o700); err != nil {
 		return 0, err
 	}
-	if err := writeLocalFileAtomic(target, m.Content); err != nil {
+	// The temp file already holds the streamed content on the destination
+	// filesystem; make it private, durable, then rename it into place so
+	// readers never observe a partial file.
+	if err := tmp.Chmod(0o600); err != nil {
+		return 0, err
+	}
+	if err := tmp.Sync(); err != nil {
+		return 0, err
+	}
+	if err := tmp.Close(); err != nil {
+		return 0, err
+	}
+	if err := platform.ReplaceAtomic(tmpName, target); err != nil {
 		return 0, err
 	}
 	return 1, nil
@@ -334,36 +558,6 @@ func assertSafeLocalChild(realRoot, childLocal string) error {
 		return fmt.Errorf("%w: %s", ErrUnsafePath, childLocal)
 	}
 	return nil
-}
-
-// writeLocalFileAtomic avoids leaving a partial local file on a write error.
-func writeLocalFileAtomic(target string, data []byte) error {
-	dir := filepath.Dir(target)
-	f, err := os.CreateTemp(dir, ".golab-recursive-*")
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	defer func() { _ = os.Remove(tmp) }()
-	if err := f.Chmod(0o600); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	if runtime.GOOS == "windows" {
-		_ = os.Remove(target)
-	}
-	return os.Rename(tmp, target)
 }
 
 func logxRedactPath(p string) string {

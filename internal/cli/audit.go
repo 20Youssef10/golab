@@ -8,6 +8,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/20Youssef10/golab/internal/account"
 	"github.com/20Youssef10/golab/internal/auditsec"
 	"github.com/20Youssef10/golab/internal/auth"
 	"github.com/20Youssef10/golab/internal/platform"
@@ -24,21 +25,36 @@ func NewAuditCommand() *cobra.Command {
 		Args:        noArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			d := depsOf(cmd)
-			configDir, err := platform.ConfigDir()
-			if err != nil {
-				return err
+			// Isolation (H-07): audit the injected deps paths — the resolved
+			// config dir, this invocation's settings store and the active
+			// account's token file — never the platform defaults, which
+			// point at the wrong directory under --config/--account.
+			configDir := d.ConfigDir
+			if configDir == "" {
+				var err error
+				configDir, err = platform.ConfigDir()
+				if err != nil {
+					return err
+				}
 			}
-			settingsPath, err := platform.SettingsPath()
-			if err != nil {
-				return err
+			settingsPath := ""
+			if d.SettingsStore != nil {
+				settingsPath = d.SettingsStore.Path()
+			}
+			active := currentAccountName(d)
+			legacyPath := ""
+			if active == account.DefaultName {
+				legacyPath = filepath.Join(configDir, auth.LegacyTokenFileName)
 			}
 			cfg := auditsec.Config{
 				ConfigDir:       configDir,
 				SessionsPath:    d.Store.Path(),
 				SettingsPath:    settingsPath,
-				LegacyTokenPath: filepath.Join(configDir, auth.LegacyTokenFileName),
-				OAuthTokenPath:  filepath.Join(configDir, auth.OAuthTokenFileName),
+				LegacyTokenPath: legacyPath,
+				OAuthTokenPath:  filepath.Join(configDir, account.TokenFileName(active)),
 				HistoryDir:      d.HistoryDir,
+				KnownHostsPath:  filepath.Join(configDir, "known_hosts.json"),
+				AccountsPath:    filepath.Join(configDir, account.FileName),
 				AuthProvider:    string(d.Config.AuthProvider),
 				Owner:           d.Config.Owner,
 				Repo:            d.Config.Repo,

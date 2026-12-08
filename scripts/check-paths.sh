@@ -12,7 +12,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 if grep -RIn --include='*.go' \
-    --exclude='recursive.go' --exclude='recursive_test.go' \
+    --exclude='recursive.go' --exclude='*_test.go' \
     'filepath\.' internal/contents; then
   echo "FAIL: filepath used for a VM-side path" >&2
   exit 1

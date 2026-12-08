@@ -1,27 +1,40 @@
 # Using the golab MCP server
 
 This server exposes the `golab` CLI as MCP tools over stdio (`--transport stdio`)
-or streamable HTTP (`--transport http --addr :8080`, endpoint `/mcp`). It is a
-separate static binary, `golab-mcp`, and invokes the `golab` binary found on
-PATH (override with `--golab-bin`). It exposes **25 tools**.
+or streamable HTTP (`--transport http --addr :8080`, endpoint `/mcp`). It is
+the `golab mcp` subcommand of the single `golab` binary (a copy named
+`golab-mcp` still dispatches to it) and invokes that binary by default
+(override with `--golab-bin`). It exposes **46 tools**.
 
 ## Safety contract
 
 - Read-only tools (`colab_sessions`, `colab_status`, `colab_usage`, `colab_cost`,
   `colab_ps`, `colab_cat`, `colab_tail`, `colab_grep`, `colab_du`, `colab_find`,
-  `colab_logs`, `colab_wait`, `colab_jobs`, `colab_doctor`, `colab_compat`, and
-  `colab_update` with `action:"check"`) are annotated `readOnlyHint` for the
-  subprocess tools and never require confirmation.
+  `colab_logs`, `colab_wait`, `colab_jobs`, `colab_doctor`, `colab_compat`,
+  `colab_ls`, `colab_budget`, `colab_audit`, `colab_state`, `colab_log`, and
+  `colab_update` with `action:"check"` / `colab_bundle_verify` without `env`)
+  are annotated `readOnlyHint` and never require confirmation.
 - Billable or destructive tools (`colab_new`, `colab_exec`, `colab_run`,
-  `colab_stop`, `colab_fetch`, `colab_resume`) require `confirm: true`. Without
-  it the tool returns `isError` and no subprocess is started.
+  `colab_stop`, `colab_fetch`, `colab_resume`, `colab_upload`, `colab_download`,
+  `colab_rm`, `colab_restart_kernel`, `colab_env_freeze`, `colab_attach`,
+  `colab_install`, `colab_drivemount`, `colab_detach`, `colab_bundle_record`,
+  plus `colab_sync` with `apply:true` and `colab_bundle_verify` with
+  `env:true`) require `confirm: true`. Without it the tool returns `isError`
+  and no subprocess is started. `colab_resume` recovers an interrupted
+  execution's output without resubmitting code.
+- Where the CLI refuses a non-TTY call without `--yes` (`colab_reap` when
+  `dry_run:false`, `colab_stop` with `all:true`, `colab_drivemount` without
+  `wait_for_consent`), the tool forwards `--yes` only on `confirm: true`.
 - `colab_reap` is a dry-run by default. Setting `dry_run: false` makes it
   destructive and requires `confirm: true`.
 - `colab_update` with `action:"install"` verifies and installs a signed release
   (`golab update --install --yes`) and requires `confirm: true`. `action:"check"`
   is read-only. The tool never handles tokens.
-- `colab_install_mcp` writes MCP config for `opencode`, `claude-code`, `cursor`,
-  `gemini`, `codex` and `vscode`. `dry_run` defaults to true; `mode:"manual"`
+- `colab_install_mcp` writes MCP config for `opencode` (`mcp.golab` in
+  `opencode.json`), `claude-code` (`~/.claude.json`), `cursor`, `gemini`,
+  `codex` and `vscode`. With `transport:"http"` it writes each client's native
+  remote URL entry and no spawned `command` (OpenCode `type:"remote"`, Gemini
+  `httpUrl`, Claude Code/Cursor/VS Code `type:"http"`, Codex `url =`). `dry_run` defaults to true; `mode:"manual"`
   returns a snippet and writes nothing. A write (`dry_run:false` in auto mode)
   requires `confirm: true`, is atomic (temp + fsync + rename, `.bak`, mode
   preserved), is idempotent and never clobbers unrelated keys. It never stores
@@ -55,7 +68,7 @@ billable and always requires `confirm: true`.
    `dry_run: false` and `confirm: true` to write.
 3. Call `colab_install_skills` with `targets: ["all"]` (or a specific agent),
    preview first, then confirm to copy the two portable skills.
-4. Restart the client; `tools/list` should show 25 tools.
+4. Restart the client; `tools/list` should show 46 tools.
 
 Use `mode: "manual"` instead of a write to obtain a pasteable snippet. Use
 `colab_update` with `action: "check"` to preview a release, and with
@@ -63,8 +76,8 @@ Use `mode: "manual"` instead of a write to obtain a pasteable snippet. Use
 
 ## Result shapes
 
-The 22 subprocess tools return `command`, `exit_code`, `output` (redacted
-stdout) and `diagnostics` (redacted stderr). The three local tools return
+The 40 subprocess tools return `command`, `exit_code`, `output` (redacted
+stdout) and `diagnostics` (redacted stderr). The two local tools return
 `kind`, `mode`, `dry_run` and a `targets` array with per-target `target`,
 `path`, `outcome` (`snippet` | `would-write` | `written` | `error`) and optional
 `snippet`, `backup` or `error`. Both shapes are exposed as structured content

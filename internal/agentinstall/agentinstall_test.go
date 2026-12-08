@@ -70,7 +70,7 @@ func mcpPath(home, project, agent string) string {
 	case "opencode":
 		return filepath.Join(home, ".config", "opencode", "opencode.json")
 	case "claude-code":
-		return filepath.Join(home, ".claude", "settings.json")
+		return filepath.Join(home, ".claude.json")
 	case "cursor":
 		return filepath.Join(home, ".cursor", "mcp.json")
 	case "gemini":
@@ -89,7 +89,7 @@ func mcpPath(home, project, agent string) string {
 // atomic rename is used.
 func TestInstallMCPAllAgentsAuto(t *testing.T) {
 	i, home, project, syncCalls := newTestInstaller(t)
-	const bin = "/opt/golab-mcp"
+	const bin = "/opt/golab"
 	wantBin := absBin(t, bin)
 
 	res, err := i.InstallMCP(MCPRequest{
@@ -115,13 +115,14 @@ func TestInstallMCPAllAgentsAuto(t *testing.T) {
 		t.Error("atomic rename did not sync the parent directory")
 	}
 
-	// opencode uses mcp.servers with a command array and an empty environment.
-	oc := nested(t, readMap(t, mcpPath(home, project, "opencode")), "mcp", "servers", "golab")
+	// opencode uses mcp.<server> with a command array (golab binary plus the
+	// embedded `mcp --transport stdio` args) and an empty environment.
+	oc := nested(t, readMap(t, mcpPath(home, project, "opencode")), "mcp", "golab")
 	if oc["type"] != "local" {
 		t.Errorf("opencode type = %v", oc["type"])
 	}
 	cmd, ok := oc["command"].([]any)
-	if !ok || len(cmd) != 1 || cmd[0] != wantBin {
+	if !ok || len(cmd) != 4 || cmd[0] != wantBin || cmd[1] != "mcp" || cmd[2] != "--transport" || cmd[3] != "stdio" {
 		t.Errorf("opencode command = %v", oc["command"])
 	}
 	if env, ok := oc["environment"].(map[string]any); !ok || len(env) != 0 {
@@ -143,7 +144,7 @@ func TestInstallMCPAllAgentsAuto(t *testing.T) {
 			t.Errorf("%s command = %v", agent, entry["command"])
 		}
 		args, _ := entry["args"].([]any)
-		if len(args) != 2 || args[0] != "--transport" || args[1] != "stdio" {
+		if len(args) != 3 || args[0] != "mcp" || args[1] != "--transport" || args[2] != "stdio" {
 			t.Errorf("%s args = %v", agent, entry["args"])
 		}
 		if env, ok := entry["env"].(map[string]any); !ok || len(env) != 0 {
@@ -157,20 +158,24 @@ func TestInstallMCPAllAgentsAuto(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := string(toml)
-	for _, want := range []string{"[mcp_servers.golab]", "command = " + tomlQuote(wantBin), `"--transport", "stdio"`, "env = {}"} {
+	for _, want := range []string{"[mcp_servers.golab]", "command = " + tomlQuote(wantBin), `"mcp", "--transport", "stdio"`, "env = {}"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("codex config missing %q:\n%s", want, s)
 		}
 	}
 }
 
-// TestInstallMCPTransportAwareArgs verifies HTTP transport is reflected in
-// both the JSON args arrays and the opencode command array.
-func TestInstallMCPTransportAwareArgs(t *testing.T) {
+// TestInstallMCPHTTPTransportUsesNativeRemoteSpecs verifies HTTP transport
+// writes each client's native remote-URL entry — never a spawned command,
+// because a client given "command" expects JSON-RPC over stdio and would
+// hang against an HTTP listener. Stdio entries are unaffected (covered by
+// TestInstallMCPAllAgentsAuto).
+func TestInstallMCPHTTPTransportUsesNativeRemoteSpecs(t *testing.T) {
 	i, home, project, _ := newTestInstaller(t)
-	const bin = "/bin/golab-mcp"
+	const bin = "/bin/golab"
+	const wantURL = "http://127.0.0.1:9090/mcp"
 	_, err := i.InstallMCP(MCPRequest{
-		Agents:    []string{"opencode", "claude-code"},
+		Agents:    []string{"all"},
 		GolabBin:  bin,
 		Transport: "http",
 		Addr:      "127.0.0.1:9090",
@@ -180,21 +185,72 @@ func TestInstallMCPTransportAwareArgs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	oc := nested(t, readMap(t, mcpPath(home, project, "opencode")), "mcp", "servers", "golab")
-	cmd, _ := oc["command"].([]any)
-	want := []any{absBin(t, bin), "--transport", "http", "--addr", "127.0.0.1:9090"}
-	if len(cmd) != len(want) {
-		t.Fatalf("opencode command = %v, want %v", cmd, want)
-	}
-	for j := range want {
-		if cmd[j] != want[j] {
-			t.Fatalf("opencode command = %v, want %v", cmd, want)
+	for _, tc := range []struct {
+		agent string
+		path  []string // nested keys above "golab"
+	}{
+		{"opencode", []string{"mcp"}},
+		{"claude-code", []string{"mcpServers"}},
+		{"cursor", []string{"mcpServers"}},
+		{"vscode", []string{"servers"}},
+	} {
+		entry := nested(t, readMap(t, mcpPath(home, project, tc.agent)), append(tc.path, "golab")...)
+		if _, has := entry["command"]; has {
+			t.Errorf("%s http entry must not spawn a command: %v", tc.agent, entry)
+		}
+		if _, has := entry["args"]; has {
+			t.Errorf("%s http entry must not carry args: %v", tc.agent, entry)
+		}
+		if entry["url"] != wantURL {
+			t.Errorf("%s url = %v, want %s", tc.agent, entry["url"], wantURL)
+		}
+		wantType := "http"
+		if tc.agent == "opencode" {
+			wantType = "remote"
+		}
+		if entry["type"] != wantType {
+			t.Errorf("%s type = %v, want %s", tc.agent, entry["type"], wantType)
 		}
 	}
-	cc := nested(t, readMap(t, mcpPath(home, project, "claude-code")), "mcpServers", "golab")
-	args, _ := cc["args"].([]any)
-	if len(args) != 4 || args[2] != "--addr" || args[3] != "127.0.0.1:9090" {
-		t.Fatalf("claude args = %v", args)
+	// Gemini spells the remote URL httpUrl with no type/command.
+	gem := nested(t, readMap(t, mcpPath(home, project, "gemini")), "mcpServers", "golab")
+	if gem["httpUrl"] != wantURL {
+		t.Errorf("gemini httpUrl = %v, want %s (entry %v)", gem["httpUrl"], wantURL, gem)
+	}
+	if _, has := gem["command"]; has {
+		t.Errorf("gemini http entry must not spawn a command: %v", gem)
+	}
+	// Codex is TOML: a url key only, no command/args.
+	tomlBytes, err := os.ReadFile(mcpPath(home, project, "codex"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(tomlBytes)
+	if !strings.Contains(s, `url = "`+wantURL+`"`) {
+		t.Errorf("codex http config missing url:\n%s", s)
+	}
+	if strings.Contains(s, "command =") {
+		t.Errorf("codex http config must not spawn a command:\n%s", s)
+	}
+}
+
+// TestInstallMCPHTTPDefaultAddr verifies an empty HTTP addr still yields a
+// loopback remote URL at the server's default listen address.
+func TestInstallMCPHTTPDefaultAddr(t *testing.T) {
+	i, home, project, _ := newTestInstaller(t)
+	_, err := i.InstallMCP(MCPRequest{
+		Agents:    []string{"opencode"},
+		GolabBin:  "/bin/golab",
+		Transport: "http",
+		Mode:      "auto",
+		DryRun:    boolPtr(false),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	oc := nested(t, readMap(t, mcpPath(home, project, "opencode")), "mcp", "golab")
+	if oc["type"] != "remote" || oc["url"] != "http://127.0.0.1:8080/mcp" {
+		t.Fatalf("opencode http entry = %v", oc)
 	}
 }
 
@@ -203,7 +259,7 @@ func TestInstallMCPSpecificAgentsOnly(t *testing.T) {
 	i, home, project, _ := newTestInstaller(t)
 	res, err := i.InstallMCP(MCPRequest{
 		Agents:   []string{"cursor", "gemini"},
-		GolabBin: "/bin/golab-mcp",
+		GolabBin: "/bin/golab",
 		Mode:     "auto",
 		DryRun:   boolPtr(false),
 	})
@@ -245,7 +301,7 @@ func TestInstallMCPNoClobberAndIdempotent(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	req := MCPRequest{Agents: []string{"claude-code", "codex"}, GolabBin: "/bin/golab-mcp", Mode: "auto", DryRun: boolPtr(false)}
+	req := MCPRequest{Agents: []string{"claude-code", "codex"}, GolabBin: "/bin/golab", Mode: "auto", DryRun: boolPtr(false)}
 	for n := 0; n < 2; n++ {
 		if _, err := i.InstallMCP(req); err != nil {
 			t.Fatalf("run %d: %v", n, err)
@@ -303,7 +359,7 @@ func TestInstallMCPManualWritesNothingAndReturnsSnippets(t *testing.T) {
 	i, home, project, syncCalls := newTestInstaller(t)
 	res, err := i.InstallMCP(MCPRequest{
 		Agents:   []string{"opencode", "claude-code", "codex"},
-		GolabBin: "/bin/golab-mcp",
+		GolabBin: "/bin/golab",
 		Mode:     "manual",
 		DryRun:   boolPtr(false),
 	})
@@ -335,7 +391,7 @@ func TestInstallMCPManualWritesNothingAndReturnsSnippets(t *testing.T) {
 // without touching disk.
 func TestInstallMCPDryRunWritesNothing(t *testing.T) {
 	i, home, project, syncCalls := newTestInstaller(t)
-	res, err := i.InstallMCP(MCPRequest{Agents: []string{"all"}, GolabBin: "/bin/golab-mcp", Mode: "auto"})
+	res, err := i.InstallMCP(MCPRequest{Agents: []string{"all"}, GolabBin: "/bin/golab", Mode: "auto"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -362,7 +418,7 @@ func TestInstallMCPDryRunWritesNothing(t *testing.T) {
 func TestInstallMCPRejectsTraversalAndUnknownAgents(t *testing.T) {
 	for _, agents := range [][]string{{"../../etc/passwd"}, {"/absolute/agent"}, {"opencode", "../evil"}} {
 		i, home, project, _ := newTestInstaller(t)
-		_, err := i.InstallMCP(MCPRequest{Agents: agents, GolabBin: "/bin/golab-mcp", DryRun: boolPtr(false)})
+		_, err := i.InstallMCP(MCPRequest{Agents: agents, GolabBin: "/bin/golab", DryRun: boolPtr(false)})
 		if err == nil {
 			t.Fatalf("agents %v accepted", agents)
 		}
@@ -527,7 +583,7 @@ func TestInstallMCPCollapsesDuplicatePreexistingTOMLSections(t *testing.T) {
 	if err := os.WriteFile(p, []byte(initial), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := i.InstallMCP(MCPRequest{Agents: []string{"codex"}, GolabBin: "/bin/golab-mcp", DryRun: boolPtr(false)}); err != nil {
+	if _, err := i.InstallMCP(MCPRequest{Agents: []string{"codex"}, GolabBin: "/bin/golab", DryRun: boolPtr(false)}); err != nil {
 		t.Fatal(err)
 	}
 	b, err := os.ReadFile(p)
@@ -539,5 +595,188 @@ func TestInstallMCPCollapsesDuplicatePreexistingTOMLSections(t *testing.T) {
 	}
 	if !strings.Contains(string(b), `x = 1`) {
 		t.Errorf("unrelated section lost:\n%s", b)
+	}
+}
+
+// TestMergeTOMLSectionCommentsAndSubtables verifies the line merge matches a
+// header carrying a trailing comment, and drops orphaned subtables of the
+// replaced section ([mcp_servers.golab.env] etc.) instead of leaving them
+// behind to collide with the new body — while preserving unrelated sections
+// and their subtables verbatim.
+func TestMergeTOMLSectionCommentsAndSubtables(t *testing.T) {
+	kv := []string{`command = "new"`, `args = ["--transport", "stdio"]`}
+
+	t.Run("commented header and orphaned subtable", func(t *testing.T) {
+		raw := "# top\n" +
+			"[mcp_servers.golab] # mine\n" +
+			"command = \"old\"\n\n" +
+			"[mcp_servers.golab.env]\nSECRET = \"x\"\n\n" +
+			"[other]\nx = 1\n\n[other.env]\nY = \"2\"\n"
+		out := string(mergeTOMLSection([]byte(raw), "mcp_servers.golab", kv))
+		if got := strings.Count(out, "[mcp_servers.golab]"); got != 1 {
+			t.Errorf("parent sections = %d, want 1:\n%s", got, out)
+		}
+		for _, banned := range []string{`"old"`, `SECRET = "x"`, "[mcp_servers.golab.env]"} {
+			if strings.Contains(out, banned) {
+				t.Errorf("stale content %q survived:\n%s", banned, out)
+			}
+		}
+		for _, want := range []string{`command = "new"`, "x = 1", "[other.env]", `Y = "2"`} {
+			if !strings.Contains(out, want) {
+				t.Errorf("missing %q:\n%s", want, out)
+			}
+		}
+	})
+
+	t.Run("subtable without parent", func(t *testing.T) {
+		raw := "[mcp_servers.golab.env]\nFOO = \"bar\"\n\n[other]\nx = 1\n"
+		out := string(mergeTOMLSection([]byte(raw), "mcp_servers.golab", kv))
+		if strings.Contains(out, "FOO") || strings.Contains(out, "[mcp_servers.golab.env]") {
+			t.Errorf("orphaned subtable survived:\n%s", out)
+		}
+		for _, want := range []string{"[mcp_servers.golab]", `command = "new"`, "x = 1"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("missing %q:\n%s", want, out)
+			}
+		}
+	})
+}
+
+// TestSetNestedJSONToleratesJSONC verifies existing JSONC configs (line and
+// block comments, trailing commas — common in opencode.jsonc and VS Code
+// configs) merge instead of being rejected, comment-like text inside strings
+// survives, and unrelated keys are preserved.
+func TestSetNestedJSONToleratesJSONC(t *testing.T) {
+	raw := []byte("{\n" +
+		"  // a line comment\n" +
+		"  \"theme\": \"dark\", /* inline */\n" +
+		"  \"list\": [1, 2,],\n" +
+		"  \"nested\": {\"url\": \"http://example.com//x\", \"s\": \"/*not a comment*/\",},\n" +
+		"}\n")
+	out, err := setNestedJSON(raw, []string{"mcp"}, "golab", map[string]any{"type": "local"})
+	if err != nil {
+		t.Fatalf("setNestedJSON(JSONC): %v", err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(out, &m); err != nil {
+		t.Fatalf("merged output is not strict JSON: %v (%s)", err, out)
+	}
+	if m["theme"] != "dark" {
+		t.Errorf("unrelated key lost: %v", m)
+	}
+	list, _ := m["list"].([]any)
+	if len(list) != 2 {
+		t.Errorf("list = %v, want [1 2]", m["list"])
+	}
+	nst, _ := m["nested"].(map[string]any)
+	if nst["url"] != "http://example.com//x" || nst["s"] != "/*not a comment*/" {
+		t.Errorf("string contents mangled: %v", nst)
+	}
+	golab := nested(t, m, "mcp", "golab")
+	if golab["type"] != "local" {
+		t.Errorf("golab entry = %v", golab)
+	}
+}
+
+// TestInstallMCPMergesExistingJSONCConfig proves the tolerance end-to-end: an
+// opencode.json already containing JSONC comments and a trailing comma gains
+// the golab entry under mcp and keeps its unrelated keys.
+func TestInstallMCPMergesExistingJSONCConfig(t *testing.T) {
+	i, home, project, _ := newTestInstaller(t)
+	p := mcpPath(home, project, "opencode")
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	initial := "{\n  // user tweaks\n  \"theme\": \"dark\",\n}\n"
+	if err := os.WriteFile(p, []byte(initial), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := i.InstallMCP(MCPRequest{Agents: []string{"opencode"}, GolabBin: "/bin/golab", DryRun: boolPtr(false)}); err != nil {
+		t.Fatalf("InstallMCP over JSONC: %v", err)
+	}
+	m := readMap(t, p)
+	if m["theme"] != "dark" {
+		t.Errorf("theme clobbered: %v", m)
+	}
+	if e := nested(t, m, "mcp", "golab"); e["type"] != "local" {
+		t.Errorf("golab entry = %v", e)
+	}
+}
+
+// TestInstallMCPHTTPDoesNotRequireBin proves an HTTP-only (remote URL) install
+// needs no binary path: the entry carries only the derived loopback URL, in
+// both auto-write and manual-snippet modes.
+func TestInstallMCPHTTPDoesNotRequireBin(t *testing.T) {
+	i, home, project, _ := newTestInstaller(t)
+	res, err := i.InstallMCP(MCPRequest{
+		Agents:    []string{"all"},
+		Transport: "http",
+		Addr:      "127.0.0.1:9091",
+		Mode:      "auto",
+		DryRun:    boolPtr(false),
+	})
+	if err != nil {
+		t.Fatalf("http install without bin: %v", err)
+	}
+	if len(res.Targets) != len(AllAgents) {
+		t.Fatalf("targets = %d, want %d", len(res.Targets), len(AllAgents))
+	}
+	oc := nested(t, readMap(t, mcpPath(home, project, "opencode")), "mcp", "golab")
+	if oc["type"] != "remote" || oc["url"] != "http://127.0.0.1:9091/mcp" {
+		t.Fatalf("opencode http entry = %v", oc)
+	}
+	if _, has := oc["command"]; has {
+		t.Fatalf("http entry must not spawn a command: %v", oc)
+	}
+
+	// Manual (snippet) mode must also work without a binary path.
+	res, err = i.InstallMCP(MCPRequest{
+		Agents:    []string{"claude-code"},
+		Transport: "http",
+		Mode:      "manual",
+		DryRun:    boolPtr(false),
+	})
+	if err != nil {
+		t.Fatalf("http manual without bin: %v", err)
+	}
+	if len(res.Targets) != 1 || res.Targets[0].Outcome != "snippet" ||
+		!strings.Contains(res.Targets[0].Snippet, "http://127.0.0.1:8080/mcp") {
+		t.Fatalf("http manual targets = %+v", res.Targets)
+	}
+}
+
+// TestInstallMCPStdioRequiresBin proves the binary requirement stays for
+// stdio writes (the default transport), in auto and dry-run modes alike, and
+// that a missing binary writes nothing.
+func TestInstallMCPStdioRequiresBin(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		transport string
+		dryRun    *bool
+	}{
+		{"default transport write", "", boolPtr(false)},
+		{"explicit stdio write", "stdio", boolPtr(false)},
+		{"stdio dry run", "stdio", nil},
+		{"stdio manual", "stdio", boolPtr(false)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			i, home, project, _ := newTestInstaller(t)
+			mode := "auto"
+			if strings.Contains(tc.name, "manual") {
+				mode = "manual"
+			}
+			_, err := i.InstallMCP(MCPRequest{
+				Agents:    []string{"opencode"},
+				Transport: tc.transport,
+				Mode:      mode,
+				DryRun:    tc.dryRun,
+			})
+			if err == nil || !strings.Contains(err.Error(), "golab_bin is required") {
+				t.Fatalf("stdio without bin: err = %v, want golab_bin required", err)
+			}
+			if _, statErr := os.Stat(mcpPath(home, project, "opencode")); !os.IsNotExist(statErr) {
+				t.Fatalf("missing-bin install wrote a config: %v", statErr)
+			}
+		})
 	}
 }

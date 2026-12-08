@@ -302,7 +302,9 @@ func fetchChecksum(ctx context.Context, cfg Config, checksumURL, assetName strin
 			continue
 		}
 		fields := strings.Fields(line)
-		if len(fields) < 2 || fields[1] != assetName {
+		// GNU coreutils writes "<hex> *<name>" for binary mode; mirror
+		// verify_local.go's checksumForFile and strip the leading '*'.
+		if len(fields) < 2 || strings.TrimPrefix(fields[1], "*") != assetName {
 			continue
 		}
 		hexSum := strings.TrimPrefix(strings.ToLower(fields[0]), "sha256:")

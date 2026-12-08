@@ -125,7 +125,14 @@ func ImageWithConfig(w io.Writer, data []byte, format string, cfg ImageConfig) e
 			}
 			buf.WriteString("\x1b\\\n")
 		}
-		if err := writeAll(w, buf.Bytes()); err != nil {
+		// F-04: route the locally generated escape past any SanitizeWriter
+		// wrapping w (RenderAll does this); untrusted kernel text on the same
+		// writer is still sanitised, but the image sequence is ours.
+		if tw, ok := w.(trustedWriter); ok {
+			if err := tw.writeTrusted(buf.Bytes()); err != nil {
+				return fmt.Errorf("render: write %s image: %w", protocol, err)
+			}
+		} else if err := writeAll(w, buf.Bytes()); err != nil {
 			return fmt.Errorf("render: write %s image: %w", protocol, err)
 		}
 	}
@@ -147,11 +154,8 @@ func ImageWithConfig(w io.Writer, data []byte, format string, cfg ImageConfig) e
 		}
 		tempPath := f.Name()
 		saved = tempPath
-		// The fallback file is a transient render artifact: the displayed
-		// image is carried inline by the escape sequence above, and the path
-		// is reported before this deferred removal runs. A user-requested
-		// --output-image save (TargetPath above) is never removed.
-		defer func() { _ = os.Remove(tempPath) }()
+		// F-04: the reported "[Image saved to: ...]" path must stay valid, so
+		// the fallback file persists (in the temp dir); it is not removed.
 		if _, err := f.Write(data); err != nil {
 			_ = f.Close()
 			return fmt.Errorf("render: write temp image: %w", err)

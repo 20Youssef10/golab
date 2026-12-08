@@ -60,6 +60,9 @@ func (f *sessionFile) UnmarshalJSON(b []byte) error {
 		if name == schemaVersionKey {
 			var v int
 			if err := json.Unmarshal(blob, &v); err == nil {
+				if v < 0 {
+					return fmt.Errorf("%w: %s: %d", ErrCorrupt, schemaVersionKey, v)
+				}
 				if v > CurrentSchemaVersion {
 					return fmt.Errorf("%w: %w: %d > %d", ErrCorrupt, ErrNewerSchema, v, CurrentSchemaVersion)
 				}

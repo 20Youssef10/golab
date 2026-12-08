@@ -288,6 +288,28 @@ profiles:
 	}
 }
 
+// H-03 (AUDIT-05): a user profile NAME under `profiles:` is not a price
+// table. Names such as `accurate`/`moderate`/`corporate` merely contain the
+// substrings rate/cost; they must load and resolve like any other profile.
+func TestLoadProfileAcceptsPriceLikeProfileNames(t *testing.T) {
+	for _, name := range []string{"accurate", "moderate", "corporate", "cost_guard", "low_cost"} {
+		t.Run(name, func(t *testing.T) {
+			body := "version: 1\ndefaults:\n  budget:\n    max_balance: 100\nprofiles:\n  " + name + ":\n    budget:\n      max_balance: 50\n"
+			path := filepath.Join(t.TempDir(), "golab.yaml")
+			if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			p, err := LoadProfile(context.Background(), path, name)
+			if err != nil {
+				t.Fatalf("LoadProfile(%q): %v", name, err)
+			}
+			if p.MaxBalance != 50 {
+				t.Fatalf("policy = %+v, want MaxBalance 50", p)
+			}
+		})
+	}
+}
+
 // TestLoadProfileRejectsPriceTables refuses user-supplied rate tables instead
 // of computing an estimate from unsourced numbers.
 func TestLoadProfileRejectsPriceTables(t *testing.T) {

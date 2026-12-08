@@ -72,6 +72,86 @@ func TestSyncOneShotRoundTripAndIdempotence(t *testing.T) {
 	}
 }
 
+// P1.3/M3: a tree with NO .golabignore must still not upload .git/ or
+// .env-class secrets by default (built-in deny-list), while ordinary files
+// sync normally.
+func TestSyncDefaultIgnoresSecretsWithoutIgnoreFile(t *testing.T) {
+	h, fc, local := setupSyncSession(t)
+	writeLocal(t, local, "keep.txt", "keep\n")
+	writeLocal(t, local, ".env", "SECRET=1\n")
+	writeLocal(t, local, ".git/config", "[core]\n")
+	writeLocal(t, local, ".venv/lib.py", "x = 1\n")
+
+	code := runNewCommand(t, h, "sync", "--apply", "-s", "s1", local, "remote")
+	if code != 0 {
+		t.Fatalf("sync exit = %d; stdout=%s stderr=%s", code, h.stdout.String(), h.stderr.String())
+	}
+	if got := fc.file("remote/keep.txt"); got != "keep\n" {
+		t.Errorf("remote keep.txt = %q, want ordinary file synced", got)
+	}
+	for _, leaked := range []string{"remote/.env", "remote/.git/config", "remote/.venv/lib.py"} {
+		if got := fc.file(leaked); got != "" {
+			t.Errorf("sync uploaded %s (%q) despite the built-in deny-list", leaked, got)
+		}
+	}
+}
+
+// P1.2/M4: a symlinked intermediate directory must not let a sync download
+// or delete-local escape the local root at apply time.
+func TestSyncApplyRejectsSymlinkedEscape(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink creation requires privileges on Windows")
+	}
+	parent := t.TempDir()
+	root := filepath.Join(parent, "root")
+	outside := filepath.Join(parent, "outside")
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(outside, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, "link")); err != nil {
+		t.Fatal(err)
+	}
+	victim := filepath.Join(outside, "victim.txt")
+	if err := os.WriteFile(victim, []byte("keep\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fc := newFakeContents(t)
+	client, err := contents.New(contents.Config{
+		BaseURL: fc.URL, Token: logx.NewSecret("t"), HTTPClient: fc.Client(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fc.addFile("remote/link/downloaded.txt", "pwned\n")
+
+	for _, tc := range []struct {
+		name   string
+		action syncAction
+	}{
+		{"download-symlink-dir", syncAction{Kind: "download", Path: "link/downloaded.txt"}},
+		{"delete-symlink-dir", syncAction{Kind: "delete-local", Path: "link/victim.txt"}},
+		{"upload-symlink-dir", syncAction{Kind: "upload", Path: "link/victim.txt"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := applySync(context.Background(), client, root, "remote",
+				[]syncAction{tc.action}, nil, nil, map[string]string{})
+			var escape *syncPathEscape
+			if !errors.As(err, &escape) {
+				t.Fatalf("applySync error = %v, want *syncPathEscape", err)
+			}
+		})
+	}
+	if b, err := os.ReadFile(victim); err != nil || string(b) != "keep\n" {
+		t.Errorf("outside file mutated: %q, %v", b, err)
+	}
+	if _, err := os.Stat(filepath.Join(outside, "downloaded.txt")); !os.IsNotExist(err) {
+		t.Errorf("download escaped through symlink: %v", err)
+	}
+}
+
 // TestSyncDeleteRequiresFlag ensures an unrequested deletion never happens.
 func TestSyncDeleteRequiresFlag(t *testing.T) {
 	h, fc, local := setupSyncSession(t)

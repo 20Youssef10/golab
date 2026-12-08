@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -120,6 +121,7 @@ func rmCommand() *cobra.Command {
 func uploadCommand() *cobra.Command {
 	var name string
 	var recursive bool
+	var jobs int
 	cmd := &cobra.Command{
 		Use:   "upload LOCAL REMOTE",
 		Short: "Upload a file or directory to a session",
@@ -141,18 +143,21 @@ func uploadCommand() *cobra.Command {
 			if info.IsDir() && !recursive {
 				return exitf(1, "[colab] '%s' is a directory. Use -r/--recursive to upload directories.", local)
 			}
+			if jobs < 1 || jobs > 32 {
+				return usagef("[colab] upload: --jobs must be between 1 and 32")
+			}
 			c, session, err := contentsForSession(cmd.Context(), d, name)
 			if err != nil {
 				return err
 			}
 			if info.IsDir() {
-				count, err := c.UploadDir(cmd.Context(), local, remote)
+				count, err := c.UploadDirJobs(cmd.Context(), local, remote, jobs)
 				if err != nil {
 					return exitf(1, "[colab] Upload failed: %s", logx.Redact(err.Error()))
 				}
 				writeEvent(d, session, "file_operation", map[string]any{
 					"op": "upload", "local": local, "remote": remote,
-					"recursive": true, "count": count,
+					"recursive": true, "count": count, "jobs": jobs,
 				})
 				fmt.Fprintf(d.Stderr, "[colab] Uploaded directory '%s' (%d file(s)) to '%s'\n", local, count, remote)
 				return nil
@@ -174,6 +179,7 @@ func uploadCommand() *cobra.Command {
 	}
 	cmd.Flags().StringVarP(&name, "session", "s", "", "Session name")
 	cmd.Flags().BoolVarP(&recursive, "recursive", "r", false, "Recursively upload a directory")
+	cmd.Flags().IntVarP(&jobs, "jobs", "j", 4, "Parallel file uploads for -r (1-32; use 1 for sequential uploads)")
 	return cmd
 }
 
@@ -206,7 +212,23 @@ func downloadCommand() *cobra.Command {
 				fmt.Fprintf(d.Stderr, "[colab] Downloaded directory '%s' (%d file(s)) to '%s'\n", remote, count, local)
 				return nil
 			}
-			dir := filepath.Dir(local)
+			// Resolve the destination before touching the filesystem: a
+			// LOCAL that is an existing directory (or ends with a separator)
+			// means "put the file inside it under its remote base name",
+			// mirroring contents.DownloadDir's directory-target rules.
+			// Without this the atomic replace below fails with EISDIR.
+			dest := local
+			endsWithSep := strings.HasSuffix(local, "/") || strings.HasSuffix(local, string(filepath.Separator))
+			if endsWithSep {
+				if base := path.Base(remote); base != "." && base != "/" && base != "" {
+					dest = filepath.Join(local, base)
+				}
+			} else if info, err := os.Stat(local); err == nil && info.IsDir() {
+				if base := path.Base(remote); base != "." && base != "/" && base != "" {
+					dest = filepath.Join(local, base)
+				}
+			}
+			dir := filepath.Dir(dest)
 			if err := os.MkdirAll(dir, 0o700); err != nil {
 				return err
 			}
@@ -226,20 +248,25 @@ func downloadCommand() *cobra.Command {
 				}
 				return exitf(1, "[colab] Download failed: %s", logx.Redact(err.Error()))
 			}
+			// Owner-only mode (0600 via MakePrivate) is deliberate: downloads
+			// may hold credentials/datasets from the VM, and this matches
+			// the recursive download path (contents downloadSingleFromTemp
+			// chmods 0600). It is not a general-purpose "files should be
+			// private" stance — just the existing security posture for
+			// data-plane transfers, preserved here.
 			if err := platform.MakePrivate(tmpPath); err != nil {
 				return err
 			}
-			if runtime.GOOS == "windows" {
-				// Windows cannot rename over an existing destination.
-				_ = os.Remove(local)
-			}
-			if err := os.Rename(tmpPath, local); err != nil {
+			// Shared atomic replace (SEC-07): on Windows this is a
+			// MoveFileEx(REPLACE_EXISTING) — the destination is never
+			// pre-deleted, so a crash cannot leave it missing.
+			if err := platform.ReplaceAtomic(tmpPath, dest); err != nil {
 				return err
 			}
 			writeEvent(d, session, "file_operation", map[string]any{
-				"op": "download", "remote": remote, "local": local,
+				"op": "download", "remote": remote, "local": dest,
 			})
-			fmt.Fprintf(d.Stderr, "[colab] Downloaded '%s' to '%s'\n", remote, local)
+			fmt.Fprintf(d.Stderr, "[colab] Downloaded '%s' to '%s'\n", remote, dest)
 			return nil
 		},
 	}

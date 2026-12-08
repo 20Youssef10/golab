@@ -102,23 +102,30 @@ const (
 // diagnostic can never inherit a long/hanging CLI wait.
 const gcloudProbeTimeout = 1200 * time.Millisecond
 
-// GCloudRunner is the read-only command seam used by the quota-project probe.
-// Callers pass the fixed args below; DefaultGCloudRunner deliberately ignores
-// them and runs only `config get-value quota/project` so no mutation verb can
-// reach gcloud even if a caller supplies one.
+// GCloudRunner is the read-only command seam used by the quota-project and
+// GCP-project probes. Callers pass fixed argv; DefaultGCloudRunner only
+// executes allowlisted read-only prefixes and ignores everything else, so
+// no mutation verb can reach gcloud through the default.
 type GCloudRunner func(ctx context.Context, args ...string) (string, error)
 
-// DefaultGCloudRunner performs the short-bounded, read-only gcloud config
-// probe. A missing gcloud binary is a normal "no signal" outcome, not an error
-// worth surfacing as a failed check.
-func DefaultGCloudRunner(ctx context.Context, _ ...string) (string, error) {
+// DefaultGCloudRunner performs the short-bounded gcloud probe. Read-only
+// allowlisted argv (config get-value, auth list, projects describe,
+// services list) is honoured as supplied by golab's own fixed callers;
+// anything else — in particular any mutation verb — is ignored and the
+// historical quota/project probe runs instead, so no caller can smuggle a
+// mutation through this default. A missing gcloud binary is a normal "no
+// signal" outcome, not an error worth surfacing as a failed check.
+func DefaultGCloudRunner(ctx context.Context, args ...string) (string, error) {
 	path, err := exec.LookPath("gcloud")
 	if err != nil {
 		return "", err
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, gcloudProbeTimeout)
 	defer cancel()
-	out, err := exec.CommandContext(probeCtx, path, "config", "get-value", "quota/project").CombinedOutput()
+	if !isReadOnlyGCloudArgs(args) {
+		args = []string{"config", "get-value", "quota/project"}
+	}
+	out, err := exec.CommandContext(probeCtx, path, args...).CombinedOutput()
 	return string(out), err
 }
 
@@ -230,7 +237,11 @@ func InspectPrerequisites(ctx context.Context, cfg PrerequisiteConfig) Prerequis
 		mode = strings.ToLower(strings.TrimSpace(getenv(scopesEnv)))
 	}
 	if provider == "oauth2" && mode == "minimal" {
-		p.ReconsentHint = "OAuth2 scope mode is minimal (changed from the default full); re-consent may be required for the Public API — re-run 'golab auth' if calls return 401/403"
+		// BUG-10: 'golab auth' is the in-VM command (it injects credentials
+		// into a running VM); it is NOT host sign-in and must never be
+		// suggested here. Host re-consent is: logout, then sign in again
+		// with the full scope set on the next authenticated command.
+		p.ReconsentHint = "OAuth2 scope mode is minimal (changed from the default full); re-consent may be required for the Public API — run 'golab logout' and sign in again with --scopes=full if calls return 401/403"
 	}
 	return p
 }

@@ -1,6 +1,6 @@
 # golab safety reference
 
-Load this before billable, destructive, non-interactive, credential-adjacent or human-gated work. Facts are from `docs/USAGE.md`, `docs/ADR-001`, `docs/MIGRATION.md`, `docs/CONFORMANCE.md` §6 and `AGENTS.md` in the v0.2.0 tree.
+Load this before billable, destructive, non-interactive, credential-adjacent or human-gated work. Facts are from `docs/USAGE.md`, `docs/ADR-001`, `docs/MIGRATION.md`, `docs/CONFORMANCE.md` §6 and `AGENTS.md` for the current tree; re-check flags with `golab --help` on the installed binary.
 
 ## Spend checklist (run in order)
 
@@ -48,4 +48,4 @@ Load this before billable, destructive, non-interactive, credential-adjacent or 
 
 ## Environment knobs worth knowing
 
-`COLAB_AUTH` (`oauth2`/`adc`), `COLAB_SCOPES` (`full` default; `minimal` cannot mount Drive), `COLAB_OUTPUT` (`text`), `COLAB_ASSUME_YES`, `COLAB_DEBUG`, `COLAB_CLI_PUBLIC_API`, `GOLAB_SESSION`, `GOLAB_BUDGET_PROFILE`, `GOLAB_BUDGET_FILE`, `GOLAB_TRACE`, `GOLAB_TRACE_UNSAFE_BODIES`, `COLAB_CONFIG_DIR`, `COLAB_SESSIONS_FILE`, `COLAB_CLI_REQUEST_TIMEOUT`, `NO_COLOR`, `VISUAL`/`EDITOR`, `TMPDIR`/Termux `PREFIX`. A globally installed Python `colab` can shadow the binary — verify with `golab version` when reproducing a report.
+`COLAB_AUTH` (`oauth2`/`adc`), `COLAB_SCOPES` (`full` default; `minimal` cannot mount Drive), `COLAB_OUTPUT` (`text`), `COLAB_ASSUME_YES`, `COLAB_DEBUG`, `COLAB_CLI_PUBLIC_API`, `GOLAB_ACCOUNT` (named account profile, see `golab account`), `GOLAB_SESSION`, `GOLAB_BUDGET_PROFILE`, `GOLAB_BUDGET_FILE`, `GOLAB_TRACE`, `GOLAB_TRACE_UNSAFE_BODIES`, `COLAB_CONFIG_DIR`, `COLAB_SESSIONS_FILE`, `COLAB_CLI_REQUEST_TIMEOUT`, `NO_COLOR`, `VISUAL`/`EDITOR`, `TMPDIR`/Termux `PREFIX`. A globally installed Python `colab` can shadow the binary — verify with `golab version` when reproducing a report.

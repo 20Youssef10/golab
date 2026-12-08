@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-Install golab and golab-mcp on Windows from a verified signed release.
+Install golab (including `golab mcp`) on Windows from a verified signed release.
 .DESCRIPTION
 Uses only PowerShell/.NET built-ins: Invoke-WebRequest to download over HTTPS,
 Get-FileHash for the checksum gate, Expand-Archive for the signed .zip release
@@ -30,6 +30,12 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+
+# SEC-03: floor TLS at 1.2 for every download. Windows PowerShell 5.1 defaults
+# to older protocols on some systems; on PowerShell 7/.NET this assignment is
+# a harmless no-op, and the guard keeps any platform that rejects it safe.
+try { [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12 } catch { }
+
 $owner = '20Youssef10'
 $repo = 'golab'
 $issuer = 'https://token.actions.githubusercontent.com'
@@ -152,7 +158,9 @@ function Verify-Release {
     foreach ($line in Get-Content -LiteralPath $ChecksumPath) {
         $parts = $line.Trim() -split '\s+'
         if ($parts.Length -ge 2 -and ($parts[1] -eq $name -or $parts[1] -eq "*$name")) {
-            $expected = $parts[0].ToLowerInvariant().TrimStart('s','h','a','2','5','6',':')
+            # Exact prefix strip only: TrimStart(char[]) would also strip
+            # leading hex digits (2/5/6/a) from digests such as 2e9f08f5...
+            $expected = ($parts[0].Trim() -replace '^sha256:', '').Trim().ToLowerInvariant()
             break
         }
     }
@@ -198,6 +206,13 @@ function Expand-TarGz {
                 $size = 0
                 if ($sizeField -match '^[0-7]+$') { $size = [Convert]::ToInt64($sizeField, 8) }
                 $type = [char]$header[156]
+                # USTAR prefix field (offset 345, 155 bytes) carries the first
+                # part of long names: join it unless this is a GNU longname
+                # ('L') or pax header ('x'/'g'), which stay rejected below.
+                $prefix = [System.Text.Encoding]::UTF8.GetString($header, 345, 155).TrimEnd([char]0)
+                if (-not [string]::IsNullOrEmpty($prefix) -and $type -ne 'L' -and $type -ne 'x' -and $type -ne 'g') {
+                    $name = "$prefix/$name"
+                }
 
                 $allowed = $false
                 foreach ($prefix in $AllowedPrefixes) {
@@ -238,7 +253,16 @@ if ($VerifyOnly) {
     if ([string]::IsNullOrEmpty($Artifact) -or [string]::IsNullOrEmpty($Bundle) -or [string]::IsNullOrEmpty($Checksums)) {
         throw '-VerifyOnly requires -Artifact, -Bundle and -Checksums'
     }
-    Verify-Release -ArtifactPath $Artifact -BundlePath $Bundle -ChecksumPath $Checksums -TempDir ([System.IO.Path]::GetTempPath())
+    # SEC-03: verify inside a unique GUID subdir of %TEMP% (never the shared
+    # root, where a bootstrapped cosign.exe could be pre-planted) and always
+    # remove it, even when verification throws.
+    $verifyTmp = Join-Path ([System.IO.Path]::GetTempPath()) ("golab-verify-" + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $verifyTmp | Out-Null
+    try {
+        Verify-Release -ArtifactPath $Artifact -BundlePath $Bundle -ChecksumPath $Checksums -TempDir $verifyTmp
+    } finally {
+        Remove-Item -Recurse -Force -LiteralPath $verifyTmp -ErrorAction SilentlyContinue
+    }
     exit 0
 }
 
@@ -278,7 +302,9 @@ try {
     $zip = [System.IO.Compression.ZipFile]::OpenRead($artifactPath)
     try {
         foreach ($entry in $zip.Entries) {
-            if ($entry.FullName -notin @('golab.exe', 'golab-mcp.exe', 'golab-skills.tar.gz')) {
+            # Match install.sh + .goreleaser.yaml: the signed zip also carries
+            # the licence/readme files alongside the binary and skills bundle.
+            if ($entry.FullName -notin @('golab.exe', 'golab-skills.tar.gz', 'LICENSE', 'NOTICE', 'README.md', 'CHANGELOG.md')) {
                 throw "unexpected member in archive: $($entry.FullName)"
             }
             if ($entry.FullName -match '(^|/)\.\.' -or [System.IO.Path]::IsPathRooted($entry.FullName)) {
@@ -289,17 +315,17 @@ try {
     Expand-Archive -LiteralPath $artifactPath -DestinationPath $tmp -Force
 
     New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
-    foreach ($binary in @('golab.exe', 'golab-mcp.exe')) {
-        $source = Join-Path $tmp $binary
-        if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { throw "verified archive has no $binary" }
-        Copy-Item -LiteralPath $source -Destination (Join-Path $InstallDir $binary) -Force
-        $installed = Join-Path $InstallDir $binary
-        if (-not (Test-Path -LiteralPath $installed -PathType Leaf)) { throw "failed to install $binary" }
-        # Smoke test the installed bytes (no downloaded text is executed).
-        & $installed --help 2>&1 | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw "$binary --help failed after install" }
-    }
-    Write-Host "install: installed golab and golab-mcp $ver to $InstallDir"
+    $source = Join-Path $tmp 'golab.exe'
+    if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { throw 'verified archive has no golab.exe' }
+    Copy-Item -LiteralPath $source -Destination (Join-Path $InstallDir 'golab.exe') -Force
+    $installed = Join-Path $InstallDir 'golab.exe'
+    if (-not (Test-Path -LiteralPath $installed -PathType Leaf)) { throw 'failed to install golab.exe' }
+    # Smoke test the installed bytes (no downloaded text is executed).
+    & $installed --help 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'golab.exe --help failed after install' }
+    & $installed mcp --help 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'golab.exe mcp --help failed after install' }
+    Write-Host "install: installed golab $ver to $InstallDir"
 
     if (-not $NoSkills) {
         $skillsBundle = Join-Path $tmp 'golab-skills.tar.gz'

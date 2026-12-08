@@ -170,7 +170,7 @@ func TestHandshakeErrorNeverContainsProxyToken(t *testing.T) {
 
 func TestBuildWSURL(t *testing.T) {
 	got := BuildWSURL("https://abc.colab.googleusercontent.com", logx.NewSecret("TOK"), ModeCmd, "colab-go/0.0.1-dev")
-	want := "wss://abc.colab.googleusercontent.com/colab/ssh?colab-runtime-proxy-token=TOK&colab-client-agent=colab-go/0.0.1-dev&colab-client-agent=ssh-mode-cmd"
+	want := "wss://abc.colab.googleusercontent.com/colab/ssh?colab-runtime-proxy-token=TOK&colab-client-agent=colab-go%2F0.0.1-dev&colab-client-agent=ssh-mode-cmd"
 	if got != want {
 		t.Fatalf("BuildWSURL = %q; want %q", got, want)
 	}

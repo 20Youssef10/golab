@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"path"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/20Youssef10/golab/internal/logx"
@@ -166,7 +167,17 @@ type Client interface {
 
 	// UploadDir recursively uploads a local directory tree, preserving empty
 	// directories and skipping local symlinks; it returns the file count.
+	// It uploads sequentially (jobs=1 semantics; see UploadDirJobs).
 	UploadDir(ctx context.Context, localDir, remoteDir string) (int, error)
+
+	// UploadDirJobs is UploadDir with bounded-concurrency file uploads.
+	// jobs <= 1 keeps sequential upload order (directory creation is
+	// de-duplicated within a single UploadDir/UploadDirJobs call).
+	// With jobs > 1 directories are still created sequentially first;
+	// files then upload through a worker pool where the first failure
+	// stops new work from starting (in-flight uploads finish or are
+	// cancelled) and is returned with the count completed so far.
+	UploadDirJobs(ctx context.Context, localDir, remoteDir string, jobs int) (int, error)
 
 	// DownloadDir recursively downloads a remote directory tree into a local
 	// directory (including empty directories), or downloads a single remote file
@@ -199,13 +210,28 @@ func (e *TransportError) Error() string { return fmt.Sprintf("contents: %s: requ
 func (e *TransportError) Unwrap() error { return e.Err }
 
 type client struct {
+	// mu guards base and token: refreshTokenForChunk rewrites them while
+	// concurrent transfers read them in send. Sharing one client across
+	// concurrent uploads/downloads is supported only with this lock held
+	// on every access to those two fields.
+	mu              sync.RWMutex
 	base            string
 	token           logx.Secret
 	http            *http.Client
 	log             *slog.Logger
 	refreshToken    TokenRefresher
-	maxRequestBytes int // tests may lower this to exercise chunking
-	maxDepth        int // tests may lower this to exercise the depth guard
+	maxRequestBytes int           // tests may lower this to exercise chunking
+	maxDepth        int           // tests may lower this to exercise the depth guard
+	requestTimeout  time.Duration // per-request budget; tests may lower it
+}
+
+// reqTimeout returns the per-request budget, falling back to the package
+// default for a zero-value client.
+func (c *client) reqTimeout() time.Duration {
+	if c.requestTimeout > 0 {
+		return c.requestTimeout
+	}
+	return requestTimeout
 }
 
 // New validates cfg and returns a ready client. A nil HTTPClient gets one with
@@ -236,6 +262,7 @@ func New(cfg Config) (Client, error) {
 		refreshToken:    cfg.RefreshToken,
 		maxRequestBytes: MaxRequestBytes,
 		maxDepth:        MaxRecursionDepth,
+		requestTimeout:  requestTimeout,
 	}, nil
 }
 
@@ -246,7 +273,7 @@ func (c *client) List(ctx context.Context, remotePath string) (*Model, error) {
 // getModel fetches a model, optionally asking for content. It is shared by
 // List, the recursive walk and upload-size verification.
 func (c *client) getModel(ctx context.Context, remotePath string, withContent bool) (*Model, error) {
-	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	ctx, cancel := context.WithTimeout(ctx, c.reqTimeout())
 	defer cancel()
 	var extra url.Values
 	if withContent {
@@ -265,7 +292,7 @@ func (c *client) Read(ctx context.Context, remotePath string) (*Model, error) {
 }
 
 func (c *client) ReadStream(ctx context.Context, remotePath string, dst io.Writer) (*Model, error) {
-	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	ctx, cancel := context.WithTimeout(ctx, c.reqTimeout())
 	defer cancel()
 	resp, err := c.send(ctx, "read", http.MethodGet, remotePath,
 		url.Values{"content": {"1"}}, nil)
@@ -284,7 +311,7 @@ func (c *client) ReadStream(ctx context.Context, remotePath string, dst io.Write
 }
 
 func (c *client) Delete(ctx context.Context, remotePath string) error {
-	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	ctx, cancel := context.WithTimeout(ctx, c.reqTimeout())
 	defer cancel()
 	resp, err := c.send(ctx, "delete", http.MethodDelete, remotePath, nil, nil)
 	if err != nil {
@@ -451,6 +478,8 @@ func (c *client) refreshTokenForChunk(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if info.Token.Reveal() != "" {
 		c.token = info.Token
 	}
@@ -601,14 +630,21 @@ func (c *client) putChunk(ctx context.Context, remotePath string, data []byte, c
 // and percent-encoded segment by segment, and the only credential is the
 // colab-runtime-proxy-token query parameter. authuser=0 is always present.
 func (c *client) send(ctx context.Context, op, method, remotePath string, extra url.Values, body io.Reader) (*http.Response, error) {
+	// Snapshot token and base under the read lock so a concurrent token
+	// refresh (which rewrites both) cannot race this request or pair a
+	// new token with a stale base.
+	c.mu.RLock()
+	token := c.token
+	base := c.base
+	c.mu.RUnlock()
 	q := url.Values{
 		"authuser":                  {"0"},
-		"colab-runtime-proxy-token": {c.token.Reveal()},
+		"colab-runtime-proxy-token": {token.Reveal()},
 	}
 	for key, values := range extra {
 		q[key] = append([]string(nil), values...)
 	}
-	target := c.base + "/api/contents/" + encodeRemotePath(remotePath) + "?" + q.Encode()
+	target := base + "/api/contents/" + encodeRemotePath(remotePath) + "?" + q.Encode()
 
 	req, err := http.NewRequestWithContext(ctx, method, target, body)
 	if err != nil {
@@ -908,5 +944,11 @@ func applyTransportDefaults(t *http.Transport) {
 	}
 	if t.ExpectContinueTimeout == 0 {
 		t.ExpectContinueTimeout = time.Second
+	}
+	// Recursive uploads default to four workers in the CLI. Keep enough
+	// idle connections for those workers to reuse instead of forcing the
+	// transport's smaller default pool to churn connections.
+	if t.MaxIdleConnsPerHost == 0 {
+		t.MaxIdleConnsPerHost = 4
 	}
 }

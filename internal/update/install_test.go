@@ -340,7 +340,7 @@ func TestReplaceBinaryUnix(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := replaceBinary(target, []byte("new"), "linux", 0o755); err != nil {
+	if err := replaceBinary(target, []byte("new"), 0o755); err != nil {
 		t.Fatalf("replaceBinary: %v", err)
 	}
 	got, err := os.ReadFile(target)
@@ -362,7 +362,7 @@ func TestReplaceBinaryWindows(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := replaceBinary(target, []byte("new"), "windows", 0o755); err != nil {
+	if err := replaceBinary(target, []byte("new"), 0o755); err != nil {
 		t.Fatalf("replaceBinary: %v", err)
 	}
 	got, err := os.ReadFile(target)
@@ -434,7 +434,7 @@ func TestReplaceBinarySyncsAroundRename(t *testing.T) {
 			}
 			t.Cleanup(func() { syncFile = prev })
 
-			if err := replaceBinary(target, payload, goos, 0o755); err != nil {
+			if err := replaceBinary(target, payload, 0o755); err != nil {
 				t.Fatalf("replaceBinary: %v", err)
 			}
 			if !tmpHadFullPayload {
@@ -479,7 +479,7 @@ func TestReplaceBinaryReportsTempSyncError(t *testing.T) {
 	}
 	t.Cleanup(func() { syncFile = prev })
 
-	err := replaceBinary(target, []byte("new"), "linux", 0o755)
+	err := replaceBinary(target, []byte("new"), 0o755)
 	if err == nil || !strings.Contains(err.Error(), "sync update temp file") {
 		t.Fatalf("replaceBinary error = %v, want a sync update temp file error", err)
 	}

@@ -3,6 +3,7 @@ package render
 import (
 	"bytes"
 	"encoding/base64"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -154,5 +155,41 @@ func TestRenderAll(t *testing.T) {
 	}
 	if stdout.String() != "one\nthree\n" || stderr.String() != "two\n" {
 		t.Errorf("stdout=%q stderr=%q", stdout.String(), stderr.String())
+	}
+}
+
+// F-04 regression: RenderAll's streaming sanitiser must strip untrusted OSC
+// from kernel text while passing the locally generated Kitty image escape
+// through untouched. Previously the image sequence was written into the
+// SanitizeWriter and silently dropped.
+func TestRenderAllImageNotStrippedBySanitizer(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	cfg := Config{Image: ImageConfig{
+		IsTTY:      func() bool { return true },
+		Env:        func(string) string { return "" },
+		TargetPath: filepath.Join(t.TempDir(), "p.png"),
+		Stderr:     &bytes.Buffer{},
+	}}
+	outs := []Output{
+		{Type: "stream", Name: "stdout", Text: "pre" + esc("]52;c;eA==\x07") + "post\n"},
+		{Type: "display_data", Data: map[string]any{
+			"image/png": base64.StdEncoding.EncodeToString([]byte("pngbytes")),
+		}},
+	}
+	if err := RenderAll(&stdout, &stderr, outs, cfg); err != nil {
+		t.Fatal(err)
+	}
+	got := stdout.String()
+	if !strings.Contains(got, "_Ga=T,f=100;") {
+		t.Errorf("kitty image escape stripped by SanitizeWriter: %q", got)
+	}
+	if !strings.Contains(got, base64.StdEncoding.EncodeToString([]byte("pngbytes"))) {
+		t.Errorf("kitty payload missing: %q", got)
+	}
+	if strings.Contains(got, "52;c") {
+		t.Errorf("untrusted OSC survived sanitisation: %q", got)
+	}
+	if !strings.Contains(got, "prepost") {
+		t.Errorf("sanitised stream text missing: %q", got)
 	}
 }

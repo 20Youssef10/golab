@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/20Youssef10/golab/internal/history"
 	"github.com/20Youssef10/golab/internal/nb"
@@ -205,5 +206,76 @@ func TestRunJSONWithNotebook(t *testing.T) {
 		if !strings.Contains(e.Code, `os.environ["A"] = "1"`) {
 			t.Fatalf("--env not re-applied: %q", e.Code)
 		}
+	}
+}
+
+// H-02 (AUDIT-05): `run --json` must emit a synthetic error CellResult when
+// executeTracked fails client-side (here: idle timeout), exactly like
+// `exec --json` (upstream tests/test_exec_json.py::
+// test_exec_json_reports_client_side_failure). Previously run emitted no
+// record at all for the failed cell.
+func TestRunJSONTimeoutEmitsSyntheticErrorRecord(t *testing.T) {
+	h := newHarness(t)
+	h.kernel.Script(fakekernel.Status("idle"), fakekernel.Reply("ok", nil)) // /content prelude
+	h.kernel.Script(fakekernel.Step{Delay: 500 * time.Millisecond, MsgType: "status", Content: map[string]any{"execution_state": "idle"}})
+	script := writeRunParityScript(t, "print('slow')\n")
+
+	if code := h.run(t, "", "run", "--json", "--timeout", "0.01", script); code != 1 {
+		t.Fatalf("exit=%d stderr=%q", code, h.stderr.String())
+	}
+	records := jsonRecords(t, h.stdout.String())
+	if len(records) != 1 {
+		t.Fatalf("records = %d: %q", len(records), h.stdout.String())
+	}
+	if records[0]["status"] != "error" {
+		t.Fatalf("record = %v, want status error", records[0])
+	}
+	errObj, ok := records[0]["error"].(map[string]any)
+	if !ok || errObj["ename"] == "" || errObj["evalue"] == "" {
+		t.Fatalf("error = %v", records[0]["error"])
+	}
+}
+
+// H-02: the notebook path must emit the synthetic error record for the
+// failing cell too, carrying that cell's index/id.
+func TestRunJSONNotebookTimeoutEmitsSyntheticErrorRecord(t *testing.T) {
+	h := newHarness(t)
+	h.kernel.Script(fakekernel.Status("idle"), fakekernel.Reply("ok", nil)) // /content prelude
+	h.kernel.Script(fakekernel.Step{Delay: 500 * time.Millisecond, MsgType: "status", Content: map[string]any{"execution_state": "idle"}})
+
+	c1 := nb.NewCodeCell("slow()")
+	c1.ID = "cell-slow"
+	path, _ := writeRunNotebook(t, ".ipynb", c1)
+	if code := h.run(t, "", "run", "--json", "--timeout", "0.01", path); code != 1 {
+		t.Fatalf("exit=%d stderr=%q", code, h.stderr.String())
+	}
+	records := jsonRecords(t, h.stdout.String())
+	if len(records) != 1 {
+		t.Fatalf("records = %d: %q", len(records), h.stdout.String())
+	}
+	if records[0]["status"] != "error" || records[0]["cell_id"] != "cell-slow" {
+		t.Fatalf("record = %v", records[0])
+	}
+}
+
+// H-02: script mode must warn when the live output window evicts earlier
+// outputs, exactly like notebook mode and `exec` (warnTruncated). The fake
+// kernel streams more outputs than the 1024-entry accumulator window.
+func TestRunScriptWarnsOnTruncatedOutputs(t *testing.T) {
+	h := newHarness(t)
+	h.kernel.Script(fakekernel.Status("idle"), fakekernel.Reply("ok", nil)) // /content prelude
+	steps := make([]fakekernel.Step, 0, 1032)
+	for i := 0; i < 1030; i++ {
+		steps = append(steps, fakekernel.Stream("stdout", "x\n"))
+	}
+	steps = append(steps, fakekernel.Status("idle"), fakekernel.Reply("ok", nil))
+	h.kernel.Script(steps...)
+
+	script := writeRunParityScript(t, "for i in range(1030): print('x')\n")
+	if code := h.run(t, "", "run", script); code != 0 {
+		t.Fatalf("exit=%d stderr=%q", code, h.stderr.String())
+	}
+	if !strings.Contains(h.stderr.String(), "earlier output(s) were evicted") {
+		t.Fatalf("stderr lacks the truncation warning: %q", h.stderr.String())
 	}
 }

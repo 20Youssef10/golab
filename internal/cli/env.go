@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -19,6 +18,7 @@ import (
 	"github.com/20Youssef10/golab/internal/contents"
 	"github.com/20Youssef10/golab/internal/envlock"
 	"github.com/20Youssef10/golab/internal/logx"
+	"github.com/20Youssef10/golab/internal/platform"
 	"github.com/20Youssef10/golab/internal/runtime"
 	"github.com/20Youssef10/golab/internal/state"
 	"github.com/20Youssef10/golab/internal/version"
@@ -87,33 +87,14 @@ func envFreezeCommand() *cobra.Command {
 	return cmd
 }
 
-// writeLockfile persists a lockfile atomically with owner-only permissions.
+// writeLockfile persists a lockfile atomically with owner-only permissions
+// via the shared atomic-write helper (SEC-07), so overwriting an existing
+// lockfile works on Windows too.
 func writeLockfile(ctx context.Context, path string, data []byte) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(filepath.Dir(path), ".golab-envlock-*")
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	defer func() { _ = os.Remove(tmp) }()
-	if err := f.Chmod(0o600); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return platform.WriteFileAtomic(path, data, 0o600)
 }
 
 func parseProbeOutputs(outs []runtime.Output) (*envlock.Lockfile, error) {

@@ -3,6 +3,7 @@ package repl
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -39,8 +40,20 @@ type ttyFrontend struct {
 	restoreOnce sync.Once
 	// prevLines is the number of terminal lines the previous redraw occupied.
 	// It lets a shrinking multi-line buffer move the cursor back to the prompt
-	// before clearing, instead of leaving stale lines on screen.
+	// before clearing, instead of leaving stale lines on screen. Guarded by
+	// prevMu: redraws run on the editor goroutine, resets also happen on the
+	// Run loop (after execution finishes).
+	prevMu    sync.Mutex
 	prevLines int
+}
+
+// resetPrevLines forgets the previous redraw's line count. Called when the
+// editor clears its buffer on submit/interrupt and after execution finishes,
+// so the next prompt's first redraw does not cursor up over prior output.
+func (f *ttyFrontend) resetPrevLines() {
+	f.prevMu.Lock()
+	f.prevLines = 0
+	f.prevMu.Unlock()
 }
 
 // NewTTY builds an interactive frontend. Raw mode is only armed when stdin is
@@ -92,6 +105,7 @@ func (f *ttyFrontend) Run(ctx context.Context, k Kernel) error {
 		r:      f.in,
 		raw:    f.rawEnabled,
 		redraw: f.makeRedraw(color),
+		reset:  f.resetPrevLines,
 	}
 	// Persistence is tied to real interactive raw mode; tests and piped
 	// frontends never touch the user's history file.
@@ -170,6 +184,7 @@ func (f *ttyFrontend) Run(ctx context.Context, k Kernel) error {
 		case res := <-execDone:
 			running, execCancel = false, nil
 			fmt.Fprintln(f.out) // upstream prints() so the next prompt starts on a new line
+			f.resetPrevLines()  // F-06: next prompt redraws from a clean slate
 			f.prompt()
 			if res.err != nil {
 				fmt.Fprintf(f.errOut, "Execution failed: %v\n", res.err)
@@ -234,13 +249,18 @@ func (f *ttyFrontend) makeRedraw(color bool) func(string) {
 			shown = HighlightPython(line)
 		}
 		lines := strings.Split(shown, "\n")
-		if f.prevLines > 1 {
-			fmt.Fprintf(f.out, "\x1b[%dA", f.prevLines-1)
+		f.prevMu.Lock()
+		prev := f.prevLines
+		f.prevMu.Unlock()
+		if prev > 1 {
+			fmt.Fprintf(f.out, "\x1b[%dA", prev-1)
 		}
 		// Clear from the prompt line to the end of the screen, then print the
 		// whole buffer. The terminal leaves the cursor after the final rune.
 		fmt.Fprintf(f.out, "\r\x1b[J%s%s", ttyPrompt, shown)
+		f.prevMu.Lock()
 		f.prevLines = len(lines)
+		f.prevMu.Unlock()
 	}
 }
 
@@ -270,6 +290,10 @@ type lineEditor struct {
 	history []string
 	histIdx int
 	redraw  func(string)
+	// reset, when set, fires whenever the buffer is cleared (Enter submit,
+	// Ctrl-C). The frontend uses it to forget the previous redraw's line
+	// count so the next prompt does not erase earlier output (F-06).
+	reset func()
 }
 
 // Events streams editor events on a buffered channel. The channel is closed
@@ -322,6 +346,9 @@ func (e *lineEditor) rawEvents(ctx context.Context, ch chan<- editorEvent) {
 	clear := func() {
 		buf = buf[:0]
 		e.histIdx = len(e.history)
+		if e.reset != nil {
+			e.reset()
+		}
 	}
 	replace := func(s string) {
 		buf = []rune(s)
@@ -429,6 +456,11 @@ func (e *lineEditor) rawEvents(ctx context.Context, ch chan<- editorEvent) {
 					if e.histIdx < len(e.history)-1 {
 						e.histIdx++
 						replace(e.history[e.histIdx])
+					} else {
+						// F-06: application-mode Down tail-resets exactly
+						// like CSI Down above.
+						e.histIdx = len(e.history)
+						replace("")
 					}
 				}
 			}
@@ -469,24 +501,55 @@ func decodeRune(br *bufio.Reader, first byte) rune {
 }
 
 // loadREPLHistory reads the persisted history, keeping at most the newest
-// maxHistoryEntries lines. A missing or unreadable file simply starts empty.
+// maxHistoryEntries entries. A missing or unreadable file simply starts empty.
 func loadREPLHistory() []string {
 	dir, err := platform.HistoryDir()
 	if err != nil {
 		return nil
 	}
 	data, err := os.ReadFile(filepath.Join(dir, "repl_history"))
-	if err != nil {
+	if err != nil || len(data) == 0 {
 		return nil
 	}
-	lines := strings.Split(strings.TrimRight(string(data), "\n"), "\n")
-	if len(lines) == 1 && lines[0] == "" {
-		return nil
+	entries := decodeREPLHistory(data)
+	if len(entries) > maxHistoryEntries {
+		entries = entries[len(entries)-maxHistoryEntries:]
 	}
-	if len(lines) > maxHistoryEntries {
-		lines = lines[len(lines)-maxHistoryEntries:]
+	return entries
+}
+
+// encodeREPLHistory serialises entries as JSON-lines: one JSON string per
+// line, so multi-line entries round-trip instead of flattening into separate
+// single-line entries (F-06).
+func encodeREPLHistory(entries []string) []byte {
+	var b strings.Builder
+	for _, e := range entries {
+		line, err := json.Marshal(e)
+		if err != nil {
+			continue // strings always marshal; defensive only
+		}
+		b.Write(line)
+		b.WriteByte('\n')
 	}
-	return lines
+	return []byte(b.String())
+}
+
+// decodeREPLHistory parses JSON-lines, falling back to the raw line for
+// legacy plain-line files written before JSON-lines encoding.
+func decodeREPLHistory(data []byte) []string {
+	var out []string
+	for _, line := range strings.Split(string(data), "\n") {
+		if line == "" {
+			continue // trailing newline / blank separators carry no entry
+		}
+		var s string
+		if err := json.Unmarshal([]byte(line), &s); err == nil {
+			out = append(out, s)
+			continue
+		}
+		out = append(out, line)
+	}
+	return out
 }
 
 // saveREPLHistory persists the capped history with owner-only permissions.
@@ -501,10 +564,7 @@ func saveREPLHistory(entries []string) {
 		return
 	}
 	path := filepath.Join(dir, "repl_history")
-	tmp := path + ".tmp"
-	data := []byte(strings.Join(entries, "\n") + "\n")
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return
-	}
-	_ = os.Rename(tmp, path)
+	// Shared atomic write: temp + file fsync + Windows-safe replace +
+	// parent-dir fsync, owner-only.
+	_ = platform.WriteFileAtomic(path, encodeREPLHistory(entries), 0o600)
 }

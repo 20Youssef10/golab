@@ -193,6 +193,38 @@ func runErrorReason(d *app.Deps, name string, err error) (string, error) {
 	return "run_failed", err
 }
 
+// emitClientErrorRecord writes the synthetic error record for a client-side
+// cell failure, mirroring `exec --json`: the failure never reached the
+// kernel's outputs, so it is reported in the same per-cell record shape
+// before the original error is returned (H-02).
+func emitClientErrorRecord(cells *agentout.CellWriter, red *execRedactor, index int, cellID *string, err error) error {
+	if cells == nil {
+		return nil
+	}
+	rec := agentout.CellResult{
+		CellIndex: index, CellID: cellID, Status: "error",
+		Data: []agentout.DataItem{}, Images: []string{},
+		Error: &agentout.CellError{
+			EName:     clientErrorEname(err),
+			EValue:    red.Redact(err.Error()),
+			Traceback: "",
+		},
+	}
+	return cells.Emit(rec)
+}
+
+// effectiveTeardownReason maps the reason recorded for a failed run to the
+// reason the deferred teardown actually uses. An --enforce CU breach that
+// surfaced as a transport interruption (timeout/connection lost after the
+// monitor cancelled the context) is a teardown, not a resumable
+// interruption: the allocated VM must be released (H-02).
+func effectiveTeardownReason(reason string, enforcedBreach bool) string {
+	if reason == "transport_interrupted" && enforcedBreach {
+		return "run_failed"
+	}
+	return reason
+}
+
 func teardown(ctx context.Context, d *app.Deps, name string, s state.Session, reason string) {
 	fmt.Fprintf(d.Stderr, "[colab] Stopping session '%s'...\n", name)
 	if fresh, err := d.Store.Get(name); err == nil && fresh.KernelID != "" {
@@ -374,6 +406,12 @@ func runCommand() *cobra.Command {
 			if err := guardBudget(cmd.Context(), d, cmd); err != nil {
 				return err
 			}
+			// H-02: when --max-cu is set, sample ccu-info BEFORE allocating
+			// so an already-breached ceiling refuses (or warns) without
+			// creating a billable VM just to discover the breach at t=0.
+			if err := precheckRunCU(cmd.Context(), d, cmd, maxCU, runEnforce); err != nil {
+				return err
+			}
 
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 			defer stop()
@@ -386,8 +424,13 @@ func runCommand() *cobra.Command {
 			writeEvent(d, name, "session_created", map[string]any{"via": "run"})
 			// Tier 1 item 4: start the bounded in-run CU monitor after the
 			// billable runtime exists, so a breach can interrupt and stop it.
-			monCtx, cuMon, cuErr := startRunCUMonitor(ctx, d, cmd, maxCU, runEnforce)
+			monCtx, cuMon, cuErr := runCUMonitorStarter(ctx, d, cmd, maxCU, runEnforce)
 			if cuErr != nil {
+				// H-02: the billable runtime already exists; tear it down
+				// instead of returning and orphaning it.
+				if !keep {
+					teardown(context.Background(), d, name, s, "run_failed")
+				}
 				return cuErr
 			}
 			if cuMon != nil {
@@ -410,12 +453,11 @@ func runCommand() *cobra.Command {
 			// /content setup cells are not recorded, only user cells.
 			var cells *agentout.CellWriter
 			if jsonOutput {
-				format := "ndjson"
-				if agentout.IsWrapped(d.Stdout) {
-					format = "json"
-				}
-				cells, err = agentout.NewCellWriter(d.Stdout, format)
+				cells, err = newJSONCellWriter(cmd, d)
 				if err != nil {
+					if !keep {
+						teardown(context.Background(), d, name, s, "run_failed")
+					}
 					return mapAgentOutError(err)
 				}
 				defer func() { _ = cells.Close() }()
@@ -423,10 +465,15 @@ func runCommand() *cobra.Command {
 			outputHook := execOutputHook(d, outputImage)
 			exitCode := 0
 			reason := "run_completed"
+			// cellsStarted gates the deferred *_output.ipynb write (H-02):
+			// it is set only after the prelude and lockfile succeed, i.e.
+			// once cell 1 is about to run — mirroring exec, whose deferred
+			// write is registered only after its prelude succeeds.
+			cellsStarted := false
 			defer func() {
 				setRunning(d, &s, nil)
 				_ = kernel.Close()
-				if isNB && notebook != nil {
+				if isNB && notebook != nil && cellsStarted {
 					out := strings.TrimSuffix(script, filepath.Ext(script)) + "_output.ipynb"
 					if err := saveNotebookResult(d, notebook, out); err != nil {
 						if runErr == nil {
@@ -441,11 +488,15 @@ func runCommand() *cobra.Command {
 				// A transport interruption may leave the kernel still working.
 				// Keep the session and Pending for `colab resume`; only Close
 				// the local socket (above), never Shutdown/Unassign/Delete.
-				if reason == "transport_interrupted" {
+				// Exception (H-02): an --enforce CU breach that surfaced as a
+				// transport-style error is an enforced stop, not a resumable
+				// interruption — the allocated VM is released.
+				finalReason := effectiveTeardownReason(reason, cuMon != nil && cuMon.breached.Load())
+				if finalReason == "transport_interrupted" {
 					return
 				}
 				if !keep {
-					teardown(context.Background(), d, name, s, reason)
+					teardown(context.Background(), d, name, s, finalReason)
 				}
 			}()
 
@@ -466,6 +517,7 @@ func runCommand() *cobra.Command {
 					return e
 				}
 			}
+			cellsStarted = true
 
 			if isNB {
 				// One kernel for every cell: state set by an earlier cell is
@@ -500,14 +552,22 @@ func runCommand() *cobra.Command {
 							}
 						},
 					})
+					if err == nil && renderErr != nil {
+						err = renderErr
+					}
 					switch {
 					case err != nil:
+						// H-02: mirror exec --json — emit a synthetic error
+						// record for the failed cell before failing.
+						if jsonOutput {
+							if e := emitClientErrorRecord(cells, red, i, cellID, err); e != nil {
+								reason = "run_failed"
+								return e
+							}
+						}
 						var e error
 						reason, e = runErrorReason(d, name, err)
 						return e
-					case renderErr != nil:
-						reason = "run_failed"
-						return renderErr
 					default:
 						warnTruncated(d, res)
 						if jsonOutput {
@@ -550,15 +610,24 @@ func runCommand() *cobra.Command {
 						}
 					},
 				})
+				if err == nil && renderErr != nil {
+					err = renderErr
+				}
 				switch {
 				case err != nil:
+					// H-02: mirror exec --json — emit a synthetic error
+					// record for the failed cell before failing.
+					if jsonOutput {
+						if e := emitClientErrorRecord(cells, red, 0, nil, err); e != nil {
+							reason = "run_failed"
+							return e
+						}
+					}
 					var e error
 					reason, e = runErrorReason(d, name, err)
 					return e
-				case renderErr != nil:
-					reason = "run_failed"
-					return renderErr
 				default:
+					warnTruncated(d, res)
 					if jsonOutput {
 						rec, buildErr := buildCellRecord(res.Outputs, 0, nil, outputImage, red, d.Stderr)
 						if buildErr != nil {

@@ -9,9 +9,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
+	"io"
+	"net/http"
 	"path/filepath"
+	"sort"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -20,12 +23,18 @@ import (
 	"github.com/20Youssef10/golab/internal/auth"
 	"github.com/20Youssef10/golab/internal/logx"
 	"github.com/20Youssef10/golab/internal/platform"
+	"github.com/20Youssef10/golab/internal/state"
 )
 
 // accountSignIn and accountClearToken are test seams: production runs the real
 // auth flow and token clearing; tests substitute in-memory fakes.
 var accountSignIn = defaultAccountSignIn
 var accountClearToken = defaultAccountClearToken
+
+// accountLookupEmail is the best-effort tokeninfo lookup seam: production
+// builds the named account's provider and reads Profile.Email from
+// tokeninfo; tests substitute fakes. Its result never fails `account add`.
+var accountLookupEmail = defaultAccountLookupEmail
 
 func accountConfigDir(d *app.Deps) (string, error) {
 	if d.ConfigDir != "" {
@@ -92,6 +101,68 @@ func defaultAccountSignIn(ctx context.Context, d *app.Deps, name string) error {
 	return err
 }
 
+// fetchTokenInfoEmail returns the email claim from tokeninfo for a bearer
+// token. The token travels in the Authorization header only; failures
+// carry no token or response body.
+func fetchTokenInfoEmail(ctx context.Context, token string) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, tokenInfoURL, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	client := &http.Client{Timeout: 10 * time.Second, Transport: http.DefaultTransport}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", fmt.Errorf("tokeninfo returned HTTP %d", resp.StatusCode)
+	}
+	var info struct {
+		Email string `json:"email"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&info); err != nil {
+		return "", errors.New("could not parse tokeninfo response")
+	}
+	return strings.TrimSpace(info.Email), nil
+}
+
+// defaultAccountLookupEmail builds the named account's auth provider (the
+// same construction as sign-in), captures its bearer token, and reads the
+// tokeninfo email. Any failure is returned for the caller to ignore
+// best-effort.
+func defaultAccountLookupEmail(ctx context.Context, d *app.Deps, name string) (string, error) {
+	dir, err := accountConfigDir(d)
+	if err != nil {
+		return "", err
+	}
+	provider, err := auth.New(auth.Config{
+		Provider:              d.Config.AuthProvider,
+		ScopeMode:             d.Config.Scopes,
+		ClientOAuthConfigPath: d.Config.ClientOAuthConfigPath,
+		ConfigDir:             dir,
+		KeyringUser:           account.KeyringUser(name),
+		TokenFileName:         account.TokenFileName(name),
+		Stdin:                 d.Stdin,
+		Stdout:                d.Stdout,
+		Stderr:                d.Stderr,
+		Logger:                d.Log,
+	})
+	if err != nil {
+		return "", err
+	}
+	client, err := provider.HTTPClient(ctx, d.Config.Scopes.Scopes())
+	if err != nil {
+		return "", err
+	}
+	token, err := captureBearerToken(ctx, client)
+	if err != nil {
+		return "", err
+	}
+	return fetchTokenInfoEmail(ctx, token)
+}
+
 func defaultAccountClearToken(ctx context.Context, d *app.Deps, name string) error {
 	dir, err := accountConfigDir(d)
 	if err != nil {
@@ -147,6 +218,14 @@ func accountAddCommand() *cobra.Command {
 			if err := accountSignIn(cmd.Context(), d, name); err != nil {
 				return exitf(1, "[colab] Account '%s' was added but sign-in did not complete (%s). Finish the human-only OAuth consent in your own terminal, then run 'golab account use %s'.",
 					name, logx.Redact(err.Error()), name)
+			}
+			// Best-effort Profile.Email from tokeninfo (D14): only when the
+			// caller did not supply --email, and a lookup failure never
+			// fails the add — the profile simply keeps an empty email.
+			if strings.TrimSpace(email) == "" {
+				if em, lErr := accountLookupEmail(cmd.Context(), d, name); lErr == nil && strings.TrimSpace(em) != "" {
+					_ = r.Update(name, func(p *account.Profile) { p.Email = strings.TrimSpace(em) })
+				}
 			}
 			fmt.Fprintf(d.Stderr, "[colab] Account '%s' signed in. Run 'golab account use %s' to make it active.\n", name, name)
 			return nil
@@ -233,6 +312,37 @@ func accountUseCommand() *cobra.Command {
 	}
 }
 
+// warnAccountLocalSessions lists the account's locally tracked sessions and
+// warns that their remote VMs were not stopped. Local-only: no control-plane
+// request is made (the account's credentials have just been cleared).
+func warnAccountLocalSessions(d *app.Deps, configDir, name string) {
+	store, err := state.NewStore(filepath.Join(configDir, account.SessionsFileName(name)))
+	if err != nil {
+		return
+	}
+	sessions, err := store.List()
+	if err != nil || len(sessions) == 0 {
+		return
+	}
+	names := make([]string, 0, len(sessions))
+	for n := range sessions {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	fmt.Fprintf(d.Stderr, "[colab] Warning: account '%s' still has %d local session(s) (%s); their remote VMs were not stopped and may be orphaned on the previous account.\n",
+		name, len(names), strings.Join(names, ", "))
+}
+
+// accountHistoryBase returns the shared history base directory for cleanup:
+// when the account being removed is the active one, d.HistoryDir already
+// points at history/<name>/, so its parent is the base.
+func accountHistoryBase(d *app.Deps, name string) string {
+	if name != account.DefaultName && currentAccountName(d) == name {
+		return filepath.Dir(d.HistoryDir)
+	}
+	return d.HistoryDir
+}
+
 func accountRemoveCommand() *cobra.Command {
 	var force bool
 	cmd := &cobra.Command{
@@ -249,6 +359,34 @@ func accountRemoveCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			// Pre-validate (same outcomes as Registry.Remove) BEFORE touching
+			// any credential, so a refused removal never clears a token.
+			if _, err := r.Get(name); err != nil {
+				if errors.Is(err, account.ErrNotFound) {
+					return usagef("[colab] account remove: %s", logx.Redact(err.Error()))
+				}
+				return err
+			}
+			if active, err := r.Active(); err == nil && active == name && !force {
+				return usagef("[colab] Account '%s' is active. Re-run with --force to remove it.", name)
+			}
+			if profiles, err := r.List(); err == nil && len(profiles) <= 1 {
+				return usagef("[colab] Refusing to remove the last account.")
+			}
+			// 1. Clear the token FIRST (H-07): if this fails the profile —
+			// the only pointer to the account's credentials — stays intact.
+			if err := accountClearToken(cmd.Context(), d, name); err != nil {
+				return exitf(1, "[colab] Account '%s' was not removed because its token could not be cleared: %s", name, logx.Redact(err.Error()))
+			}
+			dir, err := accountConfigDir(d)
+			if err != nil {
+				return err
+			}
+			// 2. Warn about still-tracked local sessions. Remote VMs are
+			// deliberately NOT stopped here (removal is a local credential
+			// operation); the warning makes the orphan risk explicit.
+			warnAccountLocalSessions(d, dir, name)
+			// 3. Remove the profile.
 			switch err := r.Remove(name, force); {
 			case errors.Is(err, account.ErrActive):
 				return usagef("[colab] Account '%s' is active. Re-run with --force to remove it.", name)
@@ -259,19 +397,10 @@ func accountRemoveCommand() *cobra.Command {
 			case err != nil:
 				return err
 			}
-			if err := accountClearToken(cmd.Context(), d, name); err != nil {
-				return exitf(1, "[colab] Account '%s' was removed but its token could not be cleared: %s", name, logx.Redact(err.Error()))
-			}
-			if name != account.DefaultName {
-				dir, err := accountConfigDir(d)
-				if err != nil {
-					return err
-				}
-				store := filepath.Join(dir, account.SessionsFileName(name))
-				if err := os.Remove(store); err != nil && !errors.Is(err, os.ErrNotExist) {
-					return exitf(1, "[colab] Account '%s' was removed but its session store could not be deleted: %s", name, logx.Redact(err.Error()))
-				}
-				_ = os.Remove(store + ".lock")
+			// 4. Clean isolated local leftovers (session store + .bak/.lock,
+			// settings, token file, per-account history).
+			if err := account.RemoveLocalState(dir, accountHistoryBase(d, name), name); err != nil {
+				return exitf(1, "[colab] Account '%s' was removed but its local state could not be fully deleted: %s", name, logx.Redact(err.Error()))
 			}
 			fmt.Fprintf(d.Stderr, "[colab] Account '%s' removed.\n", name)
 			return nil

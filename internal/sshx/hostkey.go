@@ -264,15 +264,13 @@ func (s *FileHostKeyStore) write(pins map[string]string) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, s.path); err != nil {
+	if err := platform.ReplaceAtomic(tmp, s.path); err != nil {
 		return err
 	}
 	_ = platform.MakePrivate(s.path)
-	// Best effort: some filesystems refuse to fsync a directory handle.
-	if d, err := os.Open(dir); err == nil {
-		_ = d.Sync()
-		_ = d.Close()
-	}
+	// Best effort via the shared parent-dir sync (some filesystems refuse
+	// to fsync a directory handle); errors do not fail the write.
+	_ = platform.SyncParentDir(dir)
 	return nil
 }
 

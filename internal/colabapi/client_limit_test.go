@@ -48,6 +48,34 @@ func TestOversizedResponseRejectedWithoutPartialDecode(t *testing.T) {
 	}
 }
 
+// H-04 (AUDIT-05): HTTP status must be checked before the size cap, so a
+// >1 MiB 502/503 error page surfaces as a retryable *StatusError rather
+// than ErrResponseTooLarge (which callers treat as a plain decode failure
+// and do not retry). No upstream Python test covers this; the Python
+// client has no body limit.
+func TestOversizedErrorStatusIsStatusErrorNotTooLarge(t *testing.T) {
+	for _, code := range []int{http.StatusBadGateway, http.StatusServiceUnavailable} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/html")
+			w.WriteHeader(code)
+			_, _ = w.Write([]byte(strings.Repeat("e", maxResponseSize+4096)))
+		}))
+		c := testWireClient(t, srv)
+		err := c.doRequest(context.Background(), http.MethodGet, c.tunURL("/tun/m/oversized-error", nil), requestOptions{})
+		srv.Close()
+		if errors.Is(err, ErrResponseTooLarge) {
+			t.Fatalf("HTTP %d oversized error = %v, want *StatusError before the size cap", code, err)
+		}
+		var se *StatusError
+		if !errors.As(err, &se) || se.Code != code {
+			t.Fatalf("err = %v (%T), want *StatusError %d", err, err, code)
+		}
+		if !retryableStatus(se.Code) {
+			t.Fatalf("HTTP %d must remain retryable", code)
+		}
+	}
+}
+
 // A normal response must still be decoded exactly as before.
 func TestNormalResponseStillDecodes(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

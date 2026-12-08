@@ -14,9 +14,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/20Youssef10/golab/internal/logx"
+	"github.com/20Youssef10/golab/internal/platform"
 )
 
 var (
@@ -30,7 +32,58 @@ var (
 
 const schema = "golab/bundle/1"
 
-var secretKeyRE = regexp.MustCompile(`(?i)(token|secret|password|passwd|authorization|cookie|verifier|credential|api[_-]?key|private[_-]?key|key)`)
+// isSecretEnvKey reports whether an env key looks credential-bearing. It
+// delegates to logx.IsSensitiveKey for the canonical table, then ALSO
+// applies a suffix/substring secret-shape check: a bare exact-match table
+// is right for log redaction but wrong here, where AWS_SECRET_ACCESS_KEY,
+// GITHUB_TOKEN, OPENAI_API_KEY and MY_PASSWORD must be rejected while
+// ordinary keys containing "key" as a substring (MONKEY_PATCH,
+// PRIMARY_KEY) are not false positives. internal/logx imports only the
+// standard library, so this import cannot cycle (bundle must never import
+// internal/cli).
+func isSecretEnvKey(key string) bool {
+	if logx.IsSensitiveKey(key) {
+		return true
+	}
+	// Segment-wise shape check on separator-delimited parts: a credential
+	// WORD as a whole segment (or an API_KEY-style pair) is secret-shaped,
+	// while MONKEY_PATCH (segment "monkey") and PRIMARY_KEY (segment
+	// "primary") are not.
+	segments := strings.FieldsFunc(strings.ToLower(key), func(r rune) bool {
+		return r == '_' || r == '-' || r == '.'
+	})
+	for i, seg := range segments {
+		switch seg {
+		case "token", "secret", "password", "passwd", "credential", "credentials",
+			"authorization", "authcode", "codeverifier", "assertion", "privatekey":
+			return true
+		case "api", "access", "client", "session", "signing", "master", "encryption":
+			// *_API_KEY / *_ACCESS_KEY-style pairs are credential-shaped.
+			if i+1 < len(segments) && segments[i+1] == "key" {
+				return true
+			}
+		case "apikey", "accesskey", "sessionkey":
+			return true
+		}
+	}
+	return false
+}
+
+// codeHash recomputes the CodeHash digest from recorded file digests using
+// exactly the construction in New, so Verify can fast-fail a manifest whose
+// files were tampered with even if its ID was recomputed to match.
+func codeHash(files []FileRecord) string {
+	sorted := append([]FileRecord(nil), files...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Path < sorted[j].Path })
+	var code strings.Builder
+	for _, r := range sorted {
+		code.WriteString(r.Path)
+		code.WriteByte(0)
+		code.WriteString(r.SHA256)
+		code.WriteByte('\n')
+	}
+	return Hash([]byte(code.String()))
+}
 
 // File is one local input to a bundle. Path must be relative to the bundle
 // root; Content is hashed and never written to the manifest.
@@ -123,16 +176,9 @@ func New(in Input) (*Manifest, error) {
 		records = append(records, FileRecord{Path: filepath.ToSlash(f.Path), SHA256: Hash(f.Content)})
 	}
 	sort.Slice(records, func(i, j int) bool { return records[i].Path < records[j].Path })
-	var code strings.Builder
-	for _, r := range records {
-		code.WriteString(r.Path)
-		code.WriteByte(0)
-		code.WriteString(r.SHA256)
-		code.WriteByte('\n')
-	}
 	envKeys := make([]string, 0, len(in.Env))
 	for k := range in.Env {
-		if secretKeyRE.MatchString(k) {
+		if isSecretEnvKey(k) {
 			return nil, fmt.Errorf("%w: %q (value not reported)", ErrSecretKey, k)
 		}
 		envKeys = append(envKeys, k)
@@ -147,7 +193,7 @@ func New(in Input) (*Manifest, error) {
 	}
 	m := &Manifest{
 		Schema:          schema,
-		CodeHash:        Hash([]byte(code.String())),
+		CodeHash:        codeHash(records),
 		EnvHash:         Hash([]byte(env.String())),
 		Accelerator:     in.Accelerator,
 		Variant:         in.Variant,
@@ -180,7 +226,9 @@ func validatePath(p string) error {
 	return nil
 }
 
-// Verify parses a manifest and recomputes its ID.
+// Verify parses a manifest, recomputes its CodeHash from the recorded
+// files (fast-failing any tampered file digest even when the manifest ID
+// was recomputed to match), and recomputes its ID.
 func Verify(data []byte) (*Manifest, error) {
 	var m Manifest
 	if err := json.Unmarshal(data, &m); err != nil {
@@ -188,6 +236,9 @@ func Verify(data []byte) (*Manifest, error) {
 	}
 	if m.Schema != schema {
 		return nil, fmt.Errorf("bundle: unsupported schema %q", m.Schema)
+	}
+	if got := codeHash(m.Files); got != m.CodeHash {
+		return nil, fmt.Errorf("%w: code_hash recorded %s, recomputed %s", ErrMismatch, m.CodeHash, got)
 	}
 	b, err := json.Marshal(m.canonical())
 	if err != nil {
@@ -265,5 +316,5 @@ func Write(ctx context.Context, path string, m *Manifest) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	return platform.ReplaceAtomic(tmp, path)
 }

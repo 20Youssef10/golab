@@ -170,8 +170,16 @@ func TestADCHardTimeout(t *testing.T) {
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}
+	// Wave-2 goleak: the fake discovery above blocks on ctx.Done(). Pass a
+	// cancellable context and cancel it on return so the helper goroutine
+	// HTTPClient abandons at its hard timeout can exit; with a bare
+	// Background context it would outlive the suite (goleak failure). The
+	// production timeout path still abandons a ctx-ignoring discovery —
+	// see the Wave-2 report for the adc.go follow-up.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
 	start := time.Now()
-	_, err := p.HTTPClient(context.Background(), nil)
+	_, err := p.HTTPClient(ctx, nil)
 	if err == nil {
 		t.Fatal("expected ADC timeout")
 	}

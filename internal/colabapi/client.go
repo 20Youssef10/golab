@@ -16,6 +16,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/oauth2"
+
 	"github.com/20Youssef10/golab/internal/logx"
 )
 
@@ -173,26 +175,63 @@ func cloneClient(base *http.Client, timeout time.Duration) *http.Client {
 	if c.Transport == nil {
 		c.Transport = http.DefaultTransport
 	}
-	if tr, ok := c.Transport.(*http.Transport); ok {
-		tr = tr.Clone()
-		if tr.DialContext == nil {
-			tr.DialContext = (&net.Dialer{Timeout: defaultDialTimeout, KeepAlive: 30 * time.Second}).DialContext
-		}
-		if tr.TLSHandshakeTimeout <= 0 {
-			tr.TLSHandshakeTimeout = 10 * time.Second
-		}
-		if tr.ResponseHeaderTimeout <= 0 {
-			tr.ResponseHeaderTimeout = 30 * time.Second
-		}
-		if tr.IdleConnTimeout <= 0 {
-			tr.IdleConnTimeout = 90 * time.Second
-		}
-		if tr.ExpectContinueTimeout <= 0 {
-			tr.ExpectContinueTimeout = time.Second
-		}
-		c.Transport = tr
-	}
+	c.Transport = cloneRoundTripper(c.Transport)
 	return c
+}
+
+// cloneRoundTripper clones a transport so explicit timeouts can be filled
+// in without mutating the caller's transport. The auth layer wraps its
+// transport in *oauth2.Transport, so that wrapper is copied and its Base
+// cloned instead of being silently skipped (the previous behaviour left a
+// shared, untuned base transport in place). Any other RoundTripper (for
+// example a test fake) is returned unchanged.
+func cloneRoundTripper(rt http.RoundTripper) http.RoundTripper {
+	switch tr := rt.(type) {
+	case *http.Transport:
+		if tr == nil {
+			return tunedDefaultTransport()
+		}
+		cloned := tr.Clone()
+		tuneTransport(cloned)
+		return cloned
+	case *oauth2.Transport:
+		if tr == nil {
+			copied := &oauth2.Transport{}
+			copied.Base = tunedDefaultTransport()
+			return copied
+		}
+		copied := *tr
+		copied.Base = cloneRoundTripper(tr.Base)
+		return &copied
+	case nil:
+		return tunedDefaultTransport()
+	default:
+		return rt
+	}
+}
+
+func tunedDefaultTransport() *http.Transport {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tuneTransport(tr)
+	return tr
+}
+
+func tuneTransport(tr *http.Transport) {
+	if tr.DialContext == nil {
+		tr.DialContext = (&net.Dialer{Timeout: defaultDialTimeout, KeepAlive: 30 * time.Second}).DialContext
+	}
+	if tr.TLSHandshakeTimeout <= 0 {
+		tr.TLSHandshakeTimeout = 10 * time.Second
+	}
+	if tr.ResponseHeaderTimeout <= 0 {
+		tr.ResponseHeaderTimeout = 30 * time.Second
+	}
+	if tr.IdleConnTimeout <= 0 {
+		tr.IdleConnTimeout = 90 * time.Second
+	}
+	if tr.ExpectContinueTimeout <= 0 {
+		tr.ExpectContinueTimeout = time.Second
+	}
 }
 
 // requestOptions carries the per-call wire details.
@@ -240,14 +279,19 @@ func (c *client) doRequest(ctx context.Context, method string, target *url.URL, 
 	if err != nil {
 		return err
 	}
-	if len(raw) > maxResponseSize {
-		return fmt.Errorf("%w: %s %s body exceeds %d bytes", ErrResponseTooLarge, method, target.Path, maxResponseSize)
-	}
+	// HTTP status is classified before the size cap: an oversized 502/503
+	// error page must surface as a retryable *StatusError, not as
+	// ErrResponseTooLarge (which callers do not retry). The body above is
+	// already capped at maxResponseSize+1 bytes read, so an oversized
+	// error body is truncated here as well as in redactBody.
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return &StatusError{
 			Code: resp.StatusCode, Body: redactBody(raw),
 			Method: method, Path: target.Path,
 		}
+	}
+	if len(raw) > maxResponseSize {
+		return fmt.Errorf("%w: %s %s body exceeds %d bytes", ErrResponseTooLarge, method, target.Path, maxResponseSize)
 	}
 	if opts.parse == nil {
 		return nil
@@ -625,10 +669,21 @@ func mapPublicRuntime(r publicRuntime, now time.Time) ListedAssignment {
 		acc = AccelNone
 	}
 	expiresIn := 3600
-	if dt, err := time.Parse(time.RFC3339, r.ConnectionInfo.ExpireTime); err == nil {
-		expiresIn = int(dt.Sub(now).Seconds())
-		if expiresIn < 0 {
-			expiresIn = 0
+	var expireTime string
+	var expiresInSeconds int64
+	if raw := strings.TrimSpace(r.ConnectionInfo.ExpireTime); raw != "" {
+		if dt, err := time.Parse(time.RFC3339, raw); err == nil {
+			expiresIn = int(dt.Sub(now).Seconds())
+			if expiresIn < 0 {
+				expiresIn = 0
+			}
+			// Only a real, future expiry is exposed as remaining
+			// lifetime; a zero/absent/past wire value stays unknown
+			// rather than being fabricated into a duration.
+			if !dt.IsZero() && dt.After(now) {
+				expireTime = raw
+				expiresInSeconds = int64(dt.Sub(now).Seconds())
+			}
 		}
 	}
 	endpoint := r.ConnectionInfo.Endpoint
@@ -636,11 +691,13 @@ func mapPublicRuntime(r publicRuntime, now time.Time) ListedAssignment {
 		endpoint = strings.TrimPrefix(r.Name, "runtimes/")
 	}
 	return ListedAssignment{
-		Accelerator:  acc,
-		Endpoint:     endpoint,
-		RuntimeName:  r.Name,
-		Variant:      variant,
-		MachineShape: shape,
+		Accelerator:      acc,
+		Endpoint:         endpoint,
+		RuntimeName:      r.Name,
+		Variant:          variant,
+		MachineShape:     shape,
+		ExpireTime:       expireTime,
+		ExpiresInSeconds: expiresInSeconds,
 		RuntimeProxyInfo: RuntimeProxyInfo{
 			Token:                 logx.NewSecret(r.ConnectionInfo.Token),
 			TokenExpiresInSeconds: expiresIn,

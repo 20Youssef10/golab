@@ -7,6 +7,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"hash"
+	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -29,6 +31,7 @@ const syncManifestSchema = "golab/sync/1"
 type syncFile struct {
 	Path string // slash-separated relative path
 	Hash string
+	Size int64
 	Mod  time.Time
 }
 
@@ -37,6 +40,34 @@ type syncManifest struct {
 	Session string            `json:"session"`
 	Remote  string            `json:"remote"`
 	Files   map[string]string `json:"files"`
+	// Meta carries the size/last-modified observed when a hash was recorded,
+	// so a later collectRemote can skip re-hashing a remote file whose
+	// metadata is unchanged. Additive within golab/sync/1: manifests
+	// written before Meta existed load with an empty map and simply miss
+	// the pre-check (hashes are always recomputed then).
+	Meta map[string]syncMeta `json:"meta,omitempty"`
+}
+
+// syncMeta is the metadata half of a manifest entry (see syncManifest.Meta).
+type syncMeta struct {
+	Size int64  `json:"size"`
+	Mod  string `json:"mod,omitempty"` // RFC3339Nano; empty = unknown
+}
+
+func (m syncMeta) modTime() (time.Time, bool) {
+	if m.Mod == "" {
+		return time.Time{}, false
+	}
+	t, err := time.Parse(time.RFC3339Nano, m.Mod)
+	return t, err == nil
+}
+
+func metaOf(f syncFile) syncMeta {
+	meta := syncMeta{Size: f.Size}
+	if !f.Mod.IsZero() {
+		meta.Mod = f.Mod.Format(time.RFC3339Nano)
+	}
+	return meta
 }
 
 type syncAction struct {
@@ -71,9 +102,17 @@ func NewSyncCommand() *cobra.Command {
 			if err != nil {
 				return usagef("[colab] sync: remote path: %v", err)
 			}
-			local := filepath.Clean(args[0])
-			if local == "" || local == "." {
+			if strings.TrimSpace(args[0]) == "" {
 				return usagef("[colab] sync: LOCAL must be a directory")
+			}
+			// "." is a perfectly good LOCAL (the current directory);
+			// filepath.Clean keeps it as ".". --diff compares files, so
+			// the directory requirement only applies to a real sync.
+			local := filepath.Clean(args[0])
+			if !diff {
+				if info, err := os.Stat(local); err != nil || !info.IsDir() {
+					return usagef("[colab] sync: LOCAL must be a directory")
+				}
 			}
 			d := depsOf(cmd)
 			s, err := d.ResolveSession(cmd.Context(), session)
@@ -122,7 +161,194 @@ func cleanRemotePath(p string) (string, error) {
 	return clean, nil
 }
 
-func collectLocal(ctx context.Context, root string) (map[string]syncFile, error) {
+// --- .golabignore ------------------------------------------------------------
+//
+// `golab init` scaffolds .golabignore in the sync root; sync must actually
+// enforce it (AUDIT-05 P2.1). The semantics are a deliberate gitignore-lite
+// subset covering the scaffolded patterns plus the common forms users add:
+//
+//   - blank lines and lines starting with '#' are ignored;
+//   - a trailing '/' makes the pattern match directories only;
+//   - a pattern without '/' matches any single path component (so "*.pyc"
+//     and ".venv/" apply at every depth);
+//   - a pattern with '/' (or a leading '/') is anchored at the sync root;
+//   - "**" as a whole segment matches zero or more path segments;
+//   - a leading '!' negates; the last matching pattern decides;
+//   - matching a directory excludes everything beneath it.
+//
+// There is no existing ignore matcher in the repo to reuse (only the
+// scaffold text in init.go), so this lives with sync, its only consumer.
+
+type ignorePattern struct {
+	pattern  string // cleaned: no leading '/', no trailing '/'
+	negated  bool
+	dirOnly  bool
+	anchored bool
+}
+
+type golabIgnore struct {
+	patterns []ignorePattern
+}
+
+func parseGolabIgnore(content []byte) *golabIgnore {
+	g := &golabIgnore{}
+	for _, line := range strings.Split(string(content), "\n") {
+		line = strings.TrimSpace(strings.TrimSuffix(line, "\r"))
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		p := ignorePattern{}
+		if strings.HasPrefix(line, "!") {
+			p.negated = true
+			line = strings.TrimSpace(line[1:])
+		}
+		if strings.HasSuffix(line, "/") {
+			p.dirOnly = true
+			line = strings.TrimSuffix(line, "/")
+		}
+		if strings.HasPrefix(line, "/") {
+			p.anchored = true
+			line = strings.TrimPrefix(line, "/")
+		}
+		if strings.Contains(line, "/") {
+			p.anchored = true
+		}
+		if line == "" {
+			continue
+		}
+		p.pattern = line
+		g.patterns = append(g.patterns, p)
+	}
+	return g
+}
+
+// defaultSyncIgnore is the built-in deny-list applied when the sync root
+// has no .golabignore: a fresh clone synced with "." (or any tree never
+// `golab init`ed) must not silently upload VCS internals, virtualenvs or
+// credential-shaped files (.env, *.pem, key material) to the VM. Keep this
+// in step with the scaffold in init.go (initGolabIgnore).
+const defaultSyncIgnore = `.git/
+.venv/
+venv/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+node_modules/
+dist/
+*_output.ipynb
+.env
+.env.*
+*.pem
+*.key
+id_rsa*
+id_ed25519*
+id_ecdsa*
+id_dsa*
+.aws/
+.ssh/
+`
+
+// loadGolabIgnore reads <root>/.golabignore. A missing file is not an
+// error: the built-in deny-list above applies instead of ignoring nothing,
+// so an uninitialised tree cannot leak .git/ or .env-class secrets by
+// default. An existing (even empty) .golabignore is honoured as written.
+func loadGolabIgnore(root string) (*golabIgnore, error) {
+	b, err := os.ReadFile(filepath.Join(root, ".golabignore"))
+	if os.IsNotExist(err) {
+		return parseGolabIgnore([]byte(defaultSyncIgnore)), nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return parseGolabIgnore(b), nil
+}
+
+func (g *golabIgnore) hasNegation() bool {
+	if g == nil {
+		return false
+	}
+	for _, p := range g.patterns {
+		if p.negated {
+			return true
+		}
+	}
+	return false
+}
+
+// ignored reports whether the slash-separated relative path rel (a file, or
+// a directory when isDir) is excluded. The last matching pattern decides.
+func (g *golabIgnore) ignored(rel string, isDir bool) bool {
+	if g == nil || len(g.patterns) == 0 {
+		return false
+	}
+	rel = strings.TrimPrefix(path.Clean(rel), "./")
+	if rel == "." || rel == "" {
+		return false
+	}
+	ignored := false
+	for _, p := range g.patterns {
+		if p.matches(rel, isDir) {
+			ignored = !p.negated
+		}
+	}
+	return ignored
+}
+
+func (p ignorePattern) matches(rel string, isDir bool) bool {
+	segs := strings.Split(rel, "/")
+	patSegs := strings.Split(p.pattern, "/")
+	if p.anchored {
+		// The pattern may match the path itself or any parent directory
+		// prefix; matching a directory excludes everything beneath it.
+		for k := 1; k <= len(segs); k++ {
+			if p.dirOnly && k == len(segs) && !isDir {
+				continue
+			}
+			if matchIgnoreSegments(patSegs, segs[:k]) {
+				return true
+			}
+		}
+		return false
+	}
+	// Unanchored: a single-segment pattern matched against each component.
+	// A dir-only pattern only matches a component that is a directory:
+	// every component but a file's last, or the last when isDir.
+	for i, seg := range segs {
+		if p.dirOnly && i == len(segs)-1 && !isDir {
+			continue
+		}
+		if ok, _ := path.Match(p.pattern, seg); ok {
+			return true
+		}
+	}
+	return false
+}
+
+// matchIgnoreSegments matches whole path segments, with "**" consuming
+// zero or more segments.
+func matchIgnoreSegments(pat, segs []string) bool {
+	if len(pat) == 0 {
+		return len(segs) == 0
+	}
+	if pat[0] == "**" {
+		for i := 0; i <= len(segs); i++ {
+			if matchIgnoreSegments(pat[1:], segs[i:]) {
+				return true
+			}
+		}
+		return false
+	}
+	if len(segs) == 0 {
+		return false
+	}
+	ok, err := path.Match(pat[0], segs[0])
+	if err != nil || !ok {
+		return false
+	}
+	return matchIgnoreSegments(pat[1:], segs[1:])
+}
+
+func collectLocal(ctx context.Context, root string, ign *golabIgnore) (map[string]syncFile, error) {
 	out := map[string]syncFile{}
 	err := filepath.WalkDir(root, func(p string, entry fs.DirEntry, err error) error {
 		if err != nil {
@@ -131,55 +357,156 @@ func collectLocal(ctx context.Context, root string) (map[string]syncFile, error)
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
-			return nil
-		}
-		// #nosec G122 -- p comes from filepath.WalkDir on a validated local
-		// root; symlinks are skipped above and rel is containment-checked below.
-		b, err := os.ReadFile(p)
-		if err != nil {
-			return err
-		}
 		rel, err := filepath.Rel(root, p)
 		if err != nil {
 			return err
 		}
 		rel = filepath.ToSlash(rel)
-		out[rel] = syncFile{Path: rel, Hash: sha256Hex(b)}
+		if entry.IsDir() {
+			// Prune ignored directories (unless a negation pattern might
+			// re-include something beneath them; file-level checks below
+			// still apply then).
+			if rel != "." && ign.ignored(rel, true) && !ign.hasNegation() {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if entry.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
+		if ign.ignored(rel, false) {
+			return nil
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		// #nosec G122 -- p comes from filepath.WalkDir on a validated local
+		// root; symlinks are skipped above and rel is containment-checked below.
+		f, err := os.Open(p)
+		if err != nil {
+			return err
+		}
+		h := sha256.New()
+		_, copyErr := io.Copy(h, f)
+		closeErr := f.Close()
+		if copyErr != nil {
+			return copyErr
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+		out[rel] = syncFile{Path: rel, Hash: hex.EncodeToString(h.Sum(nil)), Size: info.Size(), Mod: info.ModTime()}
 		return nil
 	})
 	return out, err
 }
 
-func collectRemote(ctx context.Context, client contents.Client, remote string) (map[string]syncFile, error) {
-	model, err := client.List(ctx, remote)
-	if err != nil {
+func collectRemote(ctx context.Context, client contents.Client, remote string, base syncManifest, ign *golabIgnore) (map[string]syncFile, error) {
+	out := map[string]syncFile{}
+	var walk func(dir string, depth int) error
+	walk = func(dir string, depth int) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if depth > contents.MaxRecursionDepth {
+			return fmt.Errorf("sync: remote tree deeper than %d levels at %s", contents.MaxRecursionDepth, dir)
+		}
+		model, err := client.List(ctx, dir)
+		if err != nil {
+			return err
+		}
+		for _, entry := range model.Entries {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			name := strings.TrimSuffix(entry.Name, "/")
+			if name == "" || name == "." || name == ".." || strings.Contains(name, "/") {
+				continue
+			}
+			child, err := cleanRemotePath(path.Join(dir, name))
+			if err != nil {
+				continue
+			}
+			rel := strings.TrimPrefix(child, remote+"/")
+			if entry.Type == "directory" {
+				// Recurse: nested remote files (uploaded by an earlier
+				// sync's sub/ writes) must be visible to later runs.
+				if ign.ignored(rel, true) && !ign.hasNegation() {
+					continue
+				}
+				if err := walk(child, depth+1); err != nil {
+					return err
+				}
+				continue
+			}
+			if ign.ignored(rel, false) {
+				continue
+			}
+			sf, err := syncRemoteFileHash(ctx, client, child, rel, entry, base)
+			if err != nil {
+				return err
+			}
+			out[rel] = sf
+		}
+		return nil
+	}
+	if err := walk(remote, 0); err != nil {
 		return nil, err
 	}
-	out := map[string]syncFile{}
-	for _, entry := range model.Entries {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		name := strings.TrimSuffix(entry.Name, "/")
-		if name == "" || name == "." || name == ".." || strings.Contains(name, "/") {
-			continue
-		}
-		child, err := cleanRemotePath(path.Join(remote, name))
-		if err != nil {
-			continue
-		}
-		if entry.Type == "directory" {
-			continue
-		}
-		read, err := client.Read(ctx, child)
-		if err != nil {
-			return nil, err
-		}
-		rel := strings.TrimPrefix(child, remote+"/")
-		out[rel] = syncFile{Path: rel, Hash: sha256Hex(read.Content)}
-	}
 	return out, nil
+}
+
+// countingHashWriter hashes streamed content without retaining it.
+type countingHashWriter struct {
+	h hash.Hash
+	n int64
+}
+
+func (w *countingHashWriter) Write(p []byte) (int, error) {
+	n, err := w.h.Write(p)
+	w.n += int64(n)
+	return n, err
+}
+
+// syncRemoteFileHash returns the syncFile for one remote file. When the
+// listing entry carries both size and last-modified and they match the
+// manifest metadata recorded with the baseline hash, the hash is reused
+// and the file is not downloaded at all. In every other case — changed
+// size, changed (or unknown) modification time, no baseline — the content
+// is streamed through the hash so correctness never depends on metadata
+// the server may not provide.
+func syncRemoteFileHash(ctx context.Context, client contents.Client, remotePath, rel string, entry contents.Model, base syncManifest) (syncFile, error) {
+	if baseline, ok := base.Files[rel]; ok && baseline != "" &&
+		entry.Size != nil && entry.LastModified != nil {
+		if meta, ok := base.Meta[rel]; ok && meta.Size == *entry.Size {
+			if mod, ok := meta.modTime(); ok && mod.Equal(*entry.LastModified) {
+				return syncFile{Path: rel, Hash: baseline, Size: *entry.Size, Mod: *entry.LastModified}, nil
+			}
+		}
+	}
+	h := sha256.New()
+	hw := &countingHashWriter{h: h}
+	model, err := client.ReadStream(ctx, remotePath, hw)
+	if err != nil {
+		return syncFile{}, err
+	}
+	sf := syncFile{Path: rel, Hash: hex.EncodeToString(h.Sum(nil)), Size: hw.n}
+	if model != nil {
+		if model.Size != nil {
+			sf.Size = *model.Size
+		}
+		if model.LastModified != nil {
+			sf.Mod = *model.LastModified
+		}
+	}
+	if entry.Size != nil && sf.Size == 0 {
+		sf.Size = *entry.Size
+	}
+	if sf.Mod.IsZero() && entry.LastModified != nil {
+		sf.Mod = *entry.LastModified
+	}
+	return sf, nil
 }
 
 func syncManifestPath(session, remote string) (string, error) {
@@ -192,7 +519,7 @@ func syncManifestPath(session, remote string) (string, error) {
 }
 
 func loadSyncManifest(ctx context.Context, path string) (syncManifest, error) {
-	empty := syncManifest{Schema: syncManifestSchema, Files: map[string]string{}}
+	empty := syncManifest{Schema: syncManifestSchema, Files: map[string]string{}, Meta: map[string]syncMeta{}}
 	b, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
 		return empty, nil
@@ -207,6 +534,9 @@ func loadSyncManifest(ctx context.Context, path string) (syncManifest, error) {
 	if m.Files == nil {
 		m.Files = map[string]string{}
 	}
+	if m.Meta == nil {
+		m.Meta = map[string]syncMeta{}
+	}
 	return m, nil
 }
 
@@ -219,14 +549,32 @@ func saveSyncManifest(ctx context.Context, path string, m syncManifest) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
 	b, err := json.Marshal(m)
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, append(b, '\n'), 0o600)
+	// Atomic replace (temp + rename, never pre-deleted) so a crash or a
+	// concurrent reader can never observe a torn manifest; this runs after
+	// every applied action, so durability matters on the partial-failure
+	// path too.
+	tmp, err := os.CreateTemp(dir, ".golab-sync-manifest-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	defer func() { _ = os.Remove(tmpPath) }()
+	if _, err := tmp.Write(append(b, '\n')); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return platform.ReplaceAtomic(tmpPath, path)
 }
 
 func planSync(local, remote map[string]syncFile, base map[string]string, opts syncOptions) ([]syncAction, bool) {
@@ -309,11 +657,15 @@ func runSync(ctx context.Context, d *app.Deps, client contents.Client,
 	if err != nil {
 		return exitf(1, "[colab] sync: %s", logx.Redact(err.Error()))
 	}
-	localFiles, err := collectLocal(ctx, localRoot)
+	ign, err := loadGolabIgnore(localRoot)
+	if err != nil {
+		return exitf(1, "[colab] sync: %s", logx.Redact(err.Error()))
+	}
+	localFiles, err := collectLocal(ctx, localRoot, ign)
 	if err != nil {
 		return err
 	}
-	remoteFiles, err := collectRemote(ctx, client, remote)
+	remoteFiles, err := collectRemote(ctx, client, remote, manifest, ign)
 	if err != nil {
 		return err
 	}
@@ -335,12 +687,23 @@ func runSync(ctx context.Context, d *app.Deps, client contents.Client,
 	for k, v := range manifest.Files {
 		newHashes[k] = v
 	}
-	if err := applySync(ctx, client, localRoot, remote, actions, localFiles, remoteFiles, newHashes); err != nil {
+	newMeta := map[string]syncMeta{}
+	for k, v := range manifest.Meta {
+		newMeta[k] = v
+	}
+	// Checkpoint after every applied action: if a later action fails, the
+	// on-disk baseline already reflects exactly the mutations that
+	// succeeded, so a retry resumes instead of reporting false conflicts
+	// against a stale manifest.
+	checkpoint := func() error {
+		manifest.Schema, manifest.Session, manifest.Remote, manifest.Files, manifest.Meta =
+			syncManifestSchema, session, remote, newHashes, newMeta
+		return saveSyncManifest(ctx, manifestPath, manifest)
+	}
+	if err := applySyncWithCheckpoint(ctx, client, localRoot, remote, actions, localFiles, remoteFiles, newHashes, newMeta, checkpoint); err != nil {
 		return exitCausef(1, err, "[colab] sync: %s", logx.Redact(err.Error()))
 	}
-	manifest.Schema, manifest.Session, manifest.Remote, manifest.Files =
-		syncManifestSchema, session, remote, newHashes
-	return saveSyncManifest(ctx, manifestPath, manifest)
+	return checkpoint()
 }
 
 // syncPathEscape is the typed rejection for an action whose local target
@@ -379,6 +742,53 @@ func syncLocalTarget(localRoot, slashPath string) (string, error) {
 	return target, nil
 }
 
+// syncCanonicalTarget resolves slashPath against localRoot and asserts
+// CANONICAL containment: symlinked components (in the target itself or any
+// intermediate directory) that would take the filesystem operation outside
+// the root are refused. This mirrors contents.assertSafeLocalChild and
+// closes the remote→local hole where plan paths come from the remote
+// listing: a pre-existing symlinked subdirectory in a cloned tree must not
+// turn a download/delete into a write/delete outside the root, and an
+// upload must not re-open a swapped-in symlink. Callers must invoke it
+// immediately before the filesystem operation (after any MkdirAll).
+func syncCanonicalTarget(localRoot, slashPath string) (string, error) {
+	target, err := syncLocalTarget(localRoot, slashPath)
+	if err != nil {
+		return "", err
+	}
+	realRoot, err := filepath.EvalSymlinks(localRoot)
+	if err != nil {
+		return "", &syncPathEscape{root: localRoot, path: slashPath}
+	}
+	// Resolve the deepest existing ancestor (the target itself may not
+	// exist yet for a download), then re-append the lexical remainder.
+	probe := target
+	for {
+		if _, statErr := os.Lstat(probe); statErr == nil {
+			break
+		}
+		parent := filepath.Dir(probe)
+		if parent == probe {
+			break
+		}
+		probe = parent
+	}
+	realProbe, err := filepath.EvalSymlinks(probe)
+	if err != nil {
+		return "", &syncPathEscape{root: localRoot, path: slashPath}
+	}
+	remainder, err := filepath.Rel(probe, target)
+	if err != nil {
+		return "", &syncPathEscape{root: localRoot, path: slashPath}
+	}
+	realTarget := filepath.Join(realProbe, remainder)
+	rel, err := filepath.Rel(realRoot, realTarget)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return "", &syncPathEscape{root: localRoot, path: slashPath}
+	}
+	return target, nil
+}
+
 // applySync performs the planned local and remote mutations. It is separate
 // from planning so the local containment invariant (§4.18) is directly
 // testable with crafted actions: a tampered manifest or state entry must not
@@ -386,6 +796,16 @@ func syncLocalTarget(localRoot, slashPath string) (string, error) {
 func applySync(ctx context.Context, client contents.Client, localRoot, remote string,
 	actions []syncAction, localFiles, remoteFiles map[string]syncFile,
 	newHashes map[string]string) error {
+	return applySyncWithCheckpoint(ctx, client, localRoot, remote, actions, localFiles, remoteFiles, newHashes, nil, nil)
+}
+
+// applySyncWithCheckpoint is applySync plus an optional checkpoint callback
+// invoked after each successfully applied action (used by runSync to persist
+// the manifest incrementally), and an optional metadata map kept in step
+// with newHashes for the collectRemote pre-check.
+func applySyncWithCheckpoint(ctx context.Context, client contents.Client, localRoot, remote string,
+	actions []syncAction, localFiles, remoteFiles map[string]syncFile,
+	newHashes map[string]string, newMeta map[string]syncMeta, checkpoint func() error) error {
 	for _, a := range actions {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -393,41 +813,113 @@ func applySync(ctx context.Context, client contents.Client, localRoot, remote st
 		remotePath := path.Join(remote, a.Path)
 		switch a.Kind {
 		case "upload":
-			localPath, err := syncLocalTarget(localRoot, a.Path)
+			// Canonical re-check at apply time: the collected file must not
+			// have been swapped for a symlink out of the root since planning.
+			localPath, err := syncCanonicalTarget(localRoot, a.Path)
 			if err != nil {
 				return err
 			}
-			b, err := os.ReadFile(localPath)
+			// #nosec G122 -- localPath already passed syncCanonicalTarget's
+			// containment check above.
+			f, err := os.Open(localPath)
 			if err != nil {
 				return err
 			}
-			if err := client.Write(ctx, remotePath, b, 0); err != nil {
-				return err
+			// Stream the upload (no whole-file buffering). The hash was
+			// already computed while collecting; only when the caller did
+			// not collect (direct applySync tests) do we hash via a tee.
+			fileHash := ""
+			var meta syncMeta
+			if lf, ok := localFiles[a.Path]; ok && lf.Hash != "" {
+				fileHash = lf.Hash
+				meta = metaOf(lf)
 			}
-			newHashes[a.Path] = sha256Hex(b)
+			src := io.Reader(f)
+			var tee hash.Hash
+			if fileHash == "" {
+				tee = sha256.New()
+				src = io.TeeReader(f, tee)
+			}
+			writeErr := client.WriteStream(ctx, remotePath, src, 0)
+			closeErr := f.Close()
+			if writeErr != nil {
+				return writeErr
+			}
+			if closeErr != nil {
+				return closeErr
+			}
+			if fileHash == "" {
+				fileHash = hex.EncodeToString(tee.Sum(nil))
+				if info, err := os.Stat(localPath); err == nil {
+					meta = metaOf(syncFile{Size: info.Size(), Mod: info.ModTime()})
+				}
+			}
+			newHashes[a.Path] = fileHash
+			if newMeta != nil {
+				newMeta[a.Path] = meta
+			}
 		case "download":
 			localPath, err := syncLocalTarget(localRoot, a.Path)
 			if err != nil {
 				return err
 			}
-			model, err := client.Read(ctx, remotePath)
+			dir := filepath.Dir(localPath)
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				return err
+			}
+			// Re-check AFTER MkdirAll: a pre-existing symlinked intermediate
+			// directory must not redirect the temp file or the replace
+			// outside the root.
+			if _, err := syncCanonicalTarget(localRoot, a.Path); err != nil {
+				return err
+			}
+			// Stream into a temp file in the destination directory while
+			// hashing, then atomically replace: readers never observe a
+			// partial file and nothing is retained in memory.
+			tmp, err := os.CreateTemp(dir, ".golab-sync-*")
 			if err != nil {
 				return err
 			}
-			if err := os.MkdirAll(filepath.Dir(localPath), 0o700); err != nil {
+			tmpPath := tmp.Name()
+			defer func() { _ = os.Remove(tmpPath) }()
+			hw := &countingHashWriter{h: sha256.New()}
+			model, err := client.ReadStream(ctx, remotePath, io.MultiWriter(tmp, hw))
+			if closeErr := tmp.Close(); err == nil && closeErr != nil {
+				err = closeErr
+			}
+			if err != nil {
 				return err
 			}
-			if err := os.WriteFile(localPath, model.Content, 0o600); err != nil {
+			// CreateTemp is already 0600; keep that posture explicitly.
+			if err := platform.MakePrivate(tmpPath); err != nil {
 				return err
 			}
-			newHashes[a.Path] = sha256Hex(model.Content)
+			if err := platform.ReplaceAtomic(tmpPath, localPath); err != nil {
+				return err
+			}
+			newHashes[a.Path] = hex.EncodeToString(hw.h.Sum(nil))
+			if newMeta != nil {
+				if rf, ok := remoteFiles[a.Path]; ok {
+					newMeta[a.Path] = metaOf(rf)
+				} else if model != nil {
+					sf := syncFile{Size: hw.n}
+					if model.Size != nil {
+						sf.Size = *model.Size
+					}
+					if model.LastModified != nil {
+						sf.Mod = *model.LastModified
+					}
+					newMeta[a.Path] = metaOf(sf)
+				}
+			}
 		case "delete-remote":
 			if err := client.Delete(ctx, remotePath); err != nil {
 				return err
 			}
 			delete(newHashes, a.Path)
+			delete(newMeta, a.Path)
 		case "delete-local":
-			localPath, err := syncLocalTarget(localRoot, a.Path)
+			localPath, err := syncCanonicalTarget(localRoot, a.Path)
 			if err != nil {
 				return err
 			}
@@ -435,13 +927,24 @@ func applySync(ctx context.Context, client contents.Client, localRoot, remote st
 				return err
 			}
 			delete(newHashes, a.Path)
+			delete(newMeta, a.Path)
 		case "skip":
 			// Only record a baseline when both sides agree. A one-sided skip
 			// must not become a baseline that hides a future deletion.
 			if l, ok := localFiles[a.Path]; ok {
 				if r, ok := remoteFiles[a.Path]; ok && l.Hash == r.Hash {
 					newHashes[a.Path] = l.Hash
+					if newMeta != nil {
+						// Pre-check metadata: local size (content is
+						// identical) with the remote modification time.
+						newMeta[a.Path] = metaOf(syncFile{Size: l.Size, Mod: r.Mod})
+					}
 				}
+			}
+		}
+		if checkpoint != nil {
+			if err := checkpoint(); err != nil {
+				return err
 			}
 		}
 	}

@@ -25,10 +25,14 @@
 > tests exercise both transports, tool/resources listing, `confirm: true`
 > gating and legacy `2025-06-18` protocol negotiation against the official
 > [`modelcontextprotocol/go-sdk`](https://github.com/modelcontextprotocol/go-sdk)
-> (v1.7.0); they remain fake-backed, not live Colab proof. `golab-mcp` is not in
-> `.goreleaser.yaml`. `scripts/coverage-gate.sh` still checks the original
-> **seven** packages (`colabapi`, `runtime`, `state`, `sshx`, `auth`, `platform`,
-> `app`); the new packages are not in that gate. The 2026-11-26/27 billable CPU
+> (v1.9.1); they remain fake-backed, not live Colab proof. The MCP server is
+> the `golab mcp` subcommand of the single binary `.goreleaser.yaml` builds
+> (`cmd/golab-mcp` is retained only as a thin compatibility shim).
+> `scripts/coverage-gate.sh` now gates **fifteen** packages (`colabapi`,
+> `runtime`, `state`, `sshx`, `auth`, `platform`, `app`, `mcpserver`,
+> `agentinstall`, `detach`, `update`, `budget`, `auditsec`, `doctorfix`,
+> `cli`): the original seven plus eight Wave-2 ratchets pinned just below
+> their measured coverage. The 2026-11-26/27 billable CPU
 > pass recorded in [CONFORMANCE.md](CONFORMANCE.md) §6 covers some of the tier
 > commands, but no L3/L4 fixtures or full L5 matrix exist for the newer
 > surfaces.

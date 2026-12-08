@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,7 +12,9 @@ import (
 	"time"
 
 	"github.com/20Youssef10/golab/internal/detach"
+	"github.com/20Youssef10/golab/internal/state"
 	"github.com/20Youssef10/golab/internal/testutil/fakekernel"
+	"github.com/20Youssef10/golab/internal/vmstat"
 )
 
 // Upstream analogue: docs/09 detached-run contract + ADR-001. Test-first:
@@ -157,7 +160,11 @@ func TestLogsReadsAndFollowsBounded(t *testing.T) {
 		t.Fatalf("logs exit=%d out=%s stderr=%s", code, h.stdout.String(), h.stderr.String())
 	}
 	// Follow must terminate because the exit marker is present, and must not
-	// reprint the same bytes on every poll.
+	// reprint the same bytes on every poll. Polls are bounded kernel-tail
+	// reads (Wave-2 Track 4): script the /content prelude plus the single
+	// final poll that returns no new bytes.
+	h.kernel.Script(statusIdle(), replyOK()) // newVMRunner prelude
+	h.kernel.Script(vmEnvelopeStream(vmstat.TailResult{Offset: 24, Chunk: "", Exists: true}), statusIdle(), replyOK())
 	h.stdout.Reset()
 	start := time.Now()
 	code = h.run(t, "", "logs", "run-abc123", "-f", "--interval", "1ms", "--max", "5")
@@ -347,5 +354,48 @@ func writeManifest(t *testing.T, h *testHarness, recs ...detach.Record) {
 	}
 	if err := detach.SaveManifest(p, m); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// BUG-07: if persisting the local manifest fails AFTER the launcher cell was
+// accepted on an allocated VM, the run must tear the VM down and fail loudly.
+// Returning the manifest error while leaving the VM allocated orphans a
+// billable runtime that `jobs`/`logs` can never see.
+func TestRunDetachManifestFailureTearsDownVM(t *testing.T) {
+	h := newHarness(t)
+	fixDetachSeams(t, h, "run-manifestfail")
+	script := writeRunScript(t, "print('hello')\n")
+	// Corrupt the local manifest up front so saveDetachRecord fails after
+	// allocation and after the launcher cell succeeds.
+	p := detach.ManifestPath(h.deps.HistoryDir)
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.kernel.Script(fakekernel.Status("idle"), fakekernel.Reply("ok", nil))
+
+	code := h.run(t, "", "run", "--detach", "--ttl", "1h", "-s", "det1", script)
+	if code == 0 {
+		t.Fatalf("run --detach exit = 0, want failure; stderr=%s stdout=%s", h.stderr.String(), h.stdout.String())
+	}
+	if !strings.Contains(h.stderr.String(), "orphaned billable VM") {
+		t.Fatalf("stderr must explain the teardown, got: %s", h.stderr.String())
+	}
+	if _, err := h.deps.Store.Get("det1"); !errors.Is(err, state.ErrNotFound) {
+		t.Fatalf("session det1 still tracked after manifest failure (err=%v): VM would be orphaned", err)
+	}
+	var unassigned bool
+	for _, r := range h.ctrl.Requests() {
+		if r.Method == "POST" && strings.Contains(r.Path, "/unassign/") {
+			unassigned = true
+		}
+	}
+	if !unassigned {
+		t.Fatalf("manifest failure did not unassign the runtime: %+v", h.ctrl.Requests())
+	}
+	if strings.Contains(h.stdout.String(), "run-manifestfail") {
+		t.Fatalf("stdout printed a run id for a torn-down run: %s", h.stdout.String())
 	}
 }

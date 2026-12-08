@@ -137,6 +137,12 @@ func (r *Recorder) Record(e Event) error {
 		return err
 	}
 	b = append(b, '\n')
+	// Serialise appends: the HTTP transport and the WS reader record
+	// concurrently, and a >4KiB write must never interleave with another
+	// record's bytes. CountFrame/FlushWS share this mutex for the frame
+	// counters; FlushWS releases it before calling Record.
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	f, err := os.OpenFile(r.cfg.Path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
 	if err != nil {
 		return fmt.Errorf("trace: open %s: %w", r.cfg.Path, err)

@@ -156,6 +156,13 @@ type ListedAssignment struct {
 	Variant          AssignmentVariant `json:"variant"`
 	MachineShape     Shape             `json:"machineShape"`
 	RuntimeProxyInfo RuntimeProxyInfo  `json:"runtimeProxyInfo"`
+	// ExpireTime is the raw Public API connectionInfo.expireTime wire
+	// value, exposed only when the server sent one. ExpiresInSeconds is
+	// the remaining lifetime derived from it at List time; zero means
+	// "unknown" (absent, unparseable or already past) and must never be
+	// presented as a real lifetime. The tunnel plane exposes neither.
+	ExpireTime       string `json:"expireTime,omitempty"`
+	ExpiresInSeconds int64  `json:"expiresInSeconds,omitempty"`
 }
 
 // Consumption mirrors upstream's ConsumptionUserInfo (colab usage).

@@ -21,6 +21,7 @@ import (
 
 type depsContextKey struct{}
 type outputWriterKey struct{}
+type outputFormatKey struct{}
 type updateJoinKey struct{}
 
 // WithDeps injects a pre-built dependency graph. It is intended for tests and
@@ -125,12 +126,33 @@ func NewRootCommand(in io.Reader, out, errOut io.Writer) *cobra.Command {
 			// same streams, including in golden tests. In structured mode,
 			// stdout is wrapped in the agent-safe event writer; diagnostics
 			// stay on stderr.
-			outWriter, err := agentout.NewWriter(cmd.OutOrStdout(), opts.outputFormat)
-			if err != nil {
-				return flagError(err)
+			//
+			// Pass-through: a subcommand that itself emits a JSON document
+			// via --json (budget, ps, reap, audit, doctor, …) must not have
+			// that document wrapped as the "text" of a golab/1 event —
+			// JSON-in-string double-encoding forces every consumer to
+			// unquote before it can parse. Under --output json such a
+			// command writes to the raw stdout instead; its document is
+			// already the structured output. The pass-through is limited
+			// to the "json" format: under "ndjson" the agentout framing is
+			// the contract (exec/run --json cell records are forwarded as
+			// typed events for the MCP runner), so it stays unchanged.
+			var outWriter io.Writer
+			if strings.EqualFold(strings.TrimSpace(opts.outputFormat), "json") && subcommandJSONRequested(cmd) {
+				outWriter = cmd.OutOrStdout()
+			} else {
+				outWriter, err = agentout.NewWriter(cmd.OutOrStdout(), opts.outputFormat)
+				if err != nil {
+					return flagError(err)
+				}
 			}
 			d.SetStreams(cmd.InOrStdin(), outWriter, cmd.ErrOrStderr())
 			ctx := context.WithValue(cmd.Context(), depsContextKey{}, d)
+			// Record the requested format even on the pass-through path
+			// below: with raw stdout the writer alone no longer says
+			// whether --output json was asked for, and exec/run --json
+			// need it to choose a single cells document over NDJSON lines.
+			ctx = context.WithValue(ctx, outputFormatKey{}, strings.ToLower(strings.TrimSpace(opts.outputFormat)))
 			if outWriter != cmd.OutOrStdout() {
 				ctx = context.WithValue(ctx, outputWriterKey{}, outWriter)
 			}
@@ -197,10 +219,45 @@ func NewRootCommand(in io.Reader, out, errOut io.Writer) *cobra.Command {
 	return root
 }
 
+// subcommandJSONRequested reports whether the invoked command carries a
+// boolean --json flag that the user switched on. Only a real bool flag
+// qualifies: a string --json (none exist today) must not disable framing.
+// requestedOutputFormat reports the --output value for this invocation:
+// the context value stamped by PersistentPreRunE, falling back to the
+// inherited persistent flag (direct command construction in tests).
+func requestedOutputFormat(cmd *cobra.Command) string {
+	if cmd != nil {
+		if v, ok := cmd.Context().Value(outputFormatKey{}).(string); ok && v != "" {
+			return v
+		}
+		if f := cmd.InheritedFlags().Lookup("output"); f != nil {
+			return strings.ToLower(strings.TrimSpace(f.Value.String()))
+		}
+		if cmd.Root() != nil {
+			if f := cmd.Root().PersistentFlags().Lookup("output"); f != nil && f.Changed {
+				return strings.ToLower(strings.TrimSpace(f.Value.String()))
+			}
+		}
+	}
+	return ""
+}
+
+func subcommandJSONRequested(cmd *cobra.Command) bool {
+	if cmd == nil {
+		return false
+	}
+	f := cmd.Flags().Lookup("json")
+	if f == nil || f.Value.Type() != "bool" {
+		return false
+	}
+	v, err := cmd.Flags().GetBool("json")
+	return err == nil && v
+}
+
 // Execute runs the root command with the process's standard streams and maps
 // errors to the exit-code contract (docs/01 §7).
 func Execute(ctx context.Context, args []string) int {
-	return execute(ctx, args, os.Stdin, os.Stdout, os.Stderr)
+	return executeWithArgv0(ctx, "", args, os.Stdin, os.Stdout, os.Stderr)
 }
 
 func execute(ctx context.Context, args []string, in io.Reader, out, errOut io.Writer) int {

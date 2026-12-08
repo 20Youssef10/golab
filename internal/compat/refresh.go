@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/20Youssef10/golab/internal/logx"
+	"github.com/20Youssef10/golab/internal/platform"
 	"github.com/20Youssef10/golab/internal/version"
 )
 
@@ -404,7 +405,7 @@ func WriteSnapshot(path string, snap Snapshot) (err error) {
 		return fmt.Errorf("compat: close temp snapshot: %w", err)
 	}
 	closed = true
-	if err = os.Rename(name, path); err != nil {
+	if err = platform.ReplaceAtomic(name, path); err != nil {
 		return fmt.Errorf("compat: install snapshot: %w", err)
 	}
 	return nil

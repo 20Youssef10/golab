@@ -21,6 +21,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/20Youssef10/golab/internal/platform"
 )
 
 const (
@@ -201,10 +203,11 @@ with open(os.path.join(_R, 'exit'), 'w') as _f:
 `
 
 // watchdogSource is fixed Python source: it contains no user text. It reads
-// its parameters from the same base64/JSON payload as the runner, sleeps until
-// the absolute deadline, then kills the job's process group and records the
-// exit code and reason. It is started detached on the VM, so no local timer,
-// goroutine or process survives `run --detach`.
+// its parameters from the same base64/JSON payload as the runner, polls until
+// the job finishes or the absolute deadline passes (exiting early as soon as
+// the exit marker appears), then kills the job's process group and records
+// the exit code and reason. It is started detached on the VM, so no local
+// timer, goroutine or process survives `run --detach`.
 const watchdogSource = `import base64, json, os, signal, sys, time
 _R = sys.argv[1]
 with open(os.path.join(_R, 'payload.b64')) as _f:
@@ -214,6 +217,8 @@ _interval = float(_p['watch_interval'])
 with open(os.path.join(_R, 'pid')) as _f:
     _pid = int(_f.read().strip())
 while True:
+    if os.path.exists(os.path.join(_R, 'exit')):
+        sys.exit(0)
     _left = _deadline - time.time()
     if _left <= 0:
         break
@@ -348,5 +353,5 @@ func SaveManifest(p string, m Manifest) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmpName, p)
+	return platform.ReplaceAtomic(tmpName, p)
 }

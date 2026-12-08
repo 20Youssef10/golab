@@ -32,3 +32,7 @@ unless `--keep` is given.
   JSON and decoded in the kernel.
 - `auth` and `drivemount` are interactive and need a human for the browser
   consent step; use their fake-server tests for automated verification.
+- The `golab mcp` server exposes 46 `colab_*` tools mirroring this CLI.
+  Billable or destructive tools require `confirm: true` and start no
+  subprocess without it. `resume` recovers an interrupted execution's output
+  without resubmitting code.

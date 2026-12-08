@@ -2,10 +2,13 @@ package detach
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"os"
+	osexec "os/exec"
+	"path/filepath"
 	goruntime "runtime"
 	"strings"
 	"testing"
@@ -226,5 +229,44 @@ func TestRecordDeadlinePrefersAbsoluteAndFallsBack(t *testing.T) {
 		if _, ok := legacy.Deadline(); ok {
 			t.Fatalf("legacy record %+v must have no deadline", legacy)
 		}
+	}
+}
+
+// P2 (AUDIT-05 Track 4): the remote watchdog must exit as soon as the job's
+// exit marker exists, instead of sleeping until the absolute deadline. The
+// deadline here is an hour out, so a watchdog that only checks the marker
+// after the deadline cannot finish within the test timeout.
+func TestWatchdogExitsEarlyWhenExitMarkerExists(t *testing.T) {
+	py, err := osexec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 unavailable")
+	}
+	dir := t.TempDir()
+	payload, err := json.Marshal(map[string]any{
+		"deadline":       float64(time.Now().Add(time.Hour).Unix()),
+		"watch_interval": 0.05,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "payload.b64"),
+		[]byte(base64.StdEncoding.EncodeToString(payload)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "pid"), []byte("999999"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "exit"), []byte("0"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := osexec.CommandContext(ctx, py, "-c", watchdogSource, dir)
+	out, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		t.Fatalf("watchdog did not exit promptly after the exit marker appeared (out=%s): %v", out, err)
+	}
+	if err != nil {
+		t.Fatalf("watchdog failed: %v (out=%s)", err, out)
 	}
 }

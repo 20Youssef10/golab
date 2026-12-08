@@ -24,8 +24,17 @@ var (
 	ErrNoQuota = errors.New("no quota or entitlement for the requested accelerator")
 	// ErrCapacity maps HTTP 503 on /assign (Colab has no capacity). Not retryable.
 	ErrCapacity = errors.New("colab has no capacity for the requested runtime")
+	// ErrResourceExhausted maps Public API gRPC code 8 (RESOURCE_EXHAUSTED).
+	// Unlike the errors above it is retryable: the limit is transient.
+	ErrResourceExhausted = errors.New("colab resource exhausted")
+	// ErrUnavailable maps Public API gRPC code 14 (UNAVAILABLE). Retryable.
+	ErrUnavailable = errors.New("colab service unavailable")
 	// ErrUnexpectedResponse marks a structurally invalid control-plane reply.
 	ErrUnexpectedResponse = errors.New("unexpected Colab control-plane response")
+	// ErrOperationCancelled marks a Public API assign whose context was
+	// cancelled (e.g. Ctrl+C during a slow allocation) after a cancel RPC
+	// was issued for the provisioning operation. It wraps the context error.
+	ErrOperationCancelled = errors.New("colab operation cancelled")
 )
 
 // ReasonCapacityUnavailable is the stable machine-readable reason code carried
@@ -62,7 +71,7 @@ func statusOf(err error) *StatusError {
 }
 
 func retryableStatus(code int) bool {
-	return code == 502 || code == 503 || code == 504
+	return code == 429 || code == 502 || code == 503 || code == 504
 }
 
 // isTimeout covers Go's url.Error/net.Error timeout (including a read timeout

@@ -12,6 +12,7 @@ import (
 
 	"github.com/20Youssef10/golab/internal/app"
 	"github.com/20Youssef10/golab/internal/colabapi"
+	"github.com/20Youssef10/golab/internal/logx"
 )
 
 // runCUSampleInterval bounds in-run ccu-info polling. The loop is driven by a
@@ -92,11 +93,20 @@ func (s *syncWriter) Write(p []byte) (int, error) {
 	return s.w.Write(p)
 }
 
+// runCUMonitorStarter is a test seam with the production default: tests
+// override it to fail monitor startup after allocation and prove the run
+// still tears the VM down (H-02).
+var runCUMonitorStarter = startRunCUMonitor
+
 // runCUMonitor joins the sampling goroutine so a run can never leave one behind.
 type runCUMonitor struct {
 	stop     chan struct{}
 	done     <-chan struct{}
 	stopOnce sync.Once
+	// breached records that enforcement cancelled the run context. A
+	// transport-style error after that is an enforced stop, not a genuine
+	// interruption to preserve for `resume` (H-02).
+	breached atomic.Bool
 }
 
 func (m *runCUMonitor) Stop() {
@@ -120,8 +130,16 @@ func startRunCUMonitor(ctx context.Context, d *app.Deps, cmd *cobra.Command, max
 	if err != nil {
 		return ctx, nil, err
 	}
-	runCtx, cancel := context.WithCancel(ctx)
+	runCtx, cancelNow := context.WithCancel(ctx)
 	stop := make(chan struct{})
+	mon := &runCUMonitor{stop: stop}
+	// The monitor loop only calls Cancel on an enforced breach; record that
+	// fact before cancelling so the run can tell an enforced stop apart
+	// from a genuine transport interruption (H-02).
+	cancel := func() {
+		mon.breached.Store(true)
+		cancelNow()
+	}
 	// Route every later d.Stderr write through one mutex-protected writer.
 	// Assigning the field (rather than only cfg.Stderr) matters: the monitor's
 	// warning and the command's own diagnostics share the same destination,
@@ -141,5 +159,43 @@ func startRunCUMonitor(ctx context.Context, d *app.Deps, cmd *cobra.Command, max
 		Now:    time.Now,
 	}
 	done := runCUMonitorLoop(ctx, stop, cfg)
-	return runCtx, &runCUMonitor{stop: stop, done: done}, nil
+	mon.done = done
+	return runCtx, mon, nil
+}
+
+// precheckRunCU samples ccu-info once BEFORE createSession allocates a
+// billable VM (H-02). When the balance is already at or below the --max-cu
+// ceiling, enforcement refuses the allocation outright and advisory mode
+// warns and continues — either way no VM is created just to be sampled at
+// t=0 by the in-run monitor. A failed sample fails closed under --enforce
+// (an unknown balance is never permission to allocate) and warns otherwise.
+func precheckRunCU(ctx context.Context, d *app.Deps, cmd *cobra.Command, maxCU float64, enforce bool) error {
+	if maxCU <= 0 || cmd != nil && explainRequested(cmd) {
+		return nil
+	}
+	client, err := d.ColabClient(ctx)
+	if err != nil {
+		return cuPrecheckUnavailable(d, enforce, err)
+	}
+	usage, err := sampleCCU(ctx, d, client, "guard")
+	if err != nil {
+		return cuPrecheckUnavailable(d, enforce, err)
+	}
+	if usage == nil || usage.PaidComputeUnitsBalance > maxCU {
+		return nil
+	}
+	detail := fmt.Sprintf("balance %.2f compute units <= %.2f compute units (account-level pre-check)", usage.PaidComputeUnitsBalance, maxCU)
+	fmt.Fprintf(d.Stderr, "[colab] compute unit ceiling exceeded before allocation: %s.\n", detail)
+	if enforce {
+		return exitf(1, "[colab] compute unit ceiling exceeded before allocation: %s; allocation refused because --enforce was supplied.", detail)
+	}
+	return nil
+}
+
+func cuPrecheckUnavailable(d *app.Deps, enforce bool, err error) error {
+	if enforce {
+		return exitf(1, "[colab] compute unit pre-check unavailable: %s; allocation refused because --enforce was supplied.", logx.Redact(err.Error()))
+	}
+	fmt.Fprintf(d.Stderr, "[colab] compute unit pre-check unavailable (%s); continuing without a pre-check.\n", logx.Redact(err.Error()))
+	return nil
 }

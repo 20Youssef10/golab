@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	goruntime "runtime"
+	"sort"
 	"sync"
 	"time"
 
@@ -169,7 +170,15 @@ func New(ctx context.Context, cfg Config) (*Deps, error) {
 	if err != nil {
 		return nil, err
 	}
-	settings, err := state.NewSettingsStore(cfg.SettingsFile)
+	// Per-account settings isolation (H-07): a named account's
+	// default_session and capability cache live in settings_<name>.json so
+	// they never leak across profiles. An explicit cfg.SettingsFile (--config
+	// style override) still wins; the default account keeps settings.json.
+	settingsPath := cfg.SettingsFile
+	if settingsPath == "" {
+		settingsPath = filepath.Join(cfgDir, account.SettingsFileName(requested))
+	}
+	settings, err := state.NewSettingsStore(settingsPath)
 	if err != nil {
 		return nil, err
 	}
@@ -222,10 +231,10 @@ func New(ctx context.Context, cfg Config) (*Deps, error) {
 	if err != nil {
 		return nil, err
 	}
-	histDir, err := platform.HistoryDir()
-	if err != nil {
-		return nil, err
-	}
+	// Per-account history isolation (H-07), derived from the resolved
+	// config dir (not platform.HistoryDir(), which would ignore an explicit
+	// --config override): named accounts use history/<account>/.
+	histDir := account.HistoryDirFor(filepath.Join(cfgDir, "history"), requested)
 	d := &Deps{
 		Config:        cfg,
 		Account:       requested,
@@ -257,8 +266,14 @@ func platformArch() string { return goruntime.GOARCH }
 func dirOf(p string) string { return filepath.Dir(p) }
 
 // SetStreams lets cobra inject its own writers (important for golden tests).
+// The auth provider's streams follow suit (H-07): OAuth status lines, the
+// consent URL and the code prompt must go to cobra's writers, not the
+// process streams captured when the provider was built.
 func (d *Deps) SetStreams(in io.Reader, out, errOut io.Writer) {
 	d.Stdin, d.Stdout, d.Stderr = in, out, errOut
+	if setter, ok := d.Auth.(auth.StreamSetter); ok {
+		setter.SetStreams(in, out, errOut)
+	}
 }
 
 // ColabClient returns the lazily-created control-plane client.
@@ -456,10 +471,13 @@ func (d *Deps) ResolveSession(ctx context.Context, name string) (*state.Session,
 		}
 		return nil, errors.New("No active sessions found. Create one with 'golab new'.")
 	default:
+		// Deterministic ambiguity list: sorted names, identical on every
+		// run (map iteration order would churn the message between calls).
 		names := make([]string, 0, len(sessions))
 		for n := range sessions {
 			names = append(names, n)
 		}
+		sort.Strings(names)
 		return nil, fmt.Errorf("Multiple active sessions found. Specify one with -s: %v", names)
 	}
 }

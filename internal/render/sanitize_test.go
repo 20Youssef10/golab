@@ -55,6 +55,16 @@ func TestSanitizeTable(t *testing.T) {
 		{"c1-utf8-csi-stripped", "a\u009b2Jb", "ab"},
 		{"c1-utf8-sgr", "a\u009b31mb", "a" + esc("[31m") + "b"},
 		{"c1-utf8-osc-stripped", "a\u009d0;title\x07b", "ab"},
+		// Union cases from the former repl sanitiser (dedup): private-prefix
+		// CSI is never SGR, raw (non-UTF-8) 8-bit C1 introducers must not leak
+		// their payload as text, SOS is a string sequence, and 8-bit ST ends it.
+		{"csi-private-prefix-sgr", "a" + esc("[>4;2m") + "b", "ab"},
+		{"csi-question-sgr", "a" + esc("[?25m") + "b", "ab"},
+		{"raw-c1-csi-stripped", "a\x9b2Jb", "ab"},
+		{"raw-c1-sgr-preserved", "a\x9b31mb", "a" + esc("[31m") + "b"},
+		{"raw-c1-osc-stripped", "a\x9d0;title\x07b", "ab"},
+		{"raw-c1-dcs-st-terminates", "a\x90payload\x9cb", "ab"},
+		{"sos-stripped", "a" + esc("Xpayload\x1b\\") + "b", "ab"},
 		{"newline-inside-truncated-csi", "a" + esc("[31\n") + "b", "a\nb"},
 	}
 

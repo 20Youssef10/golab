@@ -1,11 +1,13 @@
 package mcpserver
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strings"
@@ -83,42 +85,27 @@ func (r *Runner) resolve() (string, error) {
 	return path, nil
 }
 
-// Run invokes the CLI and converts its agentout document into a typed result.
-// The subprocess never inherits this process's stdout: in stdio MCP mode that
-// stream is the JSON-RPC channel and any stray byte would corrupt the session.
-func (r *Runner) Run(ctx context.Context, tool string, inv invocation) (ToolOutput, error) {
-	out := ToolOutput{Command: tool}
-	bin, err := r.resolve()
-	if err != nil {
-		return out, err
-	}
-	if err := validateInvocation(inv); err != nil {
-		return out, err
-	}
-
+func (r *Runner) buildCmd(ctx context.Context, bin string, inv invocation, outputFormat string) *exec.Cmd {
 	argv := make([]string, 0, 2+len(inv.flags)+len(inv.positional)+2)
-	argv = append(argv, "--output", "json", inv.command)
+	argv = append(argv, "--output", outputFormat, inv.command)
 	argv = append(argv, inv.flags...)
 	if len(inv.positional) > 0 {
 		argv = append(argv, "--")
 		argv = append(argv, inv.positional...)
 	}
-
 	cmd := exec.CommandContext(ctx, bin, argv...)
 	cmd.Env = os.Environ() // pass auth/credentials through; never dump them
 	if inv.stdin != "" {
 		cmd.Stdin = strings.NewReader(inv.stdin)
 	}
 	cmd.WaitDelay = 2 * time.Second // do not hang on pipes after context kill
+	return cmd
+}
 
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	runErr := cmd.Run()
-
-	diagnostics := truncate(logx.Redact(stderr.String()), maxDiagRunes)
+// finishRun applies the shared result/error classification for both the
+// buffered and streaming paths.
+func finishRun(ctx context.Context, tool string, out ToolOutput, diagnostics string, runErr error, text string, eventErr error) (ToolOutput, error) {
 	out.Diagnostics = diagnostics
-	text, eventErr := decodeEvents(stdout.Bytes())
 	if eventErr != nil {
 		var parseErr *malformedOutputError
 		if errors.As(eventErr, &parseErr) {
@@ -126,11 +113,9 @@ func (r *Runner) Run(ctx context.Context, tool string, inv invocation) (ToolOutp
 		}
 	}
 	out.Output = truncate(text, maxOutputRunes)
-
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return out, fmt.Errorf("golab %s: cancelled: %w", tool, ctxErr)
 	}
-
 	code := 0
 	if runErr != nil {
 		code = 1
@@ -140,7 +125,6 @@ func (r *Runner) Run(ctx context.Context, tool string, inv invocation) (ToolOutp
 		}
 	}
 	out.ExitCode = code
-
 	// A documented "error" event is a real tool failure, not malformed output:
 	// surface it with the events that preceded it still attached.
 	if eventErr != nil {
@@ -155,7 +139,6 @@ func (r *Runner) Run(ctx context.Context, tool string, inv invocation) (ToolOutp
 	if runErr == nil {
 		return out, nil
 	}
-
 	msg := strings.TrimSpace(diagnostics)
 	if msg == "" {
 		msg = strings.TrimSpace(out.Output)
@@ -164,6 +147,131 @@ func (r *Runner) Run(ctx context.Context, tool string, inv invocation) (ToolOutp
 		msg = runErr.Error()
 	}
 	return out, fmt.Errorf("golab %s exited with status %d: %s", tool, code, truncate(msg, maxDiagRunes))
+}
+
+// Run invokes the CLI (buffered --output json) and converts its agentout
+// document into a typed result. The subprocess never inherits this
+// process's stdout: in stdio MCP mode that stream is the JSON-RPC channel
+// and any stray byte would corrupt the session.
+func (r *Runner) Run(ctx context.Context, tool string, inv invocation) (ToolOutput, error) {
+	out := ToolOutput{Command: tool}
+	bin, err := r.resolve()
+	if err != nil {
+		return out, err
+	}
+	if err := validateInvocation(inv); err != nil {
+		return out, err
+	}
+	cmd := r.buildCmd(ctx, bin, inv, "json")
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	runErr := cmd.Run()
+	diagnostics := truncate(logx.Redact(stderr.String()), maxDiagRunes)
+	text, eventErr := decodeEvents(stdout.Bytes())
+	return finishRun(ctx, tool, out, diagnostics, runErr, text, eventErr)
+}
+
+// RunWithProgress streams --output ndjson line-by-line, forwarding each
+// output/info event's text to progress as it arrives, and otherwise
+// returns the same typed result as Run. A nil progress callback is the
+// buffered fallback: exactly Run's behaviour and argv.
+func (r *Runner) RunWithProgress(ctx context.Context, tool string, inv invocation, progress func(string)) (ToolOutput, error) {
+	if progress == nil {
+		return r.Run(ctx, tool, inv)
+	}
+	out := ToolOutput{Command: tool}
+	bin, err := r.resolve()
+	if err != nil {
+		return out, err
+	}
+	if err := validateInvocation(inv); err != nil {
+		return out, err
+	}
+	cmd := r.buildCmd(ctx, bin, inv, "ndjson")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	stdoutPipe, err := cmd.StdoutPipe()
+	if err != nil {
+		return out, err
+	}
+	if err := cmd.Start(); err != nil {
+		return out, err
+	}
+	// On cancellation, close the pipe so a ReadString blocked in the loop
+	// below unblocks promptly (a grandchild inheriting the pipe could
+	// otherwise stall past WaitDelay, which only engages inside Wait).
+	stopWatch := context.AfterFunc(ctx, func() { _ = stdoutPipe.Close() })
+	defer stopWatch()
+	var parts []string
+	partsRunes := 0
+	var eventErr error
+	reader := bufio.NewReader(stdoutPipe)
+	for {
+		line, readErr := reader.ReadString('\n')
+		trimmed := strings.TrimSpace(line)
+		if trimmed != "" && eventErr == nil {
+			texts, lineErr := decodeNDJSONLine(trimmed)
+			if lineErr != nil {
+				// First semantic/malformed error wins; prior output stays
+				// attached via parts (finishRun classifies it).
+				eventErr = lineErr
+			} else {
+				for _, t := range texts {
+					// Bound retained output at the same ceiling finishRun
+					// applies, instead of accumulating an unbounded stream
+					// in RAM and truncating only at the end. Progress still
+					// forwards every event.
+					if partsRunes < maxOutputRunes {
+						parts = append(parts, t)
+						partsRunes += utf8.RuneCountInString(t) + 1
+					}
+					progress(t)
+				}
+			}
+		}
+		if errors.Is(readErr, io.EOF) {
+			break
+		}
+		if readErr != nil {
+			if eventErr == nil {
+				eventErr = &malformedOutputError{err: readErr}
+			}
+			break
+		}
+	}
+	runErr := cmd.Wait()
+	diagnostics := truncate(logx.Redact(stderr.String()), maxDiagRunes)
+	return finishRun(ctx, tool, out, diagnostics, runErr, strings.Join(parts, "\n"), eventErr)
+}
+
+// decodeNDJSONLine parses one NDJSON event line. A whole agentout JSON
+// document on one line (legacy buffered shape) is also accepted via
+// decodeEvents so a mixed stream degrades gracefully instead of failing.
+func decodeNDJSONLine(line string) ([]string, error) {
+	var ev agentout.Event
+	if err := json.Unmarshal([]byte(line), &ev); err == nil && ev.Type != "" {
+		if ev.Schema != "" && ev.Schema != agentout.Schema {
+			return nil, &malformedOutputError{err: fmt.Errorf("unexpected schema %q", ev.Schema)}
+		}
+		switch ev.Type {
+		case "output", "info":
+			return []string{logx.Redact(ev.Text)}, nil
+		case "error":
+			return nil, &AgentError{Text: logx.Redact(ev.Text)}
+		default:
+			return nil, &malformedOutputError{err: fmt.Errorf("unexpected event type %q", ev.Type)}
+		}
+	}
+	// Fall back to the buffered document shape.
+	text, err := decodeEvents([]byte(line))
+	if err != nil {
+		return nil, err
+	}
+	if text == "" {
+		return nil, nil
+	}
+	return []string{text}, nil
 }
 
 // malformedOutputError marks a document that is not a valid golab/1 agentout

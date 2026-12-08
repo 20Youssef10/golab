@@ -25,7 +25,7 @@ index, a sitemap and a 404 page. It fails if a `_data/nav.yml` URL has no page.
 | `generate.py` | Markdown → HTML generator, nav validation, search index, sitemap. |
 | `pages/*.md` | Curated topic pages with YAML front matter (`title`, `lede`, `url`, optional `source_file`/`source_heading`). |
 | `_data/nav.yml` | Sidebar tree. Every URL must resolve to a page. |
-| `_data/mcp-tools.yml` | The 42 MCP tools and their summaries. |
+| `_data/mcp-tools.yml` | The 46 MCP tools and their summaries. |
 | `assets/css/site.css` | Design system: themes, layout, typography, code, search. |
 | `assets/js/site.js` | Progressive enhancement: theme, drawer, search, copy, progress. |
 
@@ -35,7 +35,7 @@ A page can be self-contained or include a canonical section:
 
 ```yaml
 ---
-title: MCP server (42 tools)
+title: MCP server (46 tools)
 lede: "…"
 url: /mcp/
 source_file: docs/USAGE.md

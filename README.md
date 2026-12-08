@@ -25,18 +25,21 @@ losing sessions. This is a community port, not a Google product. “Google” an
   `--output json|ndjson` produce clean, byte-exact streams.
 - **Loud about failures.** Atomic state writes, corrupt-state aborts, explicit
   HTTP timeouts and typed errors instead of string matching.
-- **Agent-native.** `golab-mcp` exposes 42 MCP tools (20 read-only, 22
+- **Agent-native.** `golab mcp` exposes 46 MCP tools (22 read-only, 24
   confirm-gated) with JSON Schema enums and an optional bearer-token HTTP
-  transport.
+  transport — in the same binary as the CLI.
 
-## Status (v0.5.0)
+## Status (v0.6.0)
 
-`v0.5.0` is the current release (2026-12-02). It is a hardening and parity
-release: the MCP server grows from 25 to 42 tools and gains authenticated HTTP,
-the `strFlag` defect that broke 17 tools is fixed and regression-tested, the
-runtime closes three structural stalls/leaks, `run --detach` stops silently
-dropping flags, and the release shrinks from 97 to 49 signed assets by removing
-the redundant standalone MCP archive.
+`v0.6.0` is the current release (2026-12-08). It merges the MCP server into
+the single `golab` binary (`golab mcp`, with argv0 compatibility for legacy
+`golab-mcp` copies), grows the MCP surface to 46 tools with cell-level
+notebook tools, adds `golab init-gcp-project` and structured
+`sessions`/`status`/`jobs --json`, parallel recursive uploads
+(`upload -r -j`, default 4), and closes the AUDIT-05 P0/P1 defect lists
+(installer integrity, spend safety, isolation, atomic writes). The
+preceding `v0.5.0` (2026-12-02) remains the hardening/parity release that
+grew MCP from 25 to 42 tools.
 
 CI, `golangci-lint` and `govulncheck` are green on the release commit. The full
 layered evidence ledger is [docs/CONFORMANCE.md](docs/CONFORMANCE.md); the
@@ -76,11 +79,12 @@ make build
 ```
 
 The binary is named **`golab`** in all three cases. Put it on your `PATH` (on
-Windows, the archive contains `golab.exe`). Every release archive also carries
-`golab-mcp` and both Agent Skills; `install.sh` / `install.ps1` install all of
-them (`--no-skills` / `-NoSkills`, `--skills-dir` / `-SkillsDir` to opt out or
-relocate). A distroless image is published at
-`ghcr.io/20youssef10/golab`.
+Windows, the archive contains `golab.exe`). The MCP server is the
+`golab mcp` subcommand of that same binary (a copy named `golab-mcp` still
+dispatches to it). Every release archive also carries both Agent Skills;
+`install.sh` / `install.ps1` install the binary and, unless opted out, the
+skills (`--no-skills` / `-NoSkills`, `--skills-dir` / `-SkillsDir`). A
+distroless image is published at `ghcr.io/20youssef10/golab`.
 
 To verify a release manually, see
 [docs/FAQ.md](docs/FAQ.md#how-do-i-verify-a-release).
@@ -101,8 +105,8 @@ automatically and tells you on stderr which one it picked.
 For an AI agent, the shortest path is:
 
 ```bash
-golab-mcp --transport stdio                    # desktop agent
-golab-mcp --transport http \
+golab mcp --transport stdio                    # desktop agent
+golab mcp --transport http \
   --addr 127.0.0.1:8080 --auth-token "$(openssl rand -hex 32)"
 ```
 

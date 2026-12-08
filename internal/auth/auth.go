@@ -75,6 +75,13 @@ type Provider interface {
 	HTTPClient(ctx context.Context, scopes []string) (*http.Client, error)
 }
 
+// StreamSetter is implemented by providers whose interactive streams can be
+// re-pointed after construction (app.Deps.SetStreams, driven by cobra).
+// Providers that do not need it simply do not implement it.
+type StreamSetter interface {
+	SetStreams(in io.Reader, out, errOut io.Writer)
+}
+
 // KeyringBackend abstracts the OS keyring so tests can use an in-memory one.
 type KeyringBackend interface {
 	Get(service, user string) (string, error)
@@ -280,20 +287,48 @@ func New(cfg Config) (Provider, error) {
 			}
 		}
 		return &oauth2Provider{
-			cfg:         cfg,
-			store:       store,
-			logger:      cfg.Logger,
-			stderr:      cfg.Stderr,
-			stdout:      cfg.Stdout,
-			stdin:       bufio.NewReader(cfg.Stdin),
-			tokenHTTP:   &http.Client{Transport: newBaseTransport(), Timeout: cfg.TokenTimeout},
-			httpTimeout: cfg.HTTPTimeout,
-			scopeMode:   cfg.ScopeMode,
-			prompt:      promptWriterFor(cfg),
+			cfg:            cfg,
+			store:          store,
+			logger:         cfg.Logger,
+			stderr:         cfg.Stderr,
+			stdout:         cfg.Stdout,
+			stdin:          bufio.NewReader(cfg.Stdin),
+			tokenHTTP:      &http.Client{Transport: newBaseTransport(), Timeout: cfg.TokenTimeout},
+			httpTimeout:    cfg.HTTPTimeout,
+			scopeMode:      cfg.ScopeMode,
+			promptSeparate: cfg.PromptWriter != nil,
+			prompt:         promptWriterFor(cfg),
 		}, nil
 	default:
 		// Unreachable: ParseAuthProvider validated it above.
 		return nil, fmt.Errorf("%w: %q", ErrUnknownProvider, kind)
+	}
+}
+
+// SetStreams re-points the provider's interactive streams (used by
+// app.Deps.SetStreams when cobra injects its writers). A nil argument
+// leaves that stream unchanged. When a separate PromptWriter was
+// configured at construction, the code prompt follows stderr (structured
+// output must stay byte-clean); otherwise it follows stdout.
+func (p *oauth2Provider) SetStreams(in io.Reader, out, errOut io.Writer) {
+	if in != nil {
+		p.stdin = bufio.NewReader(in)
+	}
+	if out != nil {
+		p.stdout = out
+	}
+	if errOut != nil {
+		p.stderr = errOut
+	}
+	if p.promptSeparate {
+		if errOut != nil {
+			p.prompt = errOut
+		}
+	} else if out != nil {
+		p.prompt = out
+	}
+	if ts, ok := p.store.(*tieredStore); ok && errOut != nil {
+		ts.stderr = errOut
 	}
 }
 

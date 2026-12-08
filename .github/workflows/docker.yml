@@ -86,7 +86,7 @@ jobs:
           test -n "$DIGEST"
           ref="${IMAGE}@${DIGEST}"
           docker run --rm "$ref" --help >/dev/null
-          docker run --rm --entrypoint /golab-mcp "$ref" --help >/dev/null 2>&1
+          docker run --rm "$ref" mcp --help >/dev/null 2>&1
           cid="$(docker create --entrypoint /golab "$ref" --help)"
           trap 'docker rm "$cid" >/dev/null' EXIT
           for skill in golab-operations colab-mcp; do
