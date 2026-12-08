@@ -359,8 +359,8 @@ func launchSystemBrowser(target string) bool {
 	if _, err := exec.LookPath(name); err != nil {
 		return false
 	}
-	cmd := exec.Command(name, args...) // #nosec G204 -- fixed launcher, URL is an argument
 	//nolint:noctx // detached fire-and-forget launcher: a context would only strand Cmd.watchCtx (see launchSystemBrowser).
+	cmd := exec.Command(name, args...) // #nosec G204 -- fixed launcher, URL is an argument
 	return cmd.Start() == nil
 }
 

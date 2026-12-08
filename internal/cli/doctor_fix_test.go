@@ -44,7 +44,9 @@ func TestDoctorFixDryRunAndApplyBounds(t *testing.T) {
 		t.Fatalf("dry-run exit = %d, stderr = %s", code, h.stderr.String())
 	}
 	out := h.stdout.String()
-	if !strings.Contains(out, "chmod 600 "+sessions) {
+	// chmod remediations are POSIX-only: on Windows Inspect proposes none
+	// (ACLs govern), so only the rename remediation is asserted there.
+	if goruntime.GOOS != "windows" && !strings.Contains(out, "chmod 600 "+sessions) {
 		t.Fatalf("exact remediation missing: %s", out)
 	}
 	if !strings.Contains(out, "mv "+legacy+" "+legacy+".golab-backup") {

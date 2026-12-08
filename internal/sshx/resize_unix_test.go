@@ -8,6 +8,8 @@ import (
 	"os"
 	"sync/atomic"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 	"testing"
 	"time"
 
@@ -87,7 +89,7 @@ func TestInteractiveResizeWatchedWhenFdZero(t *testing.T) {
 		// Back fd 0 with a blocking pipe so the session's stdin copy does not
 		// hit EOF (real test stdin would end the shell instantly). The
 		// original fd 0 is restored afterwards.
-		savedStdin, err := syscall.Dup(0)
+		savedStdin, err := unix.Dup(0)
 		if err != nil {
 			t.Skipf("cannot dup stdin: %v", err)
 		}
@@ -95,7 +97,8 @@ func TestInteractiveResizeWatchedWhenFdZero(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := syscall.Dup3(int(pipeR.Fd()), 0, 0); err != nil {
+		// unix.Dup2 (Dup3 is Linux-only; plain Dup2 suffices here).
+		if err := unix.Dup2(int(pipeR.Fd()), 0); err != nil {
 			t.Skipf("cannot dup2 pipe onto fd 0: %v", err)
 		}
 		// An *os.File wrapping fd 0, exactly like os.Stdin on Unix.
@@ -118,7 +121,7 @@ func TestInteractiveResizeWatchedWhenFdZero(t *testing.T) {
 		defer func() {
 			cancel()
 			<-done
-			_ = syscall.Dup3(savedStdin, 0, 0)
+			_ = unix.Dup2(savedStdin, 0)
 			_ = pipeR.Close()
 			_ = pipeW.Close()
 		}()

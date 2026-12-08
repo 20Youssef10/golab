@@ -69,6 +69,11 @@ func setup(t *testing.T) (Config, FS, *recordFS) {
 	inj := FS{
 		Stat: fs.Stat, Chmod: fs.Chmod, Rename: fs.Rename,
 		TryLock: fs.TryLock, Now: fs.Now,
+		// Pin POSIX semantics: these tests assert chmod remediations, which
+		// Inspect deliberately does not propose on Windows (ACLs govern).
+		// Without this, withDefaults fills in the host GOOS and the suite
+		// fails on Windows runners.
+		GOOS: "linux",
 	}
 	return cfg, inj, fs
 }

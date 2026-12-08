@@ -241,6 +241,16 @@ func TestWatchdogExitsEarlyWhenExitMarkerExists(t *testing.T) {
 	if err != nil {
 		t.Skip("python3 unavailable")
 	}
+	if goruntime.GOOS == "windows" {
+		// Windows ships a python3 stub shim (Microsoft Store alias) that
+		// exits 1 without running anything; require a real interpreter via
+		// `python` or skip.
+		if alt, altErr := osexec.LookPath("python"); altErr == nil {
+			py = alt
+		} else {
+			t.Skip("no usable python interpreter on Windows")
+		}
+	}
 	dir := t.TempDir()
 	payload, err := json.Marshal(map[string]any{
 		"deadline":       float64(time.Now().Add(time.Hour).Unix()),

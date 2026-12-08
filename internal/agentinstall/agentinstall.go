@@ -476,7 +476,7 @@ func stripJSONC(raw []byte) []byte {
 		case c == '"':
 			inString = true
 			noComments = append(noComments, c)
-		case c == '/' && i+1 < len(raw) && raw[i+1] == '/':
+		case !(c != '/' || i+1 >= len(raw) || raw[i+1] != '/'):
 			// Line comment: skip to (but keep) the newline.
 			i += 2
 			for i < len(raw) && raw[i] != '\n' {

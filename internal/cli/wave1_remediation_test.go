@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"testing"
 	"time"
@@ -141,6 +142,11 @@ func TestWave1DoctorFixUsesInjectedPaths(t *testing.T) {
 		t.Fatalf("doctor --fix exit = %d, stderr=%q", code, h.stderr.String())
 	}
 	out := h.stdout.String()
+	if goruntime.GOOS == "windows" {
+		// chmod remediations are POSIX-only (doctorfix skips them on
+		// Windows); the injected-path contract is asserted on Unix.
+		return
+	}
 	if !strings.Contains(out, "chmod 600 "+sessions) {
 		t.Fatalf("missing chmod for injected sessions path:\n%s", out)
 	}

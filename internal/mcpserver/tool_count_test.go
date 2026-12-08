@@ -83,7 +83,9 @@ func TestToolCountSingleSource(t *testing.T) {
 		listed = append(listed, tool.Name)
 	}
 	for _, name := range listed {
-		if !strings.Contains(yml, "  - name: "+name+"\n") {
+		// Normalise CRLF: a Windows checkout may store the YAML with CRLF
+		// endings, which must not hide a present inventory entry.
+		if !strings.Contains(strings.ReplaceAll(yml, "\r\n", "\n"), "  - name: "+name+"\n") {
 			t.Errorf("tool %s missing from mcp-tools.yml", name)
 		}
 	}

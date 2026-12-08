@@ -46,7 +46,7 @@ jobs:
           if ($errors.Count -gt 0) { $errors | ForEach-Object { Write-Host $_.Message }; exit 1 }
           $digest = '2e9f08f50aef2c61098f84ab7e8f59f80709716a4c16d81fa96158753298b579'
           $expected = ($digest.Trim() -replace '^sha256:', '').Trim().ToLowerInvariant()
-          if ($expected -ne $digest) { throw "digest prefix strip broke $digest -> $expected" }
+          if ($expected -ne $digest) { throw "digest prefix strip broke ${digest} -> $expected" }
           Write-Host "install.ps1 smoke ok"
 
   lint:
