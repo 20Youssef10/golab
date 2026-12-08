@@ -8,6 +8,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -87,16 +88,19 @@ func TestDownloadDirStreamsLargeFile(t *testing.T) {
 }
 
 // BUG-06 (zip audit): the per-request timeout must be scoped to a single
-// send+read, not shared across the whole recursion. With ~100ms of latency
-// per request and a 2.5s budget, a parent directory plus four files takes
-// well over the budget in total yet each individual request fits easily;
-// the old shared-context implementation failed at the budget because the
-// parent's deadline was inherited by every descendant. Margins are wide:
-// the property under test is budget-vs-total, not local timer precision
-// (loaded CI runners overshoot small budgets by hundreds of ms).
+// send+read, not shared across the whole recursion. The fake server gates
+// every response until released, and the test releases requests one at a
+// time 200ms apart against a 450ms per-request budget: each individual
+// request completes in ~0ms once released (far inside its budget), but
+// the cumulative tree takes >1.2s (far beyond one budget). The old
+// shared-context implementation failed the later children at the shared
+// deadline; per-request scoping completes the whole tree. No server-side
+// sleeping is involved, so loaded runners cannot flake this: elapsed
+// time is driven by the release pacing alone.
 func TestDownloadDirPerRequestTimeoutNotWholeTree(t *testing.T) {
+	gate := make(chan struct{}, 16)
 	srv := newFakeContents(t, func(w http.ResponseWriter, r *http.Request) {
-		time.Sleep(100 * time.Millisecond)
+		<-gate // released by the test goroutine, one request at a time
 		p := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/contents/"), "/")
 		if p == "content/proj" {
 			entries := []any{}
@@ -118,17 +122,43 @@ func TestDownloadDirPerRequestTimeoutNotWholeTree(t *testing.T) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"message": "not found"})
 	})
 	cc := mustClient(t, testConfig(srv.URL)).(*client)
-	cc.requestTimeout = 2500 * time.Millisecond
+	cc.requestTimeout = 450 * time.Millisecond
 
 	dest := filepath.Join(t.TempDir(), "out")
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case gate <- struct{}{}:
+				select {
+				case <-stop:
+					return
+				case <-time.After(200 * time.Millisecond):
+				}
+			case <-stop:
+				return
+			}
+		}
+	}()
 	start := time.Now()
 	n, err := cc.DownloadDir(context.Background(), "content/proj", dest)
 	elapsed := time.Since(start)
+	close(stop)
+	wg.Wait()
 	if err != nil {
 		t.Fatalf("DownloadDir with per-request timeout: %v after %v", err, elapsed)
 	}
 	if n != 4 {
 		t.Fatalf("count = %d, want 4 (elapsed %v)", n, elapsed)
+	}
+	// Sanity: cumulative time really did cross the shared-deadline point
+	// (5 gated requests paced 200ms apart), so a whole-tree deadline
+	// implementation could not have passed.
+	if elapsed <= 450*time.Millisecond {
+		t.Fatalf("elapsed %v did not cross the 450ms budget: pacing ineffective", elapsed)
 	}
 	for i := 1; i <= 4; i++ {
 		assertFileBytes(t, filepath.Join(dest, fmt.Sprintf("f%d.txt", i)), []byte("x"))
