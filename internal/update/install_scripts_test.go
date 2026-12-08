@@ -50,29 +50,6 @@ var cosignPublishedV265 = map[string]string{
 
 const cosignChecksumsDigest = "4037b3c8d222e970cf0c030147471f44743626323cb0904820e59869e03968ef"
 
-// publishedV050 is an independent transcription of the SIGNED v0.5.0
-// checksums.txt (all 16 lines: 13 tar.gz + 3 windows zip), downloaded from
-// https://github.com/20Youssef10/golab/releases/download/v0.5.0/checksums.txt
-// (SHA-256 of that file: b42a136b11d94e57df4a9a12c80b2e02289eb0c5c5f0d679342cbb2ec0af3270).
-var publishedV050 = map[string]string{
-	"golab_0.5.0_darwin_amd64.tar.gz":  "c6d11fbb781c4338f8881af3e1e3d4794b7cff44e939ea32304444d0cabc5b98",
-	"golab_0.5.0_darwin_arm64.tar.gz":  "d3ac07c7f8428fc5201377a592a56c2f2cf2701ee5ea602b46ec09e72601d878",
-	"golab_0.5.0_freebsd_386.tar.gz":   "399c9d989a662be26b4d1586dddc48880276e0ff26f993528f907b42f50c943e",
-	"golab_0.5.0_freebsd_amd64.tar.gz": "19435480c6d5679fcabf08500b2d96fed0ae8446343454beba5118a0561b8e7e",
-	"golab_0.5.0_freebsd_arm64.tar.gz": "031a4b712d5a196664b6b80fb5f170b1a3696c9495953a3c299bf29933dc501c",
-	"golab_0.5.0_linux_386.tar.gz":     "c9360ea4168b0e6efdb345db3d1c74d94372502be76c96ec6b28180625978c3c",
-	"golab_0.5.0_linux_amd64.tar.gz":   "ba5bf2dee8d0a93de7041d8f8b011457001eb5c0ac97b60a025d0045b1074b9f",
-	"golab_0.5.0_linux_arm.tar.gz":     "0b5418840b374ab31f688483ac0d6c20916841e4f8cad927d77f62874db832f0",
-	"golab_0.5.0_linux_arm64.tar.gz":   "0fb7a21fbac9075e1b101f2cf13ced6ffacbf4dec67706dd93e44dc674895425",
-	"golab_0.5.0_linux_riscv64.tar.gz": "c24cf6b3ea956f2aa386ae91474be75075f977409cebe85e78b20181b6e2c300",
-	"golab_0.5.0_windows_386.tar.gz":   "2d08714bd8f67948878c640a4401b0d64fae7e3c49449b8cb27d83eb9c824447",
-	"golab_0.5.0_windows_386.zip":      "cdf5894894601c5f0d3ac5493938b05789ec050f58f2f0a3d20e651d62c763aa",
-	"golab_0.5.0_windows_amd64.tar.gz": "42dc0365510203f9229f5c3c9697c35d2cb8e8ad187180eba1e01438585ff874",
-	"golab_0.5.0_windows_amd64.zip":    "2e9f08f50aef2c61098f84ab7e8f59f80709716a4c16d81fa96158753298b579",
-	"golab_0.5.0_windows_arm64.tar.gz": "850e113ade3b86de7b14d5e49b083131d1369b5fb50e71b1718c800a4ec34e88",
-	"golab_0.5.0_windows_arm64.zip":    "639cebf29b8eefd13ef1df6a6ffe15e11d6c0e0a14e1661e5b8fa4c95bbd0a98",
-}
-
 // publishedV060 is an independent transcription of the SIGNED v0.6.0
 // checksums.txt (all 16 lines: 13 tar.gz + 3 windows zip), downloaded from
 // https://github.com/20Youssef10/golab/releases/download/v0.6.0/checksums.txt
