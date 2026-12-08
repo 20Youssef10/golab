@@ -6,7 +6,7 @@
   "captured": "2026-11-26",
   "live": false,
   "snapshot_commands": 9,
-  "current_commands": 72,
+  "current_commands": 74,
   "added_commands": [
     "golab",
     "golab account",
@@ -44,12 +44,14 @@
     "golab grep",
     "golab help",
     "golab init",
+    "golab init-gcp-project",
     "golab install",
     "golab jobs",
     "golab log",
     "golab logout",
     "golab logs",
     "golab ls",
+    "golab mcp",
     "golab pay",
     "golab ps",
     "golab readme",
@@ -95,6 +97,7 @@
       "wait-capacity"
     ],
     "golab sessions": [
+      "json",
       "web"
     ]
   },

@@ -1,3 +1,5 @@
+Show the version of the Colab CLI
+
 Usage:
   golab version [flags]
 

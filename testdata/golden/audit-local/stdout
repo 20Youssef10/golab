@@ -9,6 +9,11 @@
       "name": "config_dir",
       "path": "<TMPDIR>",
       "mode": "<MODE>"
+    },
+    {
+      "name": "accounts",
+      "path": "<TMPDIR>",
+      "mode": "<MODE>"
     }
   ],
   "capabilities": {

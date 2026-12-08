@@ -146,7 +146,7 @@ func runDetached(cmd *cobra.Command, args []string, ttl time.Duration) error {
 		// find that VM again — tear it down instead of orphaning a billable
 		// runtime, and fail loudly.
 		teardown(context.Background(), d, name, s, "detach_failed")
-		return fmt.Errorf("[colab] detached run %s started on session '%s' but recording it locally failed: %v; torn down the session to avoid an orphaned billable VM", id, name, err)
+		return fmt.Errorf("[colab] detached run %s started on session '%s' but recording it locally failed: %w; torn down the session to avoid an orphaned billable VM", id, name, err)
 	}
 	writeEvent(d, name, "detached_run_started", map[string]any{
 		"run_id": id, "ttl": rec.TTL, "deadline": rec.DeadlineAt.Format(time.RFC3339),

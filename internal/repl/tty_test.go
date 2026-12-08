@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -289,9 +290,45 @@ func TestREPLHistoryLoadsLegacyPlainLines(t *testing.T) {
 // F-06 regression: after a multi-line submit, the first redraw of the next
 // prompt must not move the cursor up over the previous output. prevLines is
 // reset when the editor clears its buffer on Enter.
+// lockedBuffer is a mutex-guarded bytes.Buffer: the editor goroutine writes
+// redraws while the test goroutine polls, so unsynchronised access races
+// under -race (CI). The mutex makes the polling reads explicit and safe.
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+func (l *lockedBuffer) Len() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Len()
+}
+
+func (l *lockedBuffer) tailFrom(mark int) string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	s := l.b.String()
+	if mark > len(s) {
+		return ""
+	}
+	return s[mark:]
+}
+
 func TestEditorRedrawAfterSubmitDoesNotEraseOutput(t *testing.T) {
-	var out bytes.Buffer
-	f := &ttyFrontend{baseFrontend: baseFrontend{out: &out}}
+	out := &lockedBuffer{}
+	f := &ttyFrontend{baseFrontend: baseFrontend{out: out}}
 	pipeR, pipeW := io.Pipe()
 	defer func() { _ = pipeW.Close(); _ = pipeR.Close() }()
 	// reset wired exactly as ttyFrontend.Run wires it.
@@ -322,12 +359,12 @@ func TestEditorRedrawAfterSubmitDoesNotEraseOutput(t *testing.T) {
 	}
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		if strings.Contains(out.String()[mark:], "x") {
+		if strings.Contains(out.tailFrom(mark), "x") {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	tail := out.String()[mark:]
+	tail := out.tailFrom(mark)
 	if strings.Contains(tail, "\x1b[1A") {
 		t.Fatalf("redraw after submit erased prior output lines: %q (full %q)", tail, out.String())
 	}

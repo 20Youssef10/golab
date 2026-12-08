@@ -487,7 +487,7 @@ func stripJSONC(raw []byte) []byte {
 			} else {
 				i-- // balance the loop increment at end-of-input
 			}
-		case c == '/' && i+1 < len(raw) && raw[i+1] == '*':
+		case !(c != '/' || i+1 >= len(raw) || raw[i+1] != '*'):
 			// Block comment: replace with a space so tokens stay separated.
 			i += 2
 			for i < len(raw) && !(raw[i] == '*' && i+1 < len(raw) && raw[i+1] == '/') {
