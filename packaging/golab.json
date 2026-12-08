@@ -1,21 +1,21 @@
 {
   "_comment": "Pinned to signed GitHub Release v0.5.0 artifacts. Hashes are copied verbatim from that release's checksums.txt (SHA-256 of each .tar.gz, NOT of the unpacked golab.exe). URLs were verified reachable. Scoop keeps the .tar.gz form it has always used; winget (20Youssef10.golab.installer.yaml) is the channel that uses the .zip repacks, and both forms are published for every Windows target in v0.5.0. BUMP: publish a new annotated vX.Y.Z tag first, then replace every 0.5.0 here and copy the three windows_{amd64,arm64,386} .tar.gz hashes from the new checksums.txt; keep internal/version.Number and the brew/winget/nfpm configs on the same version. JSON has no comments, hence this key (Scoop ignores unknown keys).",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Unofficial Go port of the Google Colab CLI",
   "homepage": "https://github.com/20Youssef10/golab",
   "license": "Apache-2.0",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/20Youssef10/golab/releases/download/v0.5.0/golab_0.5.0_windows_amd64.tar.gz",
-      "hash": "42dc0365510203f9229f5c3c9697c35d2cb8e8ad187180eba1e01438585ff874"
+      "url": "https://github.com/20Youssef10/golab/releases/download/v0.6.0/golab_0.6.0_windows_amd64.tar.gz",
+      "hash": "6a840ec54028ab53b04d258a463b4063d678657e7ddeb1d8d49a6e202ac0da27"
     },
     "arm64": {
-      "url": "https://github.com/20Youssef10/golab/releases/download/v0.5.0/golab_0.5.0_windows_arm64.tar.gz",
-      "hash": "850e113ade3b86de7b14d5e49b083131d1369b5fb50e71b1718c800a4ec34e88"
+      "url": "https://github.com/20Youssef10/golab/releases/download/v0.6.0/golab_0.6.0_windows_arm64.tar.gz",
+      "hash": "2406fc568657ad8a13dbf0ba19cc019a982d12fc177b8bda9239260f73637647"
     },
     "32bit": {
-      "url": "https://github.com/20Youssef10/golab/releases/download/v0.5.0/golab_0.5.0_windows_386.tar.gz",
-      "hash": "2d08714bd8f67948878c640a4401b0d64fae7e3c49449b8cb27d83eb9c824447"
+      "url": "https://github.com/20Youssef10/golab/releases/download/v0.6.0/golab_0.6.0_windows_386.tar.gz",
+      "hash": "c01fd39a1dbeccafe2a41f650228568788b9378e038274e4666e10d8092b2f9f"
     }
   },
   "bin": "golab.exe",

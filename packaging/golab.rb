@@ -17,28 +17,28 @@
 class Golab < Formula
   desc 'Unofficial Go port of the Google Colab CLI'
   homepage 'https://github.com/20Youssef10/golab'
-  version '0.5.0'
+  version '0.6.0'
   license 'Apache-2.0'
 
   on_macos do
     on_intel do
-      url 'https://github.com/20Youssef10/golab/releases/download/v0.5.0/golab_0.5.0_darwin_amd64.tar.gz'
-      sha256 'c6d11fbb781c4338f8881af3e1e3d4794b7cff44e939ea32304444d0cabc5b98'
+      url 'https://github.com/20Youssef10/golab/releases/download/v0.6.0/golab_0.6.0_darwin_amd64.tar.gz'
+      sha256 'cb4cfe3d4783fc5219d6b755372dbb00419311a6f5460cbe35d5237b2af132c2'
     end
     on_arm do
-      url 'https://github.com/20Youssef10/golab/releases/download/v0.5.0/golab_0.5.0_darwin_arm64.tar.gz'
-      sha256 'd3ac07c7f8428fc5201377a592a56c2f2cf2701ee5ea602b46ec09e72601d878'
+      url 'https://github.com/20Youssef10/golab/releases/download/v0.6.0/golab_0.6.0_darwin_arm64.tar.gz'
+      sha256 '18a8607a5f024d14493b03e63f68f39f8be0ef756dc27374fd956e6343fc52c8'
     end
   end
 
   on_linux do
     on_intel do
-      url 'https://github.com/20Youssef10/golab/releases/download/v0.5.0/golab_0.5.0_linux_amd64.tar.gz'
-      sha256 'ba5bf2dee8d0a93de7041d8f8b011457001eb5c0ac97b60a025d0045b1074b9f'
+      url 'https://github.com/20Youssef10/golab/releases/download/v0.6.0/golab_0.6.0_linux_amd64.tar.gz'
+      sha256 '024ecfc401cf9c06fe0b7425a576641e2f453e490dac4f80b9f884396df0ca7b'
     end
     on_arm do
-      url 'https://github.com/20Youssef10/golab/releases/download/v0.5.0/golab_0.5.0_linux_arm64.tar.gz'
-      sha256 '0fb7a21fbac9075e1b101f2cf13ced6ffacbf4dec67706dd93e44dc674895425'
+      url 'https://github.com/20Youssef10/golab/releases/download/v0.6.0/golab_0.6.0_linux_arm64.tar.gz'
+      sha256 '15957a23ddf9dd91fbf731d20e17dcc308548d4cdd9a1b5ff832e24a9e959fec'
     end
   end
 
