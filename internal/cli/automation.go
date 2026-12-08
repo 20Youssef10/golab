@@ -14,6 +14,7 @@ import (
 	goruntime "runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -541,10 +542,19 @@ func driveCommand() *cobra.Command {
 			// pyRepr keeps a hostile mount path from becoming Python source.
 			code := "from google.colab import drive\ndrive.mount(" + pyRepr(path) + ")"
 
+			// H-05: the consent goroutine derives from the COMMAND context
+			// (not Background) and is joined before drivemount returns, so
+			// cancellation cannot leave it polling/writing/closing stdin
+			// after the command has exited. done is closed by the goroutine
+			// itself; driveDone (buffered) lets the join below wait for it
+			// after runAutomation returns.
+			driveDone := make(chan struct{}, 1)
+			var driveFired atomic.Bool
 			hook := func(req runtime.Request, kernel runtime.Kernel) bool {
 				if req.AuthType != "dfs_ephemeral" {
 					return false
 				}
+				driveFired.Store(true)
 				writeEvent(d, s.Name, history.EventColabRequest, map[string]any{
 					"type": "dfs_ephemeral", "colab_msg_id": req.ColabMsgID,
 				})
@@ -552,7 +562,8 @@ func driveCommand() *cobra.Command {
 				// The runtime already calls hooks off its WS reader; a second
 				// goroutine keeps the reply send fully decoupled from Execute.
 				go func() {
-					ctx, cancel := context.WithTimeout(context.Background(), interactiveAutomationTimeout)
+					defer func() { driveDone <- struct{}{} }()
+					ctx, cancel := context.WithTimeout(cmd.Context(), interactiveAutomationTimeout)
 					defer cancel()
 					defer func() {
 						if e := kernel.SendColabReply(ctx, req, nil); e != nil {
@@ -610,10 +621,19 @@ func driveCommand() *cobra.Command {
 				return true
 			}
 
-			return runAutomation(cmd.Context(), d, automationSpec{
+			err = runAutomation(cmd.Context(), d, automationSpec{
 				name: s.Name, op: "drivemount", path: path, code: code,
 				allowStdin: true, timeout: interactiveAutomationTimeout, hook: hook,
 			})
+			// Join the consent goroutine (if the hook fired) so no write to
+			// stderr/stdin can race the caller after we return. Its context
+			// derives from cmd.Context(), so it exits promptly once the
+			// parent is done; while the parent is live this blocks until
+			// the goroutine signals completion exactly once.
+			if driveFired.Load() {
+				<-driveDone
+			}
+			return err
 		},
 	}
 	cmd.Flags().StringVarP(&name, "session", "s", "", "Session name")

@@ -95,13 +95,13 @@ function Bootstrap-Cosign {
     $pinned = $COSIGN_PINNED[$asset]
     if ([string]::IsNullOrEmpty($pinned)) { throw "no pinned cosign digest for $asset" }
     if ($expected -ne $pinned) {
-        throw "published cosign checksum changed for $asset: $expected != pinned $pinned"
+        throw "published cosign checksum changed for ${asset}: $expected != pinned $pinned"
     }
     $bin = Join-Path $TempDir 'cosign.exe'
     Save-Url -Uri "$COSIGN_BASE/$asset" -Path $bin
     $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $bin).Hash.ToLowerInvariant()
     if ($actual -ne $expected) {
-        throw "cosign bootstrap checksum mismatch for $asset: got $actual, want $expected"
+        throw "cosign bootstrap checksum mismatch for ${asset}: got $actual, want $expected"
     }
     $script:cosignBin = $bin
     Write-Host "install: bootstrapped verified cosign $COSIGN_VERSION from $COSIGN_BASE"
