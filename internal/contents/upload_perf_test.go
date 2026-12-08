@@ -150,14 +150,26 @@ func TestUploadDirRequestCountsBaseline(t *testing.T) {
 // runtime-proxy tunnel.
 type slowUploadServer struct {
 	*fakeContents
-	delay time.Duration
+	delay    time.Duration
+	inFlight atomic.Int32
+	maxSeen  atomic.Int32
 }
 
 func newSlowUploadServer(t *testing.T, delay time.Duration) *slowUploadServer {
 	t.Helper()
 	s := &slowUploadServer{delay: delay}
 	s.fakeContents = newFakeContents(t, func(w http.ResponseWriter, r *http.Request) {
+		// Track real overlap so tests can prove concurrency directly
+		// instead of relying on wall-clock ratios (runner-dependent).
+		cur := s.inFlight.Add(1)
+		for {
+			old := s.maxSeen.Load()
+			if cur <= old || s.maxSeen.CompareAndSwap(old, cur) {
+				break
+			}
+		}
 		time.Sleep(s.delay)
+		s.inFlight.Add(-1)
 		if r.Method == http.MethodPut {
 			writeJSON(w, http.StatusCreated, map[string]any{"type": "file"})
 			return
@@ -200,19 +212,23 @@ func TestUploadDirJobsParallelSpeedsUp(t *testing.T) {
 	if len(reqs) != 13 {
 		t.Fatalf("requests = %d, want 13 (same as sequential)", len(reqs))
 	}
-	// Comparative bound (not a fixed wall-clock budget, which loaded CI
-	// runners cannot meet reliably): the same tree sequentially on the same
-	// server must take materially longer. Directory PUTs stay sequential in
-	// both paths, so parallel ≈ dirs + ceil(files/jobs) latencies vs
-	// dirs + files latencies sequentially.
+	// Deterministic concurrency proof (not a wall-clock ratio, which is
+	// runner-dependent — Apple Silicon CI showed only ~1.3x despite real
+	// parallelism): the server must observe overlapping in-flight file
+	// PUTs under jobs=4. The sequential baseline below records maxSeen=1
+	// for contrast on the same server.
+	if got := srv.maxSeen.Load(); got < 3 {
+		t.Fatalf("parallel upload never overlapped: max in-flight = %d, want >= 3 (elapsed %v)", got, elapsed)
+	}
+	srv.maxSeen.Store(0)
 	seqStart := time.Now()
 	if _, err := c.UploadDir(context.Background(), root, "content/perf-seq"); err != nil {
 		t.Fatalf("sequential UploadDir: %v", err)
 	}
 	seqElapsed := time.Since(seqStart)
-	t.Logf("sequential jobs=1: %v (parallel %v)", seqElapsed, elapsed)
-	if elapsed*3 >= seqElapsed*2 {
-		t.Fatalf("parallel upload (%v) not materially faster than sequential (%v)", elapsed, seqElapsed)
+	t.Logf("sequential jobs=1: %v (parallel %v); sequential max in-flight = %d", seqElapsed, elapsed, srv.maxSeen.Load())
+	if got := srv.maxSeen.Load(); got != 1 {
+		t.Fatalf("sequential upload overlapped (max in-flight %d); want exactly 1", got)
 	}
 }
 
