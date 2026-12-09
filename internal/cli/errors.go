@@ -64,8 +64,53 @@ func sessionErr(name string, err error) error {
 	return err
 }
 
-// mapError is the single error→message/exit-code table (docs/03 §5). It never
+// sessionLostError is the typed result of pruning a session after a terminal
+// 401/404 (see pruneLost in helpers.go). It carries the session name so
+// mapError can reproduce the exact pre-B-10 message
+// ("[colab] Session '<name>' appears to be lost (404/401). Cleaning up.",
+// exit 1) instead of pruneLost hand-rolling exitf. Its Error() returns that
+// final message verbatim, so any surface that prints the error before
+// mapping still shows the identical text.
+type sessionLostError struct{ name string }
+
+func (e *sessionLostError) Error() string {
+	return fmt.Sprintf("[colab] Session '%s' appears to be lost (404/401). Cleaning up.", e.name)
+}
+
+// Is keeps errors.Is(err, runtime.ErrSessionLost) working through the prune,
+// mirroring sessionNotFoundError above. mapError checks the concrete type
+// before its ErrSessionLost case, so the name-carrying message wins.
+func (e *sessionLostError) Is(target error) bool { return target == runtime.ErrSessionLost }
+
+// mapError is the central error→message/exit-code table (docs/03 §5). It never
 // string-matches a status code and always redacts free-form messages.
+//
+// B-10 inventory (2026-12-09): this table is the destination, not yet the
+// whole story. Deliberate per-command overrides outside it, counted by grep
+// over internal/cli/*.go excluding *_test.go and excluding this file:
+//
+//   - usage exit 2: usagef(...) ×109 and direct exitf(2, ...) ×11 (the
+//     helpers.go arg validators noArgs/exactArgs/maxArgs plus pre-allocation
+//     validation). Exit 2 is an invocation error, so it is decided where the
+//     invalid flag/value is known, before any allocation; flagError below
+//     does the same for cobra parse errors.
+//   - direct exitf(1, "[colab] <cmd>: ...", logx.Redact(err)) reports ×86:
+//     each carries a command-specific prefix the generic table cannot
+//     reproduce. Because they already build an *exitError, the passthrough
+//     above keeps their exact code and message.
+//   - variable-code exitf(code|exitCode|rc|exit|ee.code, ...) ×10 plus
+//     exitf(130, ...) ×2: script and remote exit-code mirroring (sys.exit,
+//     audit-severity, ssh remote code, cancellation), where the code is data
+//     from the kernel/process, not an error class.
+//   - exitCausef(...) ×7: typed-cause sites whose cause callers still
+//     errors.As through the exitError carrier.
+//
+// Migration is incremental: pruneLost (helpers.go) was the hand-rolled
+// 404/401 site and now returns *sessionLostError, mapped below. Remaining
+// sites are catalogued here so new commands route new error classes through
+// this table instead of adding another override. Current mapError call
+// sites (2026-12-09): root.go ×2 (deps construction in PersistentPreRunE,
+// execute tail) and execution.go redactedExecError ×1.
 func mapError(err error) error {
 	if err == nil {
 		return nil
@@ -77,6 +122,13 @@ func mapError(err error) error {
 	var missing *sessionNotFoundError
 	if errors.As(err, &missing) {
 		return exitf(1, "[colab] Session '%s' not found.", missing.name)
+	}
+	var lost *sessionLostError
+	if errors.As(err, &lost) {
+		// Before the generic ErrSessionLost case below: the pruned-session
+		// message carries the name and the cleanup note, and must produce
+		// the identical text pruneLost emitted before B-10.
+		return exitf(1, "%s", lost.Error())
 	}
 	switch {
 	case errors.Is(err, colabapi.ErrTooManyAssignments):

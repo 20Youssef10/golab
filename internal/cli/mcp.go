@@ -18,7 +18,7 @@ import (
 // noTTLEnforcementAnnotation so the root PersistentPreRunE neither expires
 // sessions nor runs the update notice for this long-lived server process.
 func registerMCPCommand(root *cobra.Command) {
-	var transport, addr, golabBin, authToken string
+	var transport, addr, golabBin string
 	var allowInterfaces bool
 	cmd := &cobra.Command{
 		Use:   "mcp",
@@ -45,7 +45,6 @@ func registerMCPCommand(root *cobra.Command) {
 				Transport:       transport,
 				Addr:            addr,
 				GolabBin:        golabBin,
-				AuthToken:       authToken,
 				AllowInterfaces: allowInterfaces,
 			}, "golab mcp", cmd.ErrOrStderr())
 			if code == 0 {
@@ -60,12 +59,11 @@ func registerMCPCommand(root *cobra.Command) {
 	f.StringVar(&transport, "transport", "stdio", "transport: stdio or http")
 	f.StringVar(&addr, "addr", "127.0.0.1:8080", "HTTP listen address (http transport only; loopback by default)")
 	f.StringVar(&golabBin, "golab-bin", "", "path to the golab binary (default: current executable)")
-	// Default stays empty so help/error output can never echo the token;
-	// RunServe falls back to GOLAB_MCP_AUTH_TOKEN via resolveAuthToken.
-	f.StringVar(&authToken, "auth-token", "",
-		"Bearer token required on every HTTP request (env GOLAB_MCP_AUTH_TOKEN)")
+	// B-08 (WS4 F-01): no --auth-token flag. The bearer token is env-only
+	// (GOLAB_MCP_AUTH_TOKEN, read by mcpserver.resolveAuthToken) so it
+	// never appears in argv, where any local user could read it via ps.
 	f.BoolVar(&allowInterfaces, "allow-interfaces", false,
-		"Permit wildcard HTTP binds (0.0.0.0, ::, empty host); requires --auth-token")
+		"Permit wildcard HTTP binds (0.0.0.0, ::, empty host); requires GOLAB_MCP_AUTH_TOKEN")
 	root.AddCommand(cmd)
 }
 
@@ -115,7 +113,6 @@ var mcpServeFlags = map[string]bool{
 	"transport":        true,
 	"addr":             true,
 	"golab-bin":        true,
-	"auth-token":       true,
 	"allow-interfaces": true,
 	"h":                true,
 	"help":             true,
@@ -124,10 +121,9 @@ var mcpServeFlags = map[string]bool{
 // mcpServeValueFlags are the serve flags that take a separate argv value
 // (as opposed to booleans such as --allow-interfaces).
 var mcpServeValueFlags = map[string]bool{
-	"transport":  true,
-	"addr":       true,
-	"golab-bin":  true,
-	"auth-token": true,
+	"transport": true,
+	"addr":      true,
+	"golab-bin": true,
 }
 
 // looksLikeMCPInvocation reports whether args look like a golab-mcp server

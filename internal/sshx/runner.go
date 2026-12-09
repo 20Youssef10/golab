@@ -14,6 +14,19 @@ import (
 // handshake error, the remote status for `-- CMD`, 130 when a piped command is
 // interrupted, and 0 for a clean interactive/proxy bridge.
 func (r *Runner) Run(ctx context.Context) (int, error) {
+	return r.run(ctx, nil)
+}
+
+// RunWithKey is Run with a caller-resolved key. Callers that must validate
+// --identity BEFORE any allocation (which spends money) resolve the key
+// once, up front, and pass the material through here, so a passphrase
+// prompt or permission warning happens once rather than twice. A nil key
+// resolves inside, exactly as Run does.
+func (r *Runner) RunWithKey(ctx context.Context, prefetched *KeyMaterial) (int, error) {
+	return r.run(ctx, prefetched)
+}
+
+func (r *Runner) run(ctx context.Context, prefetched *KeyMaterial) (int, error) {
 	if err := ctx.Err(); err != nil {
 		return r.interruptedExitCode(), nil
 	}
@@ -35,9 +48,15 @@ func (r *Runner) Run(ctx context.Context) (int, error) {
 	stopSignals := InstallTerminationSignals(terminationHandler(cancel, teardown, &interrupted))
 	defer stopSignals()
 
-	key, err := ResolveKeyWithWriter(r.cfg.Identity, r.cfg.Stderr)
-	if err != nil {
-		return 2, err
+	var key KeyMaterial
+	if prefetched != nil {
+		key = *prefetched
+	} else {
+		resolved, err := ResolveKeyWithWriter(r.cfg.Identity, r.cfg.Stderr)
+		if err != nil {
+			return 2, err
+		}
+		key = resolved
 	}
 	hc := r.cfg.HTTPClient
 	if hc == nil {
@@ -73,9 +92,26 @@ func (r *Runner) Run(ctx context.Context) (int, error) {
 // runs BEFORE teardown: a slow --rm callback must not delay unblocking the
 // session (the callback is still exactly-once via Teardown's sync.Once, and
 // Run's deferred teardown.Run waits for it).
+//
+// Second-signal escalation (audit 2026-12-09 P1-1 / B-01): the first signal
+// takes the graceful path; a second signal restores the default disposition
+// instead of being swallowed by signal.Notify forever, so a further signal
+// kills the process (the user never needs SIGKILL). The second press itself
+// is consumed delivering the signal that triggers the restore. Handler
+// invocations from InstallTerminationSignals are serial, but the Windows
+// console-close callback arrives on its own thread, hence atomics.
 func terminationHandler(cancel context.CancelFunc, teardown *Teardown, interrupted *atomic.Bool) func(os.Signal) {
+	var escalated atomic.Bool
 	return func(os.Signal) {
-		interrupted.Store(true)
+		if escalated.Load() {
+			return
+		}
+		if !interrupted.CompareAndSwap(false, true) {
+			if escalated.CompareAndSwap(false, true) {
+				restoreDefaultSignalsHook()
+			}
+			return
+		}
 		cancel()
 		_ = teardown.Run(context.Background())
 	}

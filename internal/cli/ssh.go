@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -188,6 +189,37 @@ func sshTeardown(ctx context.Context, d *app.Deps, s state.Session) error {
 	return firstErr
 }
 
+// resolveSSHIdentityBeforeAllocation resolves an explicit --identity up
+// front, BEFORE resolveSSHTarget can allocate a billable runtime (audit
+// 2026-12-09 F-03 / B-07), mirroring run's script stat pre-check. The
+// material is returned for pass-through to sshx.Runner.RunWithKey so a
+// passphrase prompt or permission warning happens once, not twice. An
+// empty identity returns (nil, nil): discovery stays inside the runner.
+//
+// Signer-check: an explicit private-key identity that resolves with no
+// signer can never authenticate the embedded client (a passphrase prompt,
+// when a terminal is available, has already had its chance inside
+// ResolveKeyWithWriter), so fail here instead of after allocation.
+// Public-only (.pub) identities are exempt: signer-less material is
+// legitimate for them, as the agent may supply the signer.
+func resolveSSHIdentityBeforeAllocation(d *app.Deps, identity string) (*sshx.KeyMaterial, error) {
+	if identity == "" {
+		return nil, nil
+	}
+	km, err := sshx.ResolveKeyWithWriter(identity, d.Stderr)
+	if err != nil {
+		return nil, mapSSHRunError(err)
+	}
+	if !strings.HasSuffix(strings.ToLower(identity), ".pub") && len(km.Signers) == 0 {
+		return nil, mapSSHRunError(&sshx.KeyError{
+			Path: identity,
+			Reason: "no usable signer for this key (it may be passphrase-protected " +
+				"with no unlocked ssh-agent copy, or public-only with no agent signer)",
+		})
+	}
+	return &km, nil
+}
+
 // mapSSHRunError maps the typed errors returned by sshx.Runner to the CLI's
 // exit-code contract. Handshake explanations are produced by
 // sshx.ExplainHandshakeFailure (never by matching status strings here).
@@ -229,6 +261,13 @@ func sshCommand() *cobra.Command {
 				if _, err := sshx.NormalizeHostKeyFingerprint(acceptHostKey); err != nil {
 					return usagef("[colab] --accept-host-key: %v", err)
 				}
+			}
+			// Validate the explicit identity BEFORE resolveSSHTarget: a
+			// missing or signer-less key must never reach an allocation
+			// (which spends money).
+			keyMaterial, err := resolveSSHIdentityBeforeAllocation(d, identity)
+			if err != nil {
+				return err
 			}
 			mode := selectSSHMode(proxyMode, internalMode, args)
 			if explainRequested(cmd) {
@@ -282,7 +321,7 @@ func sshCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			rc, err := runner.Run(cmd.Context())
+			rc, err := runner.RunWithKey(cmd.Context(), keyMaterial)
 			if err != nil {
 				return mapSSHRunError(err)
 			}

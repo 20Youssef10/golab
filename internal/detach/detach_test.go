@@ -10,6 +10,7 @@ import (
 	osexec "os/exec"
 	"path/filepath"
 	goruntime "runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -189,7 +190,10 @@ func TestLauncherSchedulesRemoteTTLWatchdog(t *testing.T) {
 		t.Fatalf("deadline_at %q is not RFC3339: %v", deadline, err)
 	}
 
-	// The watchdog reads deadline and polling interval from the quoted payload.
+	// The payload still carries the numeric deadline/interval, and the
+	// watchdog no longer reads it at runtime (F-09): BuildLauncher embeds
+	// those numbers in the watchdog source it writes, so the runner can
+	// delete payload.b64 right after reading it without racing the watchdog.
 	raw := mustJSON(t, p)
 	var values map[string]any
 	if err := json.Unmarshal(raw, &values); err != nil {
@@ -208,6 +212,14 @@ func TestLauncherSchedulesRemoteTTLWatchdog(t *testing.T) {
 	// assembled from user text.
 	if !strings.Contains(src, `\n_R = sys.argv[1]\n`) {
 		t.Fatalf("watchdog source is not quoted:\n%s", src)
+	}
+	// F-09: the embedded watchdog deadline is the payload's numeric deadline.
+	if want := "_deadline = " + strconv.FormatInt(p.Deadline, 10); !strings.Contains(src, want) {
+		t.Fatalf("launcher watchdog lacks embedded %q:\n%s", want, src)
+	}
+	// F-09: the embedded runner unlinks the payload after reading it.
+	if !strings.Contains(src, "os.unlink(_payload)") {
+		t.Fatalf("launcher runner does not unlink payload.b64:\n%s", src)
 	}
 }
 
@@ -232,59 +244,97 @@ func TestRecordDeadlinePrefersAbsoluteAndFallsBack(t *testing.T) {
 	}
 }
 
-// P2 (AUDIT-05 Track 4): the remote watchdog must exit as soon as the job's
-// exit marker exists, instead of sleeping until the absolute deadline. The
-// deadline here is an hour out, so a watchdog that only checks the marker
-// after the deadline cannot finish within the test timeout.
-func TestWatchdogExitsEarlyWhenExitMarkerExists(t *testing.T) {
+// requirePython returns a real Python interpreter for the remote-source
+// tests, skipping when none answers. Windows' python3/python shims can exist
+// on PATH yet exit 1 without running anything (Store alias), and a cold
+// interpreter start on a loaded runner can exceed a tight budget, so probe
+// --version first: skip only when no real interpreter answers; the logic
+// itself is what is under test, not host python provisioning.
+func requirePython(t *testing.T) string {
+	t.Helper()
 	py, err := osexec.LookPath("python3")
 	if err != nil {
 		t.Skip("python3 unavailable")
 	}
 	if goruntime.GOOS == "windows" {
-		// Windows ships a python3 stub shim (Microsoft Store alias) that
-		// exits 1 without running anything; require a real interpreter via
-		// `python` or skip.
 		if alt, altErr := osexec.LookPath("python"); altErr == nil {
 			py = alt
 		} else {
 			t.Skip("no usable python interpreter on Windows")
 		}
 	}
+	if out, probeErr := osexec.Command(py, "--version").CombinedOutput(); probeErr != nil || !strings.Contains(string(out), "Python") {
+		t.Skipf("no usable python interpreter (%s): %v %s", py, probeErr, out)
+	}
+	return py
+}
+
+// P2 (AUDIT-05 Track 4): the remote watchdog must exit as soon as the job's
+// exit marker exists, instead of sleeping until the absolute deadline. The
+// deadline here is an hour out, so a watchdog that only checks the marker
+// after the deadline cannot finish within the test timeout.
+func TestWatchdogExitsEarlyWhenExitMarkerExists(t *testing.T) {
+	py := requirePython(t)
 	dir := t.TempDir()
-	payload, err := json.Marshal(map[string]any{
-		"deadline":       float64(time.Now().Add(time.Hour).Unix()),
-		"watch_interval": 0.05,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "payload.b64"),
-		[]byte(base64.StdEncoding.EncodeToString(payload)), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	deadline := time.Now().Add(time.Hour).Unix()
 	if err := os.WriteFile(filepath.Join(dir, "pid"), []byte("999999"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "exit"), []byte("0"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// Probe the interpreter first: Windows' python3/python shims can exist
-	// on PATH yet exit 1 without running anything (Store alias), and a
-	// cold interpreter start on a loaded runner can exceed a tight budget.
-	// Skip only when no real interpreter answers; the watchdog logic itself
-	// is what is under test, not host python provisioning.
-	if out, probeErr := osexec.Command(py, "--version").CombinedOutput(); probeErr != nil || !strings.Contains(string(out), "Python") {
-		t.Skipf("no usable python interpreter (%s): %v %s", py, probeErr, out)
-	}
+	// F-09: the watchdog's deadline/interval are embedded numbers; it reads
+	// no payload.b64 (there is deliberately none in this directory).
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	cmd := osexec.CommandContext(ctx, py, "-c", watchdogSource, dir)
+	cmd := osexec.CommandContext(ctx, py, "-c", watchdogSourceFor(deadline, 0.05), dir)
 	out, err := cmd.CombinedOutput()
 	if ctx.Err() != nil {
 		t.Fatalf("watchdog did not exit promptly after the exit marker appeared (out=%s): %v", out, err)
 	}
 	if err != nil {
 		t.Fatalf("watchdog failed: %v (out=%s)", err, out)
+	}
+}
+
+// F-09: the VM-side runner deletes payload.b64 right after reading it, having
+// already applied the env map and decoded the script in memory. The env
+// value must still reach the user script, and the exit marker is written.
+func TestRunnerDeletesPayloadAfterReading(t *testing.T) {
+	py := requirePython(t)
+	dir := t.TempDir()
+	envOut := filepath.Join(dir, "envout")
+	script := []byte("import os\n" +
+		"with open(" + string(mustJSON(t, envOut)) + ", 'w') as _f:\n" +
+		"    _f.write(os.environ.get('API_KEY', ''))\n")
+	r := Record{
+		ID: "run-del", Session: "s1", Script: "job.py",
+		StartedAt: time.Now().UTC(), TTL: "1h", DeadlineAt: time.Now().Add(time.Hour).UTC(),
+	}
+	p, err := buildPayload(r, script, nil, map[string]string{"API_KEY": "s3cr3t-value"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "payload.b64"),
+		[]byte(base64.StdEncoding.EncodeToString(mustJSON(t, p))), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := osexec.CommandContext(ctx, py, "-c", runnerSource, dir)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("runner failed: %v (out=%s)", err, out)
+	}
+	if _, statErr := os.Stat(filepath.Join(dir, "payload.b64")); !os.IsNotExist(statErr) {
+		t.Fatalf("payload.b64 still exists after runner start (stat err = %v)", statErr)
+	}
+	exitB, err := os.ReadFile(filepath.Join(dir, "exit"))
+	if err != nil || string(exitB) != "0" {
+		t.Fatalf("exit marker = %q, err = %v; want 0", exitB, err)
+	}
+	envB, err := os.ReadFile(envOut)
+	if err != nil || string(envB) != "s3cr3t-value" {
+		t.Fatalf("user script saw env = %q, err = %v; want the payload value", envB, err)
 	}
 }

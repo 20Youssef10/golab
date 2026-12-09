@@ -132,7 +132,7 @@ func (d *fakeDialer) recordedSessions() []string {
 
 func newFakeKernel(t *testing.T, first *fakeWS, d *fakeDialer) *kernel {
 	t.Helper()
-	c := newConn(first, logx.Logger())
+	c := newConn(context.Background(), first, logx.Logger())
 	c.dialWS = d.dial
 	return &kernel{
 		id: "kernel-test", sessionID: "session-test", conn: c,
@@ -337,6 +337,51 @@ func TestExecuteReconnectSurfacesSessionLostImmediately(t *testing.T) {
 	}
 	if d.count() != 1 {
 		t.Fatalf("permanent session loss was redialed %d times", d.count())
+	}
+}
+
+// P3-4 regression: a cancellation racing a socket drop must enter the
+// graceful post-interrupt wait and terminate at the graceful deadline
+// (force-close), without redialling. The busy-spin itself is not directly
+// observable, so this asserts completion timing and the no-redial contract;
+// the fix nils the lost channel in interrupt() so the loop blocks on the
+// timer/iopub/shell cases instead of spinning on the closed channel.
+func TestExecuteCancelRacingDropTerminatesAtGracefulDeadline(t *testing.T) {
+	first := newFakeWS()
+	d := &fakeDialer{} // no redial results: any attempt would fail
+	k := newFakeKernel(t, first, d)
+	k.graceful = 300 * time.Millisecond
+	defer k.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := k.Execute(ctx, "work()", ExecOptions{IdleTimeout: 5 * time.Second})
+		errCh <- err
+	}()
+
+	waitExecID(t, first)
+	start := time.Now()
+	cancel()
+	first.drop()
+
+	select {
+	case err := <-errCh:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("want context.Canceled, got %v", err)
+		}
+		elapsed := time.Since(start)
+		if elapsed < 150*time.Millisecond {
+			t.Fatalf("Execute returned after %v, before the graceful deadline", elapsed)
+		}
+		if elapsed > 5*time.Second {
+			t.Fatalf("Execute took %v; graceful deadline did not bound the wait", elapsed)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Execute did not terminate at the graceful deadline after cancel+drop")
+	}
+	if d.count() != 0 {
+		t.Fatalf("cancelled execution redialed %d times; want none", d.count())
 	}
 }
 

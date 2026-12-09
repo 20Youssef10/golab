@@ -70,7 +70,7 @@ func (p *AuthProvider) Set(s string) error {
 func (p AuthProvider) Type() string { return "string" }
 
 // Provider produces a fully authenticated control-plane HTTP client.
-// An empty scopes slice means Scopes.
+// An empty scopes slice means the full default set (see ScopesList).
 type Provider interface {
 	HTTPClient(ctx context.Context, scopes []string) (*http.Client, error)
 }

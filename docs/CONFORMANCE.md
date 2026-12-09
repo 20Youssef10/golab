@@ -1,7 +1,13 @@
 # Conformance ledger — golab vs google-colab-cli 0.8.x+HEAD
 
-> **Date:** 2026-12-02 · **Status:** ledger with one recorded billable CPU live
+> **Date:** 2026-12-09 · **Status:** ledger with one recorded billable CPU live
 > pass, honest accounting.
+>
+> **2026-12-09 audit-round refresh.** Test counts, the coverage wording in
+> §3 and the §6 items below were recomputed at HEAD `3d9b024` in the
+> 2026-12-09 audit round; the §2 porting estimate is explicitly retained
+> as a 2026-12-02 figure pending re-derivation (see §2). No live proof is
+> claimed by this refresh.
 > Fakes are **not** live proof (AGENTS.md §3). A billable CPU e2e pass on
 > 2026-11-26/27 is recorded (§6), but it did not cover OAuth, Drive, interactive
 > TTY, real devices, the GCP quota project or >75 MiB uploads; no feature is
@@ -9,7 +15,7 @@
 > ledger required by `docs/07-testing-and-conformance.md` §2 and the target of
 > AUDIT-03 P1-1.
 >
-> **v0.6.0 wave status (2026-12-08, unreleased — AUDIT-05 Tracks 1–5).**
+> **v0.6.0 wave status (published 2026-12-08 — AUDIT-05 Tracks 1–5).**
 > Fake-backed and unit-verified only; **no live proof is claimed for any
 > item below**. Verified by tests: the P0/P1 hardening fixes (installers,
 > agentinstall client schemas, TTL/run/budget/Public-API safety, state
@@ -37,22 +43,34 @@
 
 | Layer | Requirement (docs/07 §1) | Status | Evidence / gap |
 |---|---|---|---|
-| **L1 Unit** | every PR, 6 OSes, `-race` | ✅ | 664 `Test*`/`Fuzz*` functions in 103 `_test.go` files across 23 packages (25 total in `go list ./...`); `ci.yml` runs `go vet` + `go test -race -count=1` on 6 runners. |
+| **L1 Unit** | every PR, 6 OSes, `-race` | ✅ | 1,149 `Test*` + 3 `Fuzz*` functions (1,152 in total, excluding 7 `TestMain`) in 192 `_test.go` files across 35 packages with tests (38 total); `ci.yml` runs `go vet` + `go test -race -count=1` on 6 runners. (Counts recomputed 2026-12-09 after Waves A–D; Wave D added the `namecheck` package and 27 tests.) |
 | **L2 Component (fakes)** | fakecolab / fakekernel / fakesshd scenario | 🟡 | All three fakes exist with fault injection; the full `new→exec→upload→download→ls→rm→stop` scenario is split across package tests, not one entry point. |
-| **L3 Golden** | fixtures + normalisation + `DELTAS.yaml` + `-update` | 🟡 | **Eight byte-exact fixtures** checked in: `version`, `help-version`, `readme`, `skill`, `compat-report`, `audit-local`, `state-report`, `doctor-config`. `make golden` runs them in CI; `--scenario wire` still needs human-supplied redacted captures. |
+| **L3 Golden** | fixtures + normalisation + `--update` | 🟡 | **Eight scenarios** (32 byte-exact fixture files, `{cmd,stdout,stderr,exit}` each) checked in: `version`, `help-version`, `readme`, `skill`, `compat-report`, `audit-local`, `state-report`, `doctor-config`. `make golden` runs them in CI; `--scenario wire` still needs human-supplied redacted captures. |
 | **L4 Differential** | Python ↔ Go via intercepting proxy, ≥40 scenarios | 🔴 → 🟡 | `scripts/differential.sh` skeleton (help/version + normalisation + diff; run locally 2026-12-08 against Python CLI 0.8.1.dev — `version` diffs intentionally on binary name/version); proxy/CA bootstrap and the remaining scenarios are TODO (external tooling + human account). |
 | **L5 Live e2e** | real CPU runtime, throw-away account, sweeper | 🟡 | `.github/workflows/live-e2e.yml` has manual dispatch, `LIVE_E2E_ENABLED=false` default, secrets gate, concurrency 1, GET-only default, 60-min sweeper and a final emptiness check. A billable CPU pass ran 2026-11-26/27 (allocation, `new`/`run`, VM inspection, detach, `reap`, `cost`, GET-only trace capture, sweeper; final `golab sessions` empty) and found/fixed two Tier 2 path/decoding bugs. Not a full matrix: see §6. |
 | **L6 Platform** | QEMU + Termux + devices + Windows consoles | 🟡 | `qemu-smoke.yml` and `termux-nightly.yml` skeletons added (disabled by default); no real runner/device proof. Tier-1 per-OS acceptance (docs/04 §9) has no recorded pass. |
-| **L7 Security/fuzz** | redaction, injection, fuzz ≥1 h, goleak, coverage | 🟡 | `ci.yml` now pins actions, runs `golangci-lint`, pinned `govulncheck`, `go mod verify`, both shell gates, 10 s fuzz smoke and a coverage gate. `goleak` is **wired and gating**: `go.uber.org/goleak` is a direct dependency; `runtime`/`sshx`/`repl`/`cli`/`auth`/`mcpserver` use `VerifyTestMain` (SDK stream loop excepted by name) and `update` uses `VerifyNone`; `scripts/goleak-check.sh` is a hard CI gate. |
+| **L7 Security/fuzz** | redaction, injection, fuzz ≥1 h, goleak, coverage | 🟡 | `ci.yml` now pins actions, runs `golangci-lint`, pinned `govulncheck`, `go mod verify`, both shell gates, 10 s fuzz smoke and a coverage gate. `goleak` is **wired and gating in 7 packages** (`runtime`/`sshx`/`repl`/`cli`/`auth`/`mcpserver`/`update`): `go.uber.org/goleak` is a direct dependency, `VerifyTestMain` is used in all seven (`runtime`/`sshx`/`repl`/`cli`/`auth`/`mcpserver`/`update`; SDK stream loop excepted by name in `mcpserver`), and `scripts/goleak-check.sh` is a hard CI gate. |
 
 ## 2. Upstream-test porting matrix (intent-level, estimate)
 
-Counting: upstream `tests/test_*.py` = 36 files / 373 top-level `def test_`;
-our tree = 103 `*_test.go` files with 664 top-level `Test*`/`Fuzz*` functions
-across 23 packages (25 total in `go list ./...`). Many Go tests are Go-specific
-(sigstore, sanitiser, frame decoder) and do not map 1:1.
-**Estimate ≈ 200–240 of 373 (~55–65%) intent-level ported.**
-Lower-confidence: no per-test ledger existed until this file.
+Counting (recomputed 2026-12-09 on the post-audit working tree, HEAD
+`3d9b024` plus the Wave A–C fixes): upstream
+`tests/test_*.py` = 36 files / 373 top-level `def test_` (figure retained
+from 2026-12-02; the upstream corpus is not vendored in this repo, so it
+cannot be recomputed here); our tree = 192 `*_test.go` files with 1,149
+top-level `Test*` + 3 `Fuzz*` functions (1,152 in total, excluding 7
+`TestMain`) across 35 packages with tests (38 total). Counts recomputed
+2026-12-09 after Waves A–D.
+Many Go tests are Go-specific (sigstore, sanitiser, frame decoder) and do
+not map 1:1.
+**Estimate ≈ 200–240 of 373 (~55–65%) intent-level ported — as of
+2026-12-02.** Lower-confidence: no per-test ledger existed until this file.
+
+> **2026-12-09 note (estimate superseded pending re-derivation).** The
+> table below is the 2026-12-02 estimate and was not re-derived against
+> the recomputed 1,152 tests: with the Go test count nearly doubled
+> since then, the denominator reasoning must be redone per test before
+> the percentage is cited again as a current figure.
 
 | Upstream group | Upstream tests | Estimated ported | Notes |
 |---|---:|---:|---|
@@ -72,8 +90,9 @@ in the Go test): `test_windows_ssh.py` (5), `test_run.py` exit-code table (23),
 `test_local_credentials.py` (8), `test_automation.py` (14), stale-sshd cases,
 `test_state.py` crash-safety (19).
 
-Exit criterion from AUDIT-03 §5 is **≥360 intent-level cases**; we are roughly
-two-thirds there. Do not claim release-blocking conformance until the ledger is
+Exit criterion from AUDIT-03 §5 is **≥360 intent-level cases**; on the
+2026-12-02 estimate above we were roughly two-thirds there (not
+re-derived — see the 2026-12-09 note above). Do not claim release-blocking conformance until the ledger is
 filled per-test and the L4/L5 layers have recorded passes.
 
 ## 3. Coverage gate (scripts/coverage-gate.sh)
@@ -87,13 +106,15 @@ whenever the profile is regenerated): platform 40.6%, app 73.7%,
 state 77.8%, sshx 79.1%, cli 80.8%, update 80.2%, auditsec 81.0%,
 agentinstall 83.0%, mcpserver 85.7%, budget 88.6%, detach 76.6%,
 doctorfix 79.1%, with colabapi/runtime/auth above 80%. `scripts/coverage-gate.sh`
-gates **fifteen** packages: the five `docs/07 §11` targets
-(`colabapi`, `runtime`, `state`, `sshx`, `auth`) at the global floor
-(default 80%, CI temporarily 70% via `vars.COVERAGE_MIN`), plus
-ratchets just below measured values for `platform`, `app`, `state`,
-`sshx`, `mcpserver`, `agentinstall`, `detach`, `update`, `budget`,
-`auditsec`, `doctorfix` and `cli` (no-regression gates;
-`COVERAGE_MIN_<pkg>` still overrides). A 100% gate for the error-mapping
+gates **fifteen** packages: three packages sit on the global floor
+(`colabapi`, `runtime`, `auth`; default 80%, CI temporarily 70% via
+`vars.COVERAGE_MIN`), and the other twelve are ratcheted just below
+measured values (`platform`, `app`, `state`, `sshx`, `mcpserver`,
+`agentinstall`, `detach`, `update`, `budget`, `auditsec`, `doctorfix`
+and `cli`; non-regression gates, `COVERAGE_MIN_<pkg>` still overrides a
+ratchet). `state` (floor 75%) and `sshx` (floor 77%) are ratcheted
+packages, not global-floor packages — the fifteen are 3 + 12, with no
+package counted twice. A 100% gate for the error-mapping
 table is still TODO (the profile cannot isolate that table).
 
 ## 4. Release pipeline and updater identity
@@ -260,9 +281,12 @@ runs. "Closed" applies to the specific check named, not to the whole layer.
    are diagnosed locally but stay human-controlled.
 2. **Partly closed.** A GET-only wire/trace capture was performed during the
    2026-11-26/27 pass. **Still open:** upstream Python wire
-   fixtures — `testdata/wire/` and `testdata/golden/` still contain only READMEs
+   fixtures — `testdata/wire/` still contains only a README and `.gitkeep`
    (zero fixtures), so `bash scripts/golden.sh --scenario wire` has nothing to
-   secret-scan and L3/L4 remain scaffolding. Redacted ground truth must still
+   secret-scan and the wire/L4 layer remains scaffolding. By contrast,
+   `testdata/golden/` holds eight checked-in scenarios (32 fixture files)
+   since v0.5.0 and runs in CI via `make golden`; live or allocating golden
+   scenarios remain human-only. Redacted ground truth must still
    be captured from the official Python CLI by a human.
 3. **Still human-only.** Chunked upload of >75 MiB with SHA-256 comparison
    (S6 / P0-3, HIGH). The live pass covered ordinary upload/download only.
@@ -281,11 +305,16 @@ runs. "Closed" applies to the specific check named, not to the whole layer.
    **Still non-waivable and human-only for each future tag:** a live tagged
    signed-release install proof, now covering the reworked `build`
    (`contents: read` only) → `sign` (`contents: write` + `id-token: write`)
-   artifact hand-off. `golab-mcp` is not in `.goreleaser.yaml`, so it cannot be
-   validated through that path. No new tag was cut.
-6. ✅ **Done.** goleak is a hard CI gate (`runtime`/`sshx`/`repl` `VerifyTestMain`,
-   `update` `VerifyNone`, `scripts/goleak-check.sh`), `ADVISORY=1` was removed,
-   and the coverage gate is enforced via `COVERAGE_MIN` (floor 70, target 80).
+   artifact hand-off. Release archives ship only the `golab` binary
+   (`.goreleaser.yaml` builds `./cmd/golab`); the deprecated
+   `cmd/golab-mcp` shim remains in source but is not shipped, so it cannot
+   be validated through that path. No new tag was cut.
+6. ✅ **Done.** goleak is a hard CI gate wired in 7 packages
+   (`runtime`/`sshx`/`repl`/`cli`/`auth`/`mcpserver`/`update`,
+   `scripts/goleak-check.sh`), `ADVISORY=1` was removed, and the coverage
+   gate is enforced via `COVERAGE_MIN` (global floor 70 in CI, 80 by
+   default, for the three non-ratcheted packages; the twelve ratcheted
+   packages carry their own floors — see §3).
    The 2026-11-26/27 pass confirmed both gates; `state`/`sshx` remain below the
    80% target, as recorded in §3.
 7. **Still human-only.** Termux device matrix (DNS/CA/`faccessat2`), Windows
@@ -301,6 +330,46 @@ runs. "Closed" applies to the specific check named, not to the whole layer.
    / `sign` split (see item 5).
 
 ## Change log
+
+- 2026-12-09 — **Wave D + P3/Low fixes landed.** Recount: 1,149 `Test*` +
+  3 `Fuzz*` in 192 files across 35/38 packages (+27 tests, +3 files, +1
+  package `namecheck` vs the Wave A–C recount below). Architecture
+  increments: `app` factories for auth/session-store construction (B-09),
+  error-table inventory + `pruneLost` typed routing (B-10), named
+  process-lifetime caches + bounded `nbPathLocks` (B-11), god-package
+  extraction plan in §2 of docs/03 (B-12, plan-only outcome), copy-returning
+  policy accessors and `history`/`namecheck` decoupling (B-13). P3/Low:
+  locked settings `Update` (P3-1), token probe-cache clear (P3-2), REPL
+  cancel/join (P3-3), kernel spin (P3-4), update flock (P3-5), attach
+  Put-error logging (P3-6), secret store-history + detached payload unlink
+  (F-09), MCP cross-origin protection (F-04), history export re-redaction
+  (F-12), installer tar/size hardening (F-07, redirect residual open).
+  Verified in CI only (no local builds, per requester instruction); no live
+  proof claimed. Deferred: P3-7 streaming decode, Windows `MakePrivate`,
+  Docker digest pinning.
+
+- 2026-12-09 — **Wave A–C fixes landed on the audit working tree.** Test
+  counts recount after the fix batches: 1,122 `Test*` + 3 `Fuzz*` in 189
+  files (+21 tests, +2 files vs the audit HEAD recompute below). Behavioural
+  fixes behind the new tests: ssh proxy cancel grace (B-01), zero-length
+  state ⇒ `ErrCorrupt` with `.bak` preservation (B-02), signal context at
+  the CLI root (B-03), budget explicit-profile fail-closed (B-05), bundle
+  verify budget guard (B-06), pre-allocation ssh key resolution (B-07), MCP
+  `--auth-token` flag removed, env-only (B-08). Gate fixes: `update` goleak
+  via `VerifyTestMain` (B-15), truthful fuzz comments + `repl` fuzz target
+  (B-14), `docs.yml` least-privilege permissions (B-16), job timeouts
+  (B-17). No live proof is claimed by these fake-backed tests. See
+  `docs/audit/2026-12-09/08-fix-engagement-record.md`.
+
+- 2026-12-09 — **Audit-round documentation truth pass.** Test counts
+  recomputed at HEAD `3d9b024` (1,101 `Test*` + 3 `Fuzz*` in 187
+  `_test.go` files across 34 packages with tests, 37 total); §3 coverage
+  wording corrected (3 packages on the global floor, 12 ratcheted, no
+  double-counting of `state`/`sshx`); §6.2 golden statement corrected
+  (eight scenarios checked in, `testdata/wire/` still empty); goleak
+  list corrected to the 7 wired packages. The §2 porting estimate is
+  retained as a 2026-12-02 figure pending per-test re-derivation. No
+  live proof is claimed by this refresh.
 
 - 2026-12-02 — **v0.5.0 hardening and parity release.** MCP server grows from
   25 to 42 tools; the `strFlag` defect that broke 17 tools is fixed and pinned

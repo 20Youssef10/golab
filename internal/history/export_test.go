@@ -276,6 +276,51 @@ func TestExportPreservesTitleLabel(t *testing.T) {
 	}
 }
 
+// F-12: a legacy/hand-edited event whose payload never saw append-time
+// redaction must not export its token-shaped strings in any format. The
+// bearer-shaped canary exercises the free-form logx.Redact pass on string
+// values (code and output text); the "token" key exercises the sensitive-key
+// branch of redactJSONValue.
+func TestExportRedactsLegacyStoredSecrets(t *testing.T) {
+	const canary = "CANARYTOKEN123456789"
+	events := []Event{
+		{
+			Timestamp: mustTime(t, "2026-03-23T12:00:00Z"),
+			EventType: EventExecution,
+			Payload: rawPayload(t, map[string]any{
+				"code":  "print('Bearer " + canary + "')",
+				"token": canary,
+				"outputs": []any{map[string]any{
+					"text": "leaked Bearer " + canary + "\n",
+				}},
+			}),
+		},
+	}
+	for _, format := range []string{"jsonl", "md", "txt", "ipynb"} {
+		t.Run(format, func(t *testing.T) {
+			got, err := ExportWithSession(events, format, "s")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(got), canary) {
+				t.Fatalf("%s export leaked the stored token-shaped string:\n%s", format, got)
+			}
+		})
+	}
+	// The caller's stored events must not be mutated by exporting.
+	if !strings.Contains(string(events[0].Payload), canary) {
+		t.Fatal("export mutated the caller's stored payload")
+	}
+	// Export (session-name-from-payload path) redacts too.
+	got, err := Export(events, "jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(got), canary) {
+		t.Fatalf("jsonl export via Export leaked the stored token-shaped string:\n%s", got)
+	}
+}
+
 func TestExportUnsupportedFormat(t *testing.T) {
 	if _, err := Export(sampleEvents(t), "csv"); !errors.Is(err, ErrUnsupportedFormat) {
 		t.Fatalf("expected ErrUnsupportedFormat, got %v", err)

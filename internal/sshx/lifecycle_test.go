@@ -138,6 +138,41 @@ func TestInterruptWhilePipedReturns130(t *testing.T) {
 	}
 }
 
+// Regression (audit 2026-12-09 P1-1 / B-01): the first termination signal
+// cancels and tears down gracefully; a SECOND signal must restore the
+// default disposition so a further signal kills the process instead of
+// being swallowed by signal.Notify forever (previously repeat Ctrl-C did
+// nothing and SIGKILL was required).
+func TestTerminationHandlerSecondSignalRestoresDefault(t *testing.T) {
+	var escalations atomic.Int32
+	orig := restoreDefaultSignalsHook
+	restoreDefaultSignalsHook = func() { escalations.Add(1) }
+	defer func() { restoreDefaultSignalsHook = orig }()
+
+	var cancelled, interrupted atomic.Bool
+	td := NewTeardown(func(context.Context) error { return nil }, &bytes.Buffer{})
+	h := terminationHandler(func() { cancelled.Store(true) }, td, &interrupted)
+
+	h(syscall.SIGINT) // first signal: graceful cancel + teardown
+	if got := escalations.Load(); got != 0 {
+		t.Fatalf("escalations after first signal = %d; want 0", got)
+	}
+	if !cancelled.Load() || !interrupted.Load() {
+		t.Fatalf("first signal did not cancel/interrupt: cancelled=%v interrupted=%v",
+			cancelled.Load(), interrupted.Load())
+	}
+
+	h(syscall.SIGINT) // second signal: restore default behaviour
+	if got := escalations.Load(); got != 1 {
+		t.Fatalf("escalations after second signal = %d; want 1", got)
+	}
+
+	h(syscall.SIGINT) // further signals: default disposition now applies; no repeat escalation
+	if got := escalations.Load(); got != 1 {
+		t.Fatalf("escalations after third signal = %d; want 1", got)
+	}
+}
+
 func TestInstallTerminationSignalsStopIsIdempotent(t *testing.T) {
 	stop := InstallTerminationSignals(func(os.Signal) {})
 	stop()

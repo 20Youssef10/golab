@@ -58,10 +58,12 @@ golden: build
 goleak-check:
 	bash scripts/goleak-check.sh
 
-# Short fuzz smoke for both seed corpora; nightly workflow does the long run.
+# 10s fuzz smokes for all three targets. There is no nightly long-run
+# workflow; these smokes are the entire fuzz gate (also run by ci.yml).
 fuzz:
 	$(GO) test ./internal/runtime -run='^$$' -fuzz=FuzzDecodeFrame -fuzztime=10s
 	$(GO) test ./internal/render -run='^$$' -fuzz=FuzzSanitize -fuzztime=10s
+	$(GO) test ./internal/repl -run='^$$' -fuzz=FuzzSanitize -fuzztime=10s
 
 clean:
 	rm -f golab

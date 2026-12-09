@@ -404,6 +404,10 @@ func TestExecSecretNeverLeaks(t *testing.T) {
 			if len(execs) < 2 || !strings.Contains(execs[1].Code, pyRepr(secret)) {
 				t.Fatalf("secret not injected into kernel payload: %+v", execs)
 			}
+			// F-09: the secret-carrying cell must not enter kernel %history.
+			if execs[1].StoreHistory {
+				t.Fatalf("secret-carrying exec cell has store_history=true: %+v", execs[1])
+			}
 			assertNoSecret(t, secret, h.stdout.String(), h.stderr.String())
 			// History, session state and settings never persist the value.
 			for _, path := range []string{
@@ -602,6 +606,11 @@ func TestExecEnvFileValidationBeforeAllocation(t *testing.T) {
 				t.Fatalf("payload missing %q: %q", want, payload)
 			}
 		}
+		// F-09: --env-file values ride in the injected prelude, so the
+		// carrying cell's kernel history must be disabled too.
+		if execs[1].StoreHistory {
+			t.Fatalf("env-file cell has store_history=true: %+v", execs[1])
+		}
 	})
 }
 
@@ -628,6 +637,51 @@ func TestExecTrickySecretRedactedInHistory(t *testing.T) {
 	assertNoSecret(t, secret, string(b), h.stdout.String(), h.stderr.String())
 	assertNoSecret(t, pyRepr(secret), string(b), h.stdout.String(), h.stderr.String())
 	assertNoSecret(t, strings.Trim(pyRepr(secret), `"`), string(b))
+}
+
+// F-09: a cell carrying injected values (here --secret) runs with
+// store_history=false so the literal secret never reaches the kernel's
+// %history; a plain cell without injected values keeps the default true.
+func TestExecStoreHistoryDisabledOnlyWhenInjected(t *testing.T) {
+	const secret = "planted-storehistory-secret-3131"
+	t.Setenv("GOLAB_TEST_STOREHISTORY_SECRET", secret)
+
+	t.Run("with --secret", func(t *testing.T) {
+		h := newHarness(t)
+		h.putSession(t, "s1")
+		h.kernel.Script(fakekernel.Status("idle"), fakekernel.Reply("ok", nil)) // /content prelude
+		h.kernel.Script(fakekernel.Status("idle"), fakekernel.Reply("ok", nil)) // user cell
+		if code := h.run(t, "print(1)\n", "exec", "-s", "s1", "--secret", "GOLAB_TEST_STOREHISTORY_SECRET"); code != 0 {
+			t.Fatalf("exit=%d stderr=%q", code, h.stderr.String())
+		}
+		execs := h.kernel.Executions()
+		if len(execs) < 2 {
+			t.Fatalf("executions = %+v, want /content prelude + user cell", execs)
+		}
+		if !strings.Contains(execs[1].Code, pyRepr(secret)) {
+			t.Fatalf("secret not in user cell payload: %q", execs[1].Code)
+		}
+		if execs[1].StoreHistory {
+			t.Fatalf("secret-carrying cell has store_history=true: %+v", execs[1])
+		}
+	})
+
+	t.Run("without injected values", func(t *testing.T) {
+		h := newHarness(t)
+		h.putSession(t, "s1")
+		h.kernel.Script(fakekernel.Status("idle"), fakekernel.Reply("ok", nil)) // /content prelude
+		h.kernel.Script(fakekernel.Status("idle"), fakekernel.Reply("ok", nil)) // user cell
+		if code := h.run(t, "print(1)\n", "exec", "-s", "s1"); code != 0 {
+			t.Fatalf("exit=%d stderr=%q", code, h.stderr.String())
+		}
+		execs := h.kernel.Executions()
+		if len(execs) < 2 {
+			t.Fatalf("executions = %+v, want /content prelude + user cell", execs)
+		}
+		if !execs[1].StoreHistory {
+			t.Fatalf("plain user cell has store_history=false, want default true: %+v", execs[1])
+		}
+	})
 }
 
 func assertNoSecret(t *testing.T, secret string, surfaces ...string) {

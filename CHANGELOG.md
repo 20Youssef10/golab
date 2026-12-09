@@ -8,6 +8,79 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Breaking changes are defined as changes to the CLI surface, flag semantics,
 on-disk schema or persisted token format (per AGENTS.md).
 
+## [Unreleased]
+
+### Changed (breaking)
+
+- **MCP `--auth-token` flag removed (breaking).** The HTTP bearer token is
+  now supplied only through the `GOLAB_MCP_AUTH_TOKEN` environment variable,
+  on both MCP entry points (`golab mcp` and the `cmd/golab-mcp` shim); the
+  flag is no longer registered, so passing it is a usage error (exit 2)
+  instead of placing the token in argv. Wildcard binds still require
+  `--allow-interfaces` plus a token. Migrate by setting
+  `GOLAB_MCP_AUTH_TOKEN` in the environment instead of passing the flag.
+
+### Fixed
+
+- **Budget guard fails closed for an explicitly requested profile.** If a
+  profile was explicitly requested (`--budget-profile` changed on the
+  command line, or `GOLAB_BUDGET_PROFILE`/`GOLAB_BUDGET_FILE` set —
+  including an explicit `default`) and the budget file or the named
+  profile is missing, allocation is refused with a usage error (exit 2)
+  before any VM is created, instead of the guard silently no-op-ing. The
+  never-configured default remains a silent advisory no-op.
+  `bundle verify --env` now runs the same guard before allocating its
+  fresh VM.
+- **SSH proxy bridge no longer hangs past a termination signal.** After
+  cancellation, `bridgeProxy` waits at most a 1-second grace period for
+  its copy goroutines and then abandons a copy blocked on an unowned
+  stdin/stdout, instead of hanging until SIGKILL; a second termination
+  signal at the CLI root force-exits with 130 (see below).
+- **Empty state files are corrupt, never an empty store.** An existing
+  zero-length or literal `null` `sessions.json`/`settings.json` now fails
+  with `ErrCorrupt` (only a missing file means empty/defaults), and the
+  `.bak` refresh leaves the last good backup untouched when the current
+  file is missing, unreadable, empty or `null`, so recovery data is no
+  longer overwritten. The known-hosts store fails the same way with
+  `ErrCorruptHostKeyStore` instead of silently resetting TOFU pins.
+- **Signal-derived context at the CLI root.** The first
+  SIGINT/SIGTERM/SIGHUP now cancels the whole invocation context, so
+  Ctrl-C during `new`, SSH auto-create or detach allocation unwinds
+  through cleanup (including a compensating unassign on a fresh bounded
+  context) instead of orphaning a billable VM with no local record; a
+  second termination signal force-exits with 130.
+- **`ssh --identity` is validated before allocation.** An explicit
+  identity that is missing or has no usable signer now fails before any
+  runtime is created, instead of after a billable VM was allocated.
+- **Settings updates are atomic under concurrency.** Settings
+  read-modify-write cycles (`config set/unset`, `use`, logout reset,
+  update-check stamps) now run under a single locked `Update`, so two
+  concurrent processes can no longer silently revert each other's changes.
+- **Injected secrets stay out of kernel history.** When `--secret` or
+  `--env-file` values are injected, the executed cell is sent with
+  `store_history=false`, so literal secret values are not retained in the
+  VM kernel's `%history` for the session's lifetime. Detached runs now
+  unlink `payload.b64` immediately after the runner reads it (the values
+  live only in the runner process environment); the watchdog no longer
+  needs the payload file.
+- **History export re-redacts stored payloads.** Exports re-run stored
+  events through redaction, so legacy or hand-edited history files cannot
+  leak token-shaped strings through `log --export`-style output.
+- **MCP HTTP rejects cross-origin browser posts.** The streamable HTTP
+  handler is wrapped in cross-origin protection: browser cross-origin
+  POSTs to `/mcp` get 403 before auth/session handling, while non-browser
+  clients (no `Origin`/`Sec-Fetch-Site`) are unaffected.
+- **Self-update swap is inter-process locked.** Binary replacement and
+  the startup `.old` cleanup serialise on a `<exe>.lock` flock, and
+  cleanup refuses to delete `.old` when the target binary is missing
+  (crash-between-renames recovery).
+- **Installers reject unsafe tar members.** `install.sh` refuses
+  link/special members in release bundles before extraction;
+  `install.ps1` caps in-memory member expansion (16 MiB/member, 32 MiB
+  total) before allocating from untrusted tar headers. (PowerShell
+  redirect-scheme hardening remains a documented residual; integrity
+  still rests on the checksum + cosign gate.)
+
 ## [0.6.0] - 2026-12-08
 
 AUDIT-05 Tracks 1–5 wave: single-binary MCP merge, cell-level notebook
@@ -641,8 +714,6 @@ the individual fix entries that landed on `main` before the tag remain in
 - `go vet ./...`, `go test -race -count=1 ./...`, `golangci-lint` (0 issues),
   `govulncheck`, `go mod verify`, redaction/path gates and goleak/coverage gates
   are green on `main`; `docs/CONFORMANCE.md` is the layered ledger.
-
-## [Unreleased]
 
 ## [0.2.0] - 2026-11-24
 

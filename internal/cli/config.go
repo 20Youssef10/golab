@@ -153,14 +153,21 @@ func configSet(d *app.Deps, rawName, value string) error {
 	if !ok {
 		return configUnknownKey(rawName)
 	}
-	settings, err := d.SettingsStore.Load()
-	if err != nil {
+	// P3-1: the mutation+save below happens inside SettingsStore.Update
+	// under one lock. This preliminary Load is not the snapshot being
+	// written: it preserves the distinct load-failure message and the
+	// load-before-set ordering (a set validation error is reported only
+	// after a successful load, and nothing is written when it fails).
+	if _, err := d.SettingsStore.Load(); err != nil {
 		return exitf(1, "[colab] config: %s", logx.Redact(err.Error()))
 	}
-	if err := k.set(&settings, value); err != nil {
+	probe := state.DefaultSettings()
+	if err := k.set(&probe, value); err != nil {
 		return err
 	}
-	if err := d.SettingsStore.Save(settings); err != nil {
+	if err := d.SettingsStore.Update(func(s *state.Settings) {
+		_ = k.set(s, value)
+	}); err != nil {
 		return exitf(1, "[colab] config: could not save settings: %s", logx.Redact(err.Error()))
 	}
 	// The value is deliberately not echoed: it may be a secret-bearing URL.
@@ -173,12 +180,14 @@ func configUnset(d *app.Deps, rawName string) error {
 	if !ok {
 		return configUnknownKey(rawName)
 	}
-	settings, err := d.SettingsStore.Load()
-	if err != nil {
+	// P3-1: preliminary Load only for the distinct load-failure message;
+	// the unset+save is atomic inside Update (see configSet).
+	if _, err := d.SettingsStore.Load(); err != nil {
 		return exitf(1, "[colab] config: %s", logx.Redact(err.Error()))
 	}
-	k.unset(&settings)
-	if err := d.SettingsStore.Save(settings); err != nil {
+	if err := d.SettingsStore.Update(func(s *state.Settings) {
+		k.unset(s)
+	}); err != nil {
 		return exitf(1, "[colab] config: could not save settings: %s", logx.Redact(err.Error()))
 	}
 	fmt.Fprintf(d.Stderr, "[colab] config: unset %s\n", k.name)

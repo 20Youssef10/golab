@@ -1183,6 +1183,69 @@ func TestInstallScriptVerifyOnlyCleansBootDirOnFailure(t *testing.T) {
 	}
 }
 
+// F-07.2: reject_unsafe_archive_members must refuse link members before any
+// extraction, on both the python3 path (authoritative tarfile type test,
+// mirroring py_extract) and the tar-only path (verbose listing parse).
+func TestInstallScriptRejectsLinkMembers(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("install.sh member-type check requires a Unix shell")
+	}
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 unavailable for tar fixture")
+	}
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash unavailable")
+	}
+
+	symlinkArchive := filepath.Join(t.TempDir(), "outer.tar.gz")
+	writeTarGzRaw(t, symlinkArchive, []tarEntry{
+		{Name: "golab", Type: "symlink", Link: "/etc/passwd"},
+	})
+	regularArchive := filepath.Join(t.TempDir(), "outer.tar.gz")
+	writeTarGzRaw(t, regularArchive, []tarEntry{
+		{Name: "golab", Content: "cli", Exec: true},
+		{Name: "golab-operations", Type: "dir"},
+		{Name: "golab-operations/SKILL.md", Content: "skill"},
+	})
+
+	snippet := `source "$GOLAB_INSTALL_SCRIPT"
+reject_unsafe_archive_members "$ARCHIVE"
+`
+	run := func(t *testing.T, pathEnv, archive string) (string, error) {
+		t.Helper()
+		cmd := exec.Command(bash, "-c", snippet)
+		cmd.Env = append(os.Environ(), "PATH="+pathEnv, "ARCHIVE="+archive,
+			"GOLAB_INSTALL_SCRIPT="+mustAbsScript(t))
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+
+	// Host PATH: python3 (when present) takes the authoritative branch,
+	// otherwise the tar branch runs — either way the symlink must be refused.
+	hostPath := t.TempDir() + string(os.PathListSeparator) + os.Getenv("PATH")
+	if out, err := run(t, hostPath, symlinkArchive); err == nil || !strings.Contains(out, "unsafe archive member type") {
+		t.Fatalf("symlink member was accepted (host PATH): %v (%s)", err, out)
+	}
+	if out, err := run(t, hostPath, regularArchive); err != nil {
+		t.Fatalf("regular/dir members were rejected (host PATH): %v (%s)", err, out)
+	}
+
+	// Tar-only PATH (no python3): exercise the `tar -tv` parse branch.
+	if _, err := exec.LookPath("tar"); err != nil {
+		t.Skip("tar unavailable for tar-only member-type check")
+	}
+	// GNU tar -z execs gzip from PATH, so the stripped dir needs it too
+	// (BSD tar links zlib and ignores it, harmlessly).
+	tarOnly := minimalBinDir(t, "tar", "gzip")
+	if out, err := run(t, tarOnly, symlinkArchive); err == nil || !strings.Contains(out, "unsafe archive member type") {
+		t.Fatalf("symlink member was accepted (tar only): %v (%s)", err, out)
+	}
+	if out, err := run(t, tarOnly, regularArchive); err != nil {
+		t.Fatalf("regular/dir members were rejected (tar only): %v (%s)", err, out)
+	}
+}
+
 // TestInstallScriptInstallFileFallback pins DRIFT-05: with no `install`
 // command in PATH, install_file must still place an executable (0755) copy
 // via the cp+chmod fallback.

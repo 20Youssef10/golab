@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 	"unicode/utf8"
 
 	"golang.org/x/term"
@@ -25,6 +26,11 @@ const (
 	// maxHistoryEntries bounds the persisted REPL history. The in-memory list
 	// used to grow without limit for the lifetime of a session.
 	maxHistoryEntries = 1000
+	// execJoinTimeout bounds how long Run waits, after cancelling, for a
+	// running execution goroutine to finish before returning. It exceeds
+	// the runtime's default 2s graceful-cancel window so a well-behaved
+	// execution is normally joined rather than abandoned.
+	execJoinTimeout = 5 * time.Second
 )
 
 // ttyFrontend implements P1: a raw-mode, multi-line Python REPL with history,
@@ -128,6 +134,15 @@ func (f *ttyFrontend) Run(ctx context.Context, k Kernel) error {
 		case <-sigCtx.Done():
 			if running && execCancel != nil {
 				execCancel()
+				// Join the execution goroutine (bounded) so it cannot
+				// render into f.out/f.errOut after Run returns and the
+				// deferred disarmRawMode restores the terminal.
+				timer := time.NewTimer(execJoinTimeout)
+				select {
+				case <-execDone:
+				case <-timer.C:
+				}
+				timer.Stop()
 			}
 			if ctx.Err() != nil {
 				return ctx.Err()
@@ -174,6 +189,9 @@ func (f *ttyFrontend) Run(ctx context.Context, k Kernel) error {
 				if running {
 					continue // extra input while executing is ignored
 				}
+				if execCancel != nil {
+					execCancel()
+				}
 				ec, cancel := context.WithCancel(sigCtx)
 				execCancel, running = cancel, true
 				go func(code string) {
@@ -182,6 +200,9 @@ func (f *ttyFrontend) Run(ctx context.Context, k Kernel) error {
 				}(code)
 			}
 		case res := <-execDone:
+			if execCancel != nil {
+				execCancel()
+			}
 			running, execCancel = false, nil
 			fmt.Fprintln(f.out) // upstream prints() so the next prompt starts on a new line
 			f.resetPrevLines()  // F-06: next prompt redraws from a clean slate

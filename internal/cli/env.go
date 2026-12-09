@@ -250,12 +250,18 @@ func runtimeOptionsFromManifest(m *bundle.Manifest) (runtimeOptions, error) {
 
 // verifyBundleEnv rechecks the recorded environment on a genuinely fresh VM.
 // The manifest is never rewritten: a match is reported here and only here.
-func verifyBundleEnv(ctx context.Context, d *app.Deps, m *bundle.Manifest) error {
+//
+// B-06 (WS4 F-05): --env allocates a billable VM, so the budget guard runs
+// before createSession, mirroring every other allocation caller.
+func verifyBundleEnv(ctx context.Context, d *app.Deps, cmd *cobra.Command, m *bundle.Manifest) error {
 	if m.Environment == nil {
 		return usagef("[colab] bundle verify --env: manifest has no recorded environment probe; use `golab run --bundle` to record one.")
 	}
 	opts, err := runtimeOptionsFromManifest(m)
 	if err != nil {
+		return err
+	}
+	if err := guardBudget(ctx, d, cmd); err != nil {
 		return err
 	}
 	name := randomName("bundle-verify-")

@@ -5,7 +5,7 @@
 # signed .tar.gz archives consumed by install.sh and `golab update --install`.
 #
 # BLOCKER RESOLVED: the three InstallerSha256 values below are copied verbatim
-# from the signed v0.5.0 checksums.txt (SHA-256 of each .zip, NOT of an
+# from the signed v0.6.0 checksums.txt (SHA-256 of each .zip, NOT of an
 # unpacked .exe and NOT of a .tar.gz repack). The URLs are the canonical
 # published release assets; every .zip also has a cosign keyless bundle and a
 # signed CycloneDX SBOM attestation. Ready for a winget-pkgs PR.
@@ -13,8 +13,9 @@
 #
 # BUMP CHECKLIST: publish the annotated v<version> tag first, copy the three
 # windows_{amd64,arm64,386} .zip lines from its checksums.txt into
-# InstallerSha256, replace every "0.5.0" across all three winget files, and
-# keep internal/version.Number and the brew/scoop/nfpm configs on that version.
+# InstallerSha256, replace every occurrence of the previous version across
+# all three winget files, and keep internal/version.Number and the
+# brew/scoop/nfpm configs on that version.
 PackageIdentifier: 20Youssef10.golab
 PackageVersion: 0.6.0
 Platform:

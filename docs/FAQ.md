@@ -16,7 +16,7 @@ portions derived from `google-colab-cli`, © Google LLC.
 Upstream HEAD `0abf82d` — the `v0.8.0` tag plus five commits — analysed on
 2026-11-23. That includes `stop --all`, `--public-api` / `--no-public-api`,
 `test-public-api`, the `ssh --force` equivalent and the Drive propagation fix.
-`golab version` prints `golab 0.5.0 (compatible with google-colab-cli
+`golab version` prints `golab 0.6.0 (compatible with google-colab-cli
 0.8.x+HEAD)`.
 
 ## What OAuth scopes does `golab` request?
@@ -174,18 +174,21 @@ See [USAGE.md §7](USAGE.md#7-structured-output-plans-and-confirmations).
 
 `golab mcp` wraps the CLI in the official MCP Go SDK — same binary, no
 separate `golab-mcp` download (a copy named `golab-mcp` still works via argv0
-dispatch). It exposes 42 tools: 20 read-only and 22 confirm-gated (some only
-when a write or billable flag is set). Code is sent on stdin, never spliced
+dispatch; the standalone `cmd/golab-mcp` binary is a deprecated shim kept
+for existing installs). It exposes 46 tools: 22 read-only and 24
+confirm-gated (some only when a write or billable flag is set). Code is sent on stdin, never spliced
 into argv, and every mutating tool requires `confirm: true`. The default
-transport is stdio. For HTTP:
+transport is stdio. For HTTP, supply the bearer token through the
+environment:
 
 ```bash
-golab mcp --transport http --addr 127.0.0.1:8080 \
-  --auth-token "$(openssl rand -hex 32)"
+GOLAB_MCP_AUTH_TOKEN="$(openssl rand -hex 32)" golab mcp --transport http \
+  --addr 127.0.0.1:8080
 ```
 
 The default bind is loopback; a wildcard bind (`0.0.0.0`, `::`, empty host) is
-refused unless both `--allow-interfaces` and `--auth-token` are supplied. Only
+refused unless both `--allow-interfaces` is passed and
+`GOLAB_MCP_AUTH_TOKEN` is set. Only
 `/mcp` and `/healthz` are mounted; `/` returns a 404 pointer. `colab_detach`
 submits a detached run; `colab_jobs` and `colab_logs` observe it. See
 [docs-site MCP page](https://20youssef10.github.io/golab/mcp/) and

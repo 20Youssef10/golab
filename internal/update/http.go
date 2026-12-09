@@ -52,6 +52,12 @@ func allowedUpdateHost(host string) bool {
 // should use errors.Is rather than matching error strings.
 var ErrUnsafeRedirect = errors.New("unsafe update redirect")
 
+// ErrUnsafeUpdateURL is the sentinel for a refused initial update request URL
+// (F-07.1): asset, signature and SBOM URLs come from the GitHub API JSON, so
+// the initial URL must pass the same https + allowlisted-host policy as a
+// redirect target, before any request is made.
+var ErrUnsafeUpdateURL = errors.New("unsafe update URL")
+
 // RedirectError is the typed error returned when an update response tries to
 // redirect the request somewhere the update client must not send it (gap
 // report §4.6). It unwraps to ErrUnsafeRedirect so errors.Is keeps working.
@@ -137,13 +143,30 @@ func httpClient(cfg Config) *http.Client {
 	}
 }
 
-// getBytes performs a bounded GET. A mismatch between Content-Length and the
+// getBytes performs a bounded GET. The initial URL must satisfy the same
+// https + allowlisted-host policy as redirect targets (ErrUnsafeUpdateURL),
+// before any request is made. A mismatch between Content-Length and the
 // number of bytes actually received is reported as ErrTruncatedDownload so a
 // partial binary can never be installed.
 func getBytes(ctx context.Context, client *http.Client, requestURL string, limit int64) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, requestURL, nil)
 	if err != nil {
 		return nil, redactErr(fmt.Errorf("build update request: %w", err))
+	}
+	// F-07.1: apply the redirect policy to the initial URL too. The URLs fed
+	// to getBytes come from the GitHub API response (browser_download_url for
+	// the asset, signature and SBOM bundles), so a hostile or spoofed metadata
+	// response must not be able to aim even the first credential-free request
+	// at an arbitrary host. This runs before client.Do, so a refused URL
+	// never reaches the transport. publicURL keeps credentials out of the error.
+	if !strings.EqualFold(req.URL.Scheme, "https") {
+		return nil, fmt.Errorf("%w: %s (initial request scheme is not https)", ErrUnsafeUpdateURL, publicURL(req.URL))
+	}
+	if port := req.URL.Port(); port != "" && port != "443" {
+		return nil, fmt.Errorf("%w: %s (initial request uses a non-standard port)", ErrUnsafeUpdateURL, publicURL(req.URL))
+	}
+	if !allowedUpdateHost(req.URL.Hostname()) {
+		return nil, fmt.Errorf("%w: %s (initial request host is not allowlisted)", ErrUnsafeUpdateURL, publicURL(req.URL))
 	}
 	resp, err := client.Do(req)
 	if err != nil {

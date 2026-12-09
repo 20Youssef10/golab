@@ -111,7 +111,7 @@ func newBundleVerifyCommand() *cobra.Command {
 			// TIER4: --env actually allocates a fresh VM; without it this
 			// command only re-checks stored metadata, so say exactly that.
 			if envVerify {
-				if err := verifyBundleEnv(cmd.Context(), d, m); err != nil {
+				if err := verifyBundleEnv(cmd.Context(), d, cmd, m); err != nil {
 					return err
 				}
 				return nil

@@ -20,7 +20,10 @@ import (
 const (
 	// CurrentSchemaVersion is stamped on every new write.
 	CurrentSchemaVersion = 1
-	schemaVersionKey     = "schema_version"
+	// schemaVersionKey is the reserved metadata key. internal/namecheck
+	// carries the same literal so its ValidateName can reserve the name;
+	// keep the two in step.
+	schemaVersionKey = "schema_version"
 )
 
 // ErrNewerSchema means the file was written by a newer golab and this binary
@@ -51,6 +54,11 @@ func (f sessionFile) MarshalJSON() ([]byte, error) {
 }
 
 func (f *sessionFile) UnmarshalJSON(b []byte) error {
+	if strings.TrimSpace(string(b)) == "null" {
+		// B-02: a literal `null` file carries no sessions; it is corrupt,
+		// never an empty store. (Callers also reject it before decoding.)
+		return fmt.Errorf("%w: sessions file contains null", ErrCorrupt)
+	}
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(b, &raw); err != nil {
 		return err
@@ -99,15 +107,19 @@ func readRawSessions(p string) (map[string]json.RawMessage, error) {
 	if err := checkStateFileUnchanged(p, fi); err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(string(b)) == "" {
-		return map[string]json.RawMessage{}, nil
+	if isEmptyOrNullState(b) {
+		// B-02: an existing but empty/null file is corrupt, never an empty
+		// store. Only a missing file (handled above) means empty.
+		return nil, fmt.Errorf("%w: %s: empty or null state file", ErrCorrupt, p)
 	}
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(b, &raw); err != nil {
 		return nil, fmt.Errorf("%w: %s: %w", ErrCorrupt, p, err)
 	}
 	if raw == nil {
-		return map[string]json.RawMessage{}, nil
+		// Unreachable after the check above (`null` is the only input that
+		// decodes to a nil map), but abort rather than reset if it happens.
+		return nil, fmt.Errorf("%w: %s: empty or null state file", ErrCorrupt, p)
 	}
 	return raw, nil
 }

@@ -24,10 +24,10 @@ func TestModeChangeRequiresReAuth(t *testing.T) {
 		switch f.Get("grant_type") {
 		case "refresh_token":
 			refreshes++
-			return 200, tokenJSON("refreshed-access", "", 3600, Scopes)
+			return 200, tokenJSON("refreshed-access", "", 3600, ScopesList())
 		default: // authorization_code
 			exchanges++
-			return 200, tokenJSON("reconsent-access", "reconsent-refresh", 3600, MinimalScopes)
+			return 200, tokenJSON("reconsent-access", "reconsent-refresh", 3600, MinimalScopesList())
 		}
 	})
 	defer srv.Close()
@@ -37,7 +37,7 @@ func TestModeChangeRequiresReAuth(t *testing.T) {
 		RefreshToken: logx.NewSecret("broad-refresh"),
 		TokenType:    "Bearer",
 		Expiry:       time.Now().Add(time.Hour), // valid: the old code no-ops on it
-		Scopes:       append([]string(nil), Scopes...),
+		Scopes:       append([]string(nil), ScopesList()...),
 	}
 	b, err := json.Marshal(broad)
 	if err != nil {
@@ -47,7 +47,7 @@ func TestModeChangeRequiresReAuth(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := mustProvider(t, cfg).HTTPClient(context.Background(), MinimalScopes); err != nil {
+	if _, err := mustProvider(t, cfg).HTTPClient(context.Background(), MinimalScopesList()); err != nil {
 		t.Fatalf("HTTPClient: %v", err)
 	}
 	if refreshes != 0 {
@@ -63,7 +63,7 @@ func TestModeChangeRequiresReAuth(t *testing.T) {
 	if err := json.Unmarshal([]byte(kr.value()), &out); err != nil {
 		t.Fatalf("decoding persisted token: %v", err)
 	}
-	if strings.Join(out.Scopes, "|") != strings.Join(MinimalScopes, "|") {
-		t.Fatalf("persisted scopes = %v; want %v", out.Scopes, MinimalScopes)
+	if strings.Join(out.Scopes, "|") != strings.Join(MinimalScopesList(), "|") {
+		t.Fatalf("persisted scopes = %v; want %v", out.Scopes, MinimalScopesList())
 	}
 }

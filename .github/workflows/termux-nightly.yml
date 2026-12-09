@@ -3,6 +3,9 @@ name: termux-nightly
 # L6 Termux emulator nightly (docs/04 §3.4, docs/07 §10, AUDIT-03 P2-2).
 # SKELETON, DISABLED BY DEFAULT. Set repo variable TERMUX_NIGHTLY_ENABLED=true
 # (and provide a self-hosted runner with KVM) before enabling the schedule.
+# While disabled, dispatch/schedule run only a cheap notice job on
+# ubuntu-latest and exit 0; they never queue on the self-hosted runner.
+# Manual dispatch does not bypass the kill switch.
 # A real-device pre-release checklist remains HUMAN REQUIRED (Android 10/12/14):
 # DNS/CA shim, TMPDIR, no-D-Bus keyring fallback, strace faccessat2/execve.
 on:
@@ -18,8 +21,17 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  disabled-notice:
+    if: vars.TERMUX_NIGHTLY_ENABLED != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Notice - Termux nightly disabled
+        run: |
+          echo "::notice title=Termux nightly disabled::TERMUX_NIGHTLY_ENABLED is not 'true'; skipping the skeleton Termux nightly (exit 0). Set TERMUX_NIGHTLY_ENABLED=true and provide a [self-hosted, linux, kvm] runner to run the enabled path; emulator/device steps remain TODO (see docs/CONFORMANCE.md)."
+
   termux:
-    if: vars.TERMUX_NIGHTLY_ENABLED == 'true' || github.event_name == 'workflow_dispatch'
+    if: vars.TERMUX_NIGHTLY_ENABLED == 'true'
     runs-on: [self-hosted, linux, kvm] # TODO(owner): confirm runner label/plan
     timeout-minutes: 45
     steps:

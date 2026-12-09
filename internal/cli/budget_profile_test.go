@@ -148,6 +148,79 @@ func TestBudgetProfileFlagDoesNotBreakCompletion(t *testing.T) {
 	}
 }
 
+// B-05 (WS4 F-02): an explicitly requested budget profile that is missing
+// (file absent, or profile absent from the file) must fail closed with a
+// usage error (exit 2), like a malformed profile, instead of silently
+// allowing the allocation. The upstream Python CLI has no profile guard;
+// this is a golab-specific safety contract. Explicit means: the
+// --budget-profile flag was changed, or GOLAB_BUDGET_FILE /
+// GOLAB_BUDGET_PROFILE is set (non-blank). The never-configured default
+// keeps the silent no-op.
+func TestGuardBudgetMissingExplicitProfileFailsClosed(t *testing.T) {
+	dir := t.TempDir()
+	missingFile := filepath.Join(dir, "missing.yaml")
+	existingFile := filepath.Join(dir, "golab.yaml")
+	// guardProfileYAML defines default/ci/prod but no "strict" profile.
+	if err := os.WriteFile(existingFile, []byte(guardProfileYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name       string
+		envFile    string // "" means unset GOLAB_BUDGET_FILE
+		envProfile string // "" means unset GOLAB_BUDGET_PROFILE
+		flags      []string
+		chdirTemp  bool // run with no golab.yaml in the working directory
+		wantCode   int
+	}{
+		{"explicit flag, missing file", missingFile, "", []string{"--budget-profile=strict"}, false, 2},
+		{"explicit flag, profile absent from file", existingFile, "", []string{"--budget-profile=strict"}, false, 2},
+		{"env profile, missing file", missingFile, "strict", nil, false, 2},
+		{"env profile, profile absent from file", existingFile, "strict", nil, false, 2},
+		{"env file set, missing file, default profile", missingFile, "", nil, false, 2},
+		{"explicit default flag, missing file", "", "", []string{"--budget-profile=default"}, true, 2},
+		{"env profile set to default, missing file", "", "default", nil, true, 2},
+		{"never configured, missing default file", "", "", nil, true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.envFile == "" {
+				unsetEnvForTest(t, "GOLAB_BUDGET_FILE")
+			} else {
+				t.Setenv("GOLAB_BUDGET_FILE", tc.envFile)
+			}
+			if tc.envProfile == "" {
+				unsetEnvForTest(t, "GOLAB_BUDGET_PROFILE")
+			} else {
+				t.Setenv("GOLAB_BUDGET_PROFILE", tc.envProfile)
+			}
+			if tc.chdirTemp {
+				t.Chdir(t.TempDir())
+			}
+			h := newHarness(t)
+			setStreams(h)
+			h.ctrl.SetConsumption(5, 0, 0)
+			root := NewRootCommand(strings.NewReader(""), &h.stdout, &h.stderr)
+			if len(tc.flags) > 0 {
+				if err := root.ParseFlags(tc.flags); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := guardBudget(context.Background(), h.deps, root)
+			if got := exitCodeOf(t, err); got != tc.wantCode {
+				t.Fatalf("guardBudget on missing explicit profile: exit = %d, want %d (err=%v)", got, tc.wantCode, err)
+			}
+			if tc.wantCode == 2 && err != nil && !strings.Contains(err.Error(), "budget") {
+				t.Fatalf("exit-2 message = %q, want a budget diagnostic", err.Error())
+			}
+			for _, r := range h.ctrl.Requests() {
+				if r.Method != "GET" {
+					t.Fatalf("guard issued %s %s, want no allocation", r.Method, r.Path)
+				}
+			}
+		})
+	}
+}
+
 // The budget subcommand's --profile/--profile-name flags keep working when the
 // persistent --budget-profile flag is also present.
 func TestBudgetProfileFlagDoesNotShadowBudgetProfile(t *testing.T) {

@@ -439,7 +439,8 @@ func execCommand() *cobra.Command {
 				}
 				defer func() { _ = cells.Close() }()
 			}
-			prelude := execWarningsPrelude + injectedPrelude(envVars, cliSecrets)
+			injected := injectedPrelude(envVars, cliSecrets)
+			prelude := execWarningsPrelude + injected
 			isNB := strings.HasSuffix(strings.ToLower(file), ".ipynb")
 			defer func() {
 				setRunning(d, s, nil)
@@ -481,7 +482,7 @@ func execCommand() *cobra.Command {
 				}
 				setLastExecution(d, s, sourceLabel(file), cellID)
 				var renderErr error
-				res, err := kernel.Execute(cmd.Context(), code, runtime.ExecOptions{
+				execOpts := runtime.ExecOptions{
 					IdleTimeout: timeoutOption(timeout),
 					OnOutput: func(o runtime.Output) {
 						if jsonOutput {
@@ -491,7 +492,23 @@ func execCommand() *cobra.Command {
 							renderErr = e
 						}
 					},
-				})
+				}
+				// F-09: when injected values are present (injectedPrelude
+				// non-empty: --secret, --env-file or --env), the combined
+				// cell carries literal secret values, so it must not enter
+				// the kernel's %history. Direction chosen for exec: disable
+				// history on the combined cell rather than splitting the
+				// prelude into its own cell per block — splitting would add
+				// unrecorded executions between recorded cells, changing
+				// --json cell-record/execution-count semantics and the
+				// block-keyed client-error attribution below, and would no
+				// longer install the warnings filter in the same cell as
+				// the user code it protects. Title reading above already
+				// uses block.code only; local history stays redacted via red.
+				if injected != "" {
+					execOpts.StoreHistory = runtime.StoreHistoryDisabled()
+				}
+				res, err := kernel.Execute(cmd.Context(), code, execOpts)
 				if err == nil && renderErr != nil {
 					err = renderErr
 				}

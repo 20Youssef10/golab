@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -16,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/20Youssef10/golab/internal/account"
+	"github.com/20Youssef10/golab/internal/auth"
 	"github.com/20Youssef10/golab/internal/colabapi"
 	"github.com/20Youssef10/golab/internal/logx"
 	"github.com/20Youssef10/golab/internal/state"
@@ -264,6 +267,75 @@ func TestUpdateConfigOffersNewerRelease(t *testing.T) {
 	if !strings.HasSuffix(rel.SignatureURL, "/"+sig) || !strings.HasSuffix(rel.SBOMURL, "/"+sbom) {
 		t.Fatalf("bundle URLs = %q / %q", rel.SignatureURL, rel.SBOMURL)
 	}
+}
+
+// TestAccountSessionStorePath pins B-09: the factory opens the isolated
+// per-account store under the given config dir (default account keeps
+// sessions.json, named accounts get sessions_<name>.json).
+func TestAccountSessionStorePath(t *testing.T) {
+	dir := t.TempDir()
+	d := &Deps{}
+	alice, err := d.AccountSessionStore(dir, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(dir, account.SessionsFileName("alice")); alice.Path() != want {
+		t.Fatalf("alice store path = %q, want %q", alice.Path(), want)
+	}
+	def, err := d.AccountSessionStore(dir, account.DefaultName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(dir, "sessions.json"); def.Path() != want {
+		t.Fatalf("default store path = %q, want %q", def.Path(), want)
+	}
+}
+
+// TestNewAuthProviderWiring pins B-09: the factory forwards the Deps config
+// (provider selection reaches auth.New and an unknown provider is rejected).
+func TestNewAuthProviderWiring(t *testing.T) {
+	d := &Deps{Config: Config{AuthProvider: auth.AuthADC}}
+	p, err := d.NewAuthProvider(t.TempDir(), "alice")
+	if err != nil || p == nil {
+		t.Fatalf("NewAuthProvider(adc) = %v, %v; want a provider", p, err)
+	}
+	bad := &Deps{Config: Config{AuthProvider: "bogus"}}
+	if _, err := bad.NewAuthProvider(t.TempDir(), "alice"); err == nil {
+		t.Fatal("NewAuthProvider accepted an unknown provider")
+	}
+}
+
+// TestPersistSessionAfterAttachLogsPutFailure pins P3-6: a failed Put during
+// attach is logged (redacted) and swallowed so attach continues, while a
+// successful Put persists silently. An invalid session name makes Put fail
+// deterministically without any filesystem trickery.
+func TestPersistSessionAfterAttachLogsPutFailure(t *testing.T) {
+	dir := t.TempDir()
+	store, err := state.NewStore(filepath.Join(dir, "sessions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	d := &Deps{Store: store, Log: slog.New(slog.NewTextHandler(&buf, nil))}
+
+	good := &state.Session{Name: "s1", KernelID: "k1"}
+	d.persistSessionAfterAttach(good)
+	if _, err := store.Get("s1"); err != nil {
+		t.Fatalf("valid session not persisted: %v", err)
+	}
+	if buf.Len() != 0 {
+		t.Fatalf("unexpected log on success: %q", buf.String())
+	}
+
+	bad := &state.Session{Name: "bad/name", KernelID: "k2"}
+	d.persistSessionAfterAttach(bad) // must log, not panic or fail
+	if !strings.Contains(buf.String(), "could not persist session after attach") {
+		t.Fatalf("Put failure was not logged: %q", buf.String())
+	}
+
+	// A nil Log (injected test deps) must not panic on the failure path.
+	noLog := &Deps{Store: store}
+	noLog.persistSessionAfterAttach(bad)
 }
 
 // Regression for a local helper (no upstream Python port): dirOf derives the

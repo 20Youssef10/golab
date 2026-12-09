@@ -52,8 +52,12 @@ type InputRecord struct {
 type ExecuteRecord struct {
 	Code       string
 	AllowStdin bool
-	MsgID      string
-	SessionID  string
+	// StoreHistory is the execute_request's store_history flag (F-09 tests
+	// assert secret-carrying cells disable kernel history retention).
+	// The runtime client always sends the key; absent means false here.
+	StoreHistory bool
+	MsgID        string
+	SessionID    string
 }
 
 // Server is a fake runtime proxy. Call New, then use URL/Client/Token to build
@@ -313,9 +317,10 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 			content, _ := msg["content"].(map[string]any)
 			code, _ := content["code"].(string)
 			allow, _ := content["allow_stdin"].(bool)
+			storeHistory, _ := content["store_history"].(bool)
 			s.mu.Lock()
 			s.executions = append(s.executions, ExecuteRecord{
-				Code: code, AllowStdin: allow, MsgID: reqID, SessionID: sessionID,
+				Code: code, AllowStdin: allow, StoreHistory: storeHistory, MsgID: reqID, SessionID: sessionID,
 			})
 			var steps []Step
 			if len(s.scripts) > 0 {

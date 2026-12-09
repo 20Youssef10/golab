@@ -21,6 +21,7 @@ import (
 	"github.com/20Youssef10/golab/internal/app"
 	"github.com/20Youssef10/golab/internal/doctor"
 	"github.com/20Youssef10/golab/internal/logx"
+	"github.com/20Youssef10/golab/internal/state"
 )
 
 const payURL = "https://colab.research.google.com/signup"
@@ -260,13 +261,11 @@ func testPublicAPICommand() *cobra.Command {
 				return err
 			}
 			if d.SettingsStore != nil {
-				settings, loadErr := d.SettingsStore.Load()
-				if loadErr == nil {
-					p, t := publicOK, tunnelOK
+				p, t := publicOK, tunnelOK
+				_ = d.SettingsStore.Update(func(settings *state.Settings) {
 					settings.PublicAPISupported = &p
 					settings.TunnelAPISupported = &t
-					_ = d.SettingsStore.Save(settings)
-				}
+				})
 			}
 			fmt.Fprintf(d.Stdout, "Public API (colaboratory.googleapis.com): %s\n", okLabel(publicOK))
 			fmt.Fprintf(d.Stdout, "Tunnel API (colab.research.google.com):   %s\n", okLabel(tunnelOK))

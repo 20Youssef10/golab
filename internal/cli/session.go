@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"sort"
 	"strings"
 	"time" // tier1 TTL + [tier5] status --interval
@@ -97,6 +96,24 @@ func randomName(prefix string) string {
 	return prefix + hex[:6]
 }
 
+// compensatingUnassignTimeout bounds the best-effort runtime release after
+// a failed session-record write (B-03): the release is already on its way
+// out after an error, so it gets a bounded fresh context rather than
+// waiting indefinitely on a hung control plane.
+const compensatingUnassignTimeout = 30 * time.Second
+
+// compensatingUnassign releases a just-allocated runtime on a fresh,
+// deadline-bounded context derived from Background — never the caller's,
+// which may already be cancelled (e.g. Ctrl-C landed during Assign, the
+// exact case where the release matters most). This mirrors the teardown(...)
+// callers in run.go/env.go/detach.go, which pass context.Background() for
+// cleanup after interruption.
+func compensatingUnassign(client colabapi.Client, endpoint string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), compensatingUnassignTimeout)
+	defer cancel()
+	return client.Unassign(ctx, endpoint)
+}
+
 // createSession allocates and persists a session. Callers translate the two
 // friendly allocation failures into their command-specific messages.
 func createSession(ctx context.Context, d *app.Deps, name string, opts runtimeOptions) (state.Session, error) {
@@ -132,7 +149,9 @@ func createSession(ctx context.Context, d *app.Deps, name string, opts runtimeOp
 	if err := d.Store.Put(s); err != nil {
 		// Assign already created a billable runtime. Release it before
 		// propagating so a failed record write cannot orphan a running VM.
-		if unassignErr := client.Unassign(ctx, res.Endpoint); unassignErr != nil {
+		// The release runs on a fresh bounded context (compensatingUnassign):
+		// the caller's ctx may already be cancelled by a signal.
+		if unassignErr := compensatingUnassign(client, res.Endpoint); unassignErr != nil {
 			return state.Session{}, fmt.Errorf(
 				"session record write failed: %w; compensating unassign of %s also failed: %w",
 				err, res.Endpoint, unassignErr)
@@ -462,7 +481,7 @@ func statusAllAccounts(cmd *cobra.Command, d *app.Deps, asJSON bool) error {
 	}
 	views := make([]accountStatusView, 0, len(profiles))
 	for _, p := range profiles {
-		store, err := state.NewStore(filepath.Join(dir, account.SessionsFileName(p.Name)))
+		store, err := d.AccountSessionStore(dir, p.Name)
 		if err != nil {
 			return err
 		}

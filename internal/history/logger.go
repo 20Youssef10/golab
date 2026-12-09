@@ -15,8 +15,8 @@ import (
 
 	"github.com/gofrs/flock"
 
+	"github.com/20Youssef10/golab/internal/namecheck"
 	"github.com/20Youssef10/golab/internal/platform"
-	"github.com/20Youssef10/golab/internal/state"
 )
 
 // Logger is a per-session JSONL event log. Construct one with NewAt (an
@@ -28,9 +28,9 @@ type Logger struct {
 }
 
 // NewAt returns a logger for name under dir, creating the directory if
-// needed. Session names are validated with state.ValidateName (fixes D-2).
+// needed. Session names are validated with namecheck.ValidateName (fixes D-2).
 func NewAt(dir, name string) (*Logger, error) {
-	if err := state.ValidateName(name); err != nil {
+	if err := namecheck.ValidateName(name); err != nil {
 		return nil, err
 	}
 	if dir == "" {

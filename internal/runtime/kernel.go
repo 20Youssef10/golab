@@ -166,6 +166,7 @@ func (k *kernel) execute(ctx context.Context, code *string, j *journal, opts Exe
 	gotIdle := j.sawIdle
 	interrupted := false
 	ctxDone := ctx.Done()
+	lostChan := k.conn.lostChan()
 	var reply, pendingReply *Message
 
 	// interrupt is shared by the cancellation branch and the reconnect branch:
@@ -179,8 +180,11 @@ func (k *kernel) execute(ctx context.Context, code *string, j *journal, opts Exe
 		}
 		// Only the first cancellation interrupts: ctx.Done() stays closed, so
 		// it must be disabled or the next select would immediately take the
-		// force-close branch without waiting for idle.
+		// force-close branch without waiting for idle. The lost channel is
+		// disabled for the same reason: a closed lost channel stays ready
+		// forever and would busy-spin the loop until the graceful deadline.
 		ctxDone = nil
+		lostChan = nil
 		interrupted = true
 		idle.reset(k.graceful)
 		if k.rest == nil {
@@ -215,7 +219,7 @@ executeLoop:
 			interrupt()
 			continue
 
-		case <-k.conn.lostChan():
+		case <-lostChan:
 			timer.Stop()
 			if ctx.Err() != nil {
 				// Cancellation won the race with the drop: keep the normal
@@ -239,6 +243,7 @@ executeLoop:
 				return nil, gapError(j, fmt.Errorf("execute: %w", err))
 			}
 			idle.shift(time.Since(pausedAt))
+			lostChan = k.conn.lostChan()
 			continue
 
 		case <-timer.C:

@@ -7,6 +7,7 @@ import (
 
 	"github.com/20Youssef10/golab/internal/auth"
 	"github.com/20Youssef10/golab/internal/logx"
+	"github.com/20Youssef10/golab/internal/state"
 )
 
 // RegisterLogoutCommands is the orchestrator hook: call it from
@@ -56,13 +57,17 @@ func logoutCommand() *cobra.Command {
 			}
 
 			// Capability flags are only a cache; a best-effort reset is fine.
+			// P3-1: the preliminary Load keeps the distinct read-failure
+			// warning (and the nothing-to-reset check); the reset+save is
+			// atomic inside Update.
 			settings, err := d.SettingsStore.Load()
 			if err != nil {
 				fmt.Fprintf(d.Stderr, "[colab] Warning: Could not read settings cache (%s).\n", logx.Redact(err.Error()))
 			} else if settings.PublicAPISupported != nil || settings.TunnelAPISupported != nil {
-				settings.PublicAPISupported = nil
-				settings.TunnelAPISupported = nil
-				if err := d.SettingsStore.Save(settings); err != nil {
+				if err := d.SettingsStore.Update(func(s *state.Settings) {
+					s.PublicAPISupported = nil
+					s.TunnelAPISupported = nil
+				}); err != nil {
 					fmt.Fprintf(d.Stderr, "[colab] Warning: Could not reset settings cache (%s).\n", logx.Redact(err.Error()))
 				}
 			}

@@ -231,6 +231,11 @@ func checkState(rep *Report, ctx context.Context, cfg Config) {
 	if err := ctx.Err(); err != nil {
 		return
 	}
+	// Intentional composition-root exception (B-09): auditsec is a leaf
+	// utility taking only resolved paths in Config, with no app.Deps, and
+	// this store is used read-only (List below; it never writes sessions).
+	// Constructing it here keeps the audit usable standalone; the path is
+	// caller-resolved in cfg.SessionsPath rather than derived in app.
 	store, err := state.NewStore(cfg.SessionsPath)
 	if err != nil {
 		return

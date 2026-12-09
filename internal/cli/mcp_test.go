@@ -26,13 +26,19 @@ func TestMCPCommandRegistered(t *testing.T) {
 	if cmd.Name() != "mcp" {
 		t.Fatalf("command name = %q, want mcp", cmd.Name())
 	}
-	for _, flag := range []string{"transport", "addr", "golab-bin", "auth-token", "allow-interfaces"} {
+	for _, flag := range []string{"transport", "addr", "golab-bin", "allow-interfaces"} {
 		if cmd.Flags().Lookup(flag) == nil {
 			t.Errorf("mcp flag --%s not registered", flag)
 		}
 		if cmd.PersistentFlags().Lookup(flag) != nil {
 			t.Errorf("mcp flag --%s must be local, not persistent", flag)
 		}
+	}
+	// B-08 (WS4 F-01): the bearer token must never be accepted on the
+	// command line (argv is world-readable via ps//proc); it is env-only
+	// via GOLAB_MCP_AUTH_TOKEN.
+	if cmd.Flags().Lookup("auth-token") != nil {
+		t.Error("mcp flag --auth-token must not be registered (env-only token, B-08)")
 	}
 	if got := cmd.Flags().Lookup("transport").DefValue; got != "stdio" {
 		t.Errorf("transport default = %q, want stdio", got)
@@ -54,10 +60,13 @@ func TestMCPCommandHelpListsFlags(t *testing.T) {
 		t.Fatalf("mcp --help exit = %d, stderr=%q", code, h.stderr.String())
 	}
 	body := h.stdout.String()
-	for _, want := range []string{"--transport", "--addr", "--golab-bin", "--auth-token", "--allow-interfaces"} {
+	for _, want := range []string{"--transport", "--addr", "--golab-bin", "--allow-interfaces", "GOLAB_MCP_AUTH_TOKEN"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("mcp help missing %q:\n%s", want, body)
 		}
+	}
+	if strings.Contains(body, "--auth-token") {
+		t.Errorf("mcp help must not mention the removed --auth-token flag:\n%s", body)
 	}
 }
 
@@ -104,6 +113,24 @@ func TestMCPCommandRejectsUnknownFlagAndPositionalArg(t *testing.T) {
 	}
 }
 
+// B-08 (WS4 F-01): --auth-token no longer exists on either entry point;
+// passing it is an unknown-flag usage error (exit 2) and the supplied
+// value must not be echoed. The token is supplied only via the
+// GOLAB_MCP_AUTH_TOKEN environment variable.
+func TestMCPCommandRejectsAuthTokenFlag(t *testing.T) {
+	restoreDiscardLogger(t)
+	h := newHarness(t)
+	if code := h.run(t, "", "mcp", "--transport", "http", "--addr", "127.0.0.1:8080", "--auth-token", "canary-secret-argv"); code != 2 {
+		t.Fatalf("--auth-token exit = %d, want 2 (stderr=%q)", code, h.stderr.String())
+	}
+	if !strings.Contains(h.stderr.String(), "unknown flag") {
+		t.Fatalf("stderr = %q, want an unknown-flag error", h.stderr.String())
+	}
+	if strings.Contains(h.stdout.String()+h.stderr.String(), "canary-secret-argv") {
+		t.Fatalf("supplied token value was echoed:\n%s%s", h.stdout.String(), h.stderr.String())
+	}
+}
+
 func TestIsMCPArgv0(t *testing.T) {
 	for _, tc := range []struct {
 		argv0 string
@@ -141,7 +168,8 @@ func TestLooksLikeMCPInvocation(t *testing.T) {
 		{"equals form", []string{"--transport=http", "--addr=127.0.0.1:9"}, true},
 		{"help", []string{"--help"}, true},
 		{"short help", []string{"-h"}, true},
-		{"all flags", []string{"--golab-bin", "/bin/golab", "--auth-token", "x", "--allow-interfaces"}, true},
+		{"all flags", []string{"--golab-bin", "/bin/golab", "--allow-interfaces"}, true},
+		{"removed auth-token flag", []string{"--auth-token", "x"}, false},
 		{"runner self-call", []string{"--output", "json", "sessions"}, false},
 		{"cli subcommand", []string{"sessions"}, false},
 		{"root help flag is not serve flag", []string{"--explain", "sessions"}, false},

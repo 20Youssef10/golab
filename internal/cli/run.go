@@ -527,7 +527,10 @@ func runCommand() *cobra.Command {
 			cells:
 				for i, block := range blocks {
 					code := prelude + string(block.code)
-					label := nb.Title(code)
+					// F-09: read the title from the user's cell only, as
+					// exec does — the prelude may carry injected secrets
+					// and must never become an ID persisted in state.
+					label := nb.Title(block.code)
 					if label == "" {
 						label = block.id
 					}
@@ -541,7 +544,7 @@ func runCommand() *cobra.Command {
 					setRunning(d, &s, running("run("+filepath.Base(script)+")"))
 					setLastExecution(d, &s, script, cellID)
 					var renderErr error
-					res, err := executeTracked(ctx, d, &s, kernel, code, runtime.ExecOptions{
+					cellOpts := runtime.ExecOptions{
 						IdleTimeout: timeoutOption(timeout),
 						OnOutput: func(o runtime.Output) {
 							if jsonOutput {
@@ -551,7 +554,18 @@ func runCommand() *cobra.Command {
 								renderErr = e
 							}
 						},
-					})
+					}
+					// F-09 (run notebook): disable kernel history on the
+					// combined cell when the injected prelude is present.
+					// Splitting the prelude into its own cell per block
+					// would add unrecorded executions between recorded
+					// cells and break the per-cell record/pending
+					// attribution below, so the combined-cell direction
+					// is taken here as in exec.
+					if prelude != "" {
+						cellOpts.StoreHistory = runtime.StoreHistoryDisabled()
+					}
+					res, err := executeTracked(ctx, d, &s, kernel, code, cellOpts)
 					if err == nil && renderErr != nil {
 						err = renderErr
 					}
@@ -599,7 +613,7 @@ func runCommand() *cobra.Command {
 				setRunning(d, &s, running("run("+filepath.Base(script)+")"))
 				setLastExecution(d, &s, script, nil)
 				var renderErr error
-				res, err := executeTracked(ctx, d, &s, kernel, payload, runtime.ExecOptions{
+				scriptOpts := runtime.ExecOptions{
 					IdleTimeout: timeoutOption(timeout),
 					OnOutput: func(o runtime.Output) {
 						if jsonOutput {
@@ -609,7 +623,20 @@ func runCommand() *cobra.Command {
 							renderErr = e
 						}
 					},
-				})
+				}
+				// F-09 (run script): the payload bundles argv/__name__/
+				// warnings setup, the injected prelude (envPrelude or
+				// injectedPrelude — both empty iff no values were
+				// injected, see secrets.go injectedPrelude) and the script
+				// body into one executeTracked unit whose pending handle
+				// hashes the whole payload. Splitting the prelude out
+				// would change that pending/resume unit and the synthetic
+				// record's error attribution, so disable kernel history
+				// on the combined payload cell instead.
+				if injectedPrelude(envVars, cliSecrets) != "" {
+					scriptOpts.StoreHistory = runtime.StoreHistoryDisabled()
+				}
+				res, err := executeTracked(ctx, d, &s, kernel, payload, scriptOpts)
 				if err == nil && renderErr != nil {
 					err = renderErr
 				}

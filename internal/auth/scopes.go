@@ -17,9 +17,10 @@ const (
 	DriveFileScope     = "https://www.googleapis.com/auth/drive.file"
 )
 
-// Scopes is the six-scope set requested by upstream by default. Treat it as
-// read-only; copy it before modifying (Provider.HTTPClient already does).
-var Scopes = []string{
+// scopes is the six-scope set requested by upstream by default. It is
+// unexported (B-13): callers receive a copy via ScopesList or
+// ScopeMode.Scopes, so no importer can mutate the shared policy.
+var scopes = []string{
 	OpenIDScope,
 	ProfileScope,
 	EmailScope,
@@ -28,17 +29,29 @@ var Scopes = []string{
 	DriveFileScope,
 }
 
-// MinimalScopes is the candidate reduced scope set from DEC-10 / doc 08 §5
+// ScopesList returns a copy of the default six-scope set. Mutating the
+// result never affects later callers.
+func ScopesList() []string {
+	return append([]string(nil), scopes...)
+}
+
+// minimalScopes is the candidate reduced scope set from DEC-10 / doc 08 §5
 // (spike S5): it drops cloud-platform (very broad), drive.file (only needed
 // for Drive mount) and userinfo.profile. It is an EXPERIMENT, not the default;
-// Scopes remains the compatibility choice. gcloud requires openid,
+// the full set remains the compatibility choice. gcloud requires openid,
 // cloud-platform, userinfo.email and colaboratory for ADC user credentials,
 // so this set is only meaningful for the OAuth2 provider. Keeping
 // colaboratory is mandatory: without it /tun/m/* returns 401/403.
-var MinimalScopes = []string{
+var minimalScopes = []string{
 	OpenIDScope,
 	EmailScope,
 	CollaboratoryScope,
+}
+
+// MinimalScopesList returns a copy of the reduced scope set. Mutating the
+// result never affects later callers.
+func MinimalScopesList() []string {
+	return append([]string(nil), minimalScopes...)
 }
 
 // ScopeMode selects which of the two scope sets a sign-in requests. It backs
@@ -92,11 +105,12 @@ func (m *ScopeMode) Set(s string) error {
 // Type implements pflag.Value.
 func (m ScopeMode) Type() string { return "string" }
 
-// Scopes returns the concrete scope set for this mode. The zero value maps to
-// the full set so callers that never set --scopes stay backward compatible.
+// Scopes returns a copy of the concrete scope set for this mode. The zero
+// value maps to the full set so callers that never set --scopes stay backward
+// compatible. Mutating the result never affects later callers (B-13).
 func (m ScopeMode) Scopes() []string {
 	if m == ScopeModeMinimal {
-		return MinimalScopes
+		return MinimalScopesList()
 	}
-	return Scopes
+	return ScopesList()
 }

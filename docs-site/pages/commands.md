@@ -17,7 +17,7 @@ The command surface is grouped below. Use the site search (`Ctrl K`) to find a c
 | Reproducibility | `env freeze`, `bundle record`, `bundle verify`, `run --bundle` |
 | Config & state | `init`, `config`, `use`, `state migrate` |
 | Remote access | `ssh` |
-| Automation | `install`, `drivemount`, `auth` |
+| Automation | `install`, `drivemount`, `init-gcp-project`, `auth` |
 | Account & info | `usage`, `cost`, `url`, `log`, `pay`, `whoami`, `version`, `help`, `completion` |
-| Maintenance | `update`, `doctor`, `compat`, `trace`, `logout`, `readme`, `skill` |
+| Maintenance | `update`, `doctor`, `compat`, `trace`, `logout`, `mcp`, `readme`, `skill` |
 | Go-only extras | `audit`, `budget`, `agentout` |

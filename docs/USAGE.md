@@ -405,7 +405,7 @@ Both `auth` and `drivemount` are interactive flows that still need a human live 
 | `golab readme` / `golab skill` | Print the bundled project README / agent skill text. Uppercase aliases are hidden. |
 | `golab help [COMMAND]` | Help for a command; unknown names exit 2. |
 | `golab completion bash\|zsh\|fish\|powershell` | Generate shell completion scripts. |
-| `golab version` | `golab 0.5.0 (compatible with google-colab-cli 0.8.x+HEAD)`. |
+| `golab version` | `golab 0.6.0 (compatible with google-colab-cli 0.8.x+HEAD)`. |
 | `golab update [--install] [--verify-only PATH]` | Check GitHub Releases; with `--install`, verify checksums, cosign signature and signed SBOM before replacing the binary. `--verify-only PATH` verifies a **local** artifact (checksum + cosign + SBOM; `--checksums`, `--signature`, `--sbom` override the sibling defaults) without installing anything. |
 | `golab logout` | Clear the local OAuth token, cached proxy tokens and capability probes so you can switch accounts. Under `--auth=adc`, print `gcloud auth application-default revoke` guidance instead. |
 | `golab test-public-api` | *(hidden)* Probe Public and Tunnel API reachability and cache the result. |
@@ -513,7 +513,7 @@ TTY behaviour matters in exactly three places: `exec` with no input errors when 
 | `COLAB_ASSUME_YES` | unset | Default for `--yes`. |
 | `GOLAB_BUDGET_PROFILE` | `default` | Named `golab.yaml` profile used by the budget guard on `new`/`run`/`ssh`; the persistent `--budget-profile` flag overrides it. |
 | `GOLAB_ACCOUNT` | unset | Named account profile for this invocation; the persistent `--account` flag overrides it. |
-| `GOLAB_MCP_AUTH_TOKEN` | unset | Bearer token required by `golab mcp --transport http` (see §12); `--auth-token` overrides it. |
+| `GOLAB_MCP_AUTH_TOKEN` | unset | Bearer token required by `golab mcp --transport http` (see §12). |
 | `GOLAB_SESSION` | unset | Default session name, between an explicit `-s` and the `golab use` setting in resolution order (`-s` > env > default > unique). |
 | `GOLAB_TRACE` | unset | Path to an NDJSON wire trace; any command appends redacted events when this is set. `trace -- <cmd>` passes the same configuration without mutating the process environment. |
 | `GOLAB_TRACE_UNSAFE_BODIES` | unset | `1`/`true`/`yes`/`on` adds redacted JSON bodies to the trace; every such event is labelled `UNSAFE`. Never share an unsafe trace unreviewed. |
@@ -602,13 +602,15 @@ All stdout in the JSON pipeline above is `golab/1` JSON; `[colab] …` progress 
 as a Model Context Protocol server. There is no separate MCP binary or
 archive. For compatibility, a copy or symlink of the binary named
 `golab-mcp` (including `golab-mcp.exe`) dispatches to the same server when
-invoked with serve flags, so existing client configs keep working.
+invoked with serve flags, so existing client configs keep working. The
+standalone `cmd/golab-mcp` binary is a deprecated source shim for existing
+installs and is not shipped in release archives.
 
 ```bash
 golab mcp                                   # stdio transport (default)
 golab mcp --transport stdio
-golab mcp --transport http --addr 127.0.0.1:8080 \
-  --auth-token "$(openssl rand -hex 32)"
+GOLAB_MCP_AUTH_TOKEN="$(openssl rand -hex 32)" golab mcp --transport http \
+  --addr 127.0.0.1:8080
 golab mcp --golab-bin /path/to/golab         # binary invoked by tool calls
 ```
 
@@ -616,8 +618,7 @@ golab mcp --golab-bin /path/to/golab         # binary invoked by tool calls
 |---|---|---|
 | `--transport` | `stdio` | `stdio` for desktop agents, or `http` for streamable HTTP. Any other value exits 2. |
 | `--addr` | `127.0.0.1:8080` | HTTP listen address; used only with `--transport http`. |
-| `--auth-token` | `GOLAB_MCP_AUTH_TOKEN` | When set, every HTTP request must carry `Authorization: Bearer <token>`. |
-| `--allow-interfaces` | off | Permit a wildcard bind (`0.0.0.0`, `::`, empty host). A wildcard bind also requires `--auth-token`. |
+| `--allow-interfaces` | off | Permit a wildcard bind (`0.0.0.0`, `::`, empty host). A wildcard bind also requires `GOLAB_MCP_AUTH_TOKEN` to be set; when it is set, every HTTP request must carry `Authorization: Bearer <token>`. |
 | `--golab-bin` | current executable | Path to the `golab` binary that tool calls invoke. Embedded mode defaults to this executable itself. A missing binary is a startup warning, not a fatal error: `tools/list` must still work. |
 
 Go's `flag` package accepts both `-flag` and `--flag`; the forms above are
@@ -629,12 +630,15 @@ diagnostics go to stderr (`COLAB_DEBUG=1` enables debug logging).
 `colab_usage`, `colab_cost`, `colab_ps`, `colab_cat`, `colab_tail`,
 `colab_grep`, `colab_du`, `colab_find`, `colab_logs`, `colab_wait`,
 `colab_jobs`, `colab_doctor`, `colab_compat`, `colab_ls`, `colab_budget`,
-`colab_audit`, `colab_state`, `colab_log`, `colab_nb_list_cells`, `colab_nb_read_cell`, `colab_bundle_verify` (read-only
-unless `env:true`). Mutating/billable: `colab_new`, `colab_run`, `colab_exec`,
+`colab_audit`, `colab_state`, `colab_log`, `colab_nb_list_cells`, `colab_nb_read_cell`. Mutating/billable: `colab_new`, `colab_run`, `colab_exec`,
 `colab_stop`, `colab_reap`, `colab_fetch`, `colab_resume`, `colab_upload`,
 `colab_download`, `colab_rm`, `colab_restart_kernel`, `colab_env_freeze`,
 `colab_attach`, `colab_sync`, `colab_install`, `colab_drivemount`,
-`colab_detach`, `colab_bundle_record`, `colab_nb_edit_cell`, `colab_nb_insert_cell` (local `.ipynb` files only, no VM). There is no shell tool, no
+`colab_detach`, `colab_bundle_record`, `colab_bundle_verify` (read-only
+unless `env:true`, when it allocates a fresh VM and requires `confirm:true`),
+`colab_update` (`action:"check"` is read-only; `action:"install"` requires
+`confirm:true`), `colab_install_mcp`, `colab_install_skills` (dry-run by
+default; writes require `confirm:true`), `colab_nb_edit_cell`, `colab_nb_insert_cell` (local `.ipynb` files only, no VM). There is no shell tool, no
 arbitrary-code tool and no raw-request tool. **Every mutating tool requires an
 explicit `confirm: true`**; without it the call fails before invoking `golab`.
 `colab_reap` and `colab_sync` are dry-run by default; they need both the
@@ -680,7 +684,7 @@ release installers, and bundled in the GHCR image under
 | Path | Purpose |
 |---|---|
 | `.agents/skills/golab-operations` | Safe operating procedure for the CLI: session lifecycle, `exec`/`run` parity, file transfer, VM inspection, detached jobs, spend guards, redaction, stdout/stderr contract, TTY and `--yes` rules, and remote-vs-local path semantics. |
-| `.agents/skills/colab-mcp` | Setting up and verifying `golab-mcp` from MCP clients: stdio and streamable HTTP, Claude Desktop `mcpServers` config, tool categories, `confirm: true` gating, redaction, and MCP Inspector checks with modern and legacy protocol eras. |
+| `.agents/skills/colab-mcp` | Setting up and verifying `golab mcp` from MCP clients: stdio and streamable HTTP, Claude Desktop `mcpServers` config, tool categories, `confirm: true` gating, redaction, and MCP Inspector checks with modern and legacy protocol eras. |
 
 Each is a directory with a `SKILL.md` frontmatter (`name`, `description`,
 `metadata`) and a `references/` subdirectory. Both validate with the official

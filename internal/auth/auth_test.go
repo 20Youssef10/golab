@@ -244,22 +244,22 @@ func TestScopesAndMinimalScopes(t *testing.T) {
 		"https://www.googleapis.com/auth/colaboratory",
 		"https://www.googleapis.com/auth/drive.file",
 	}
-	if strings.Join(Scopes, "|") != strings.Join(want, "|") {
-		t.Fatalf("Scopes = %v; want %v", Scopes, want)
+	if strings.Join(ScopesList(), "|") != strings.Join(want, "|") {
+		t.Fatalf("ScopesList() = %v; want %v", ScopesList(), want)
 	}
 	for _, forbidden := range []string{
 		"https://www.googleapis.com/auth/cloud-platform",
 		"https://www.googleapis.com/auth/drive.file",
 		"https://www.googleapis.com/auth/userinfo.profile",
 	} {
-		for _, s := range MinimalScopes {
+		for _, s := range MinimalScopesList() {
 			if s == forbidden {
-				t.Fatalf("MinimalScopes unexpectedly contains %q", forbidden)
+				t.Fatalf("MinimalScopesList() unexpectedly contains %q", forbidden)
 			}
 		}
 	}
-	if !contains(MinimalScopes, CollaboratoryScope) {
-		t.Fatal("MinimalScopes must retain the colaboratory scope")
+	if !contains(MinimalScopesList(), CollaboratoryScope) {
+		t.Fatal("MinimalScopesList() must retain the colaboratory scope")
 	}
 }
 
@@ -283,7 +283,7 @@ func TestOAuth2ValidTokenFromKeyring(t *testing.T) {
 	var tokenHits int
 	srv := fakeTokenServer(t, func(url.Values) (int, string) {
 		tokenHits++
-		return 200, tokenJSON("minted-access", "", 3600, Scopes)
+		return 200, tokenJSON("minted-access", "", 3600, ScopesList())
 	})
 	defer srv.Close()
 
@@ -292,7 +292,7 @@ func TestOAuth2ValidTokenFromKeyring(t *testing.T) {
 		RefreshToken: logx.NewSecret("valid-refresh"),
 		TokenType:    "Bearer",
 		Expiry:       time.Now().Add(time.Hour),
-		Scopes:       append([]string(nil), Scopes...),
+		Scopes:       append([]string(nil), ScopesList()...),
 	}
 	b, err := json.Marshal(saved)
 	if err != nil {
@@ -399,7 +399,7 @@ func TestOAuth2NoTokenRunsRemoteCopyPasteFlow(t *testing.T) {
 	var exchangeForm url.Values
 	srv := fakeTokenServer(t, func(f url.Values) (int, string) {
 		exchangeForm = f
-		return 200, tokenJSON("new-access", "new-refresh", 3600, Scopes)
+		return 200, tokenJSON("new-access", "new-refresh", 3600, ScopesList())
 	})
 	defer srv.Close()
 
@@ -446,7 +446,7 @@ func TestOAuth2NoTokenRunsRemoteCopyPasteFlow(t *testing.T) {
 	if got := q.Get("code_challenge"); got != pkceChallengeForTest(verifier) {
 		t.Errorf("code_challenge does not match the verifier")
 	}
-	if strings.Join(strings.Fields(q.Get("scope")), " ") != strings.Join(Scopes, " ") {
+	if strings.Join(strings.Fields(q.Get("scope")), " ") != strings.Join(ScopesList(), " ") {
 		t.Errorf("auth scope = %q", q.Get("scope"))
 	}
 	if !strings.Contains(stdout.String(), "Enter the authorization code:") {
@@ -494,7 +494,7 @@ func TestOAuth2RefreshFailureFallsBackToRemoteFlow(t *testing.T) {
 		if f.Get("grant_type") == "refresh_token" {
 			return 400, `{"error":"invalid_grant","description":"` + secretSentinel + `"}`
 		}
-		return 200, tokenJSON("replacement-access", "replacement-refresh", 3600, Scopes)
+		return 200, tokenJSON("replacement-access", "replacement-refresh", 3600, ScopesList())
 	})
 	defer srv.Close()
 
@@ -503,7 +503,7 @@ func TestOAuth2RefreshFailureFallsBackToRemoteFlow(t *testing.T) {
 		AccessToken:  logx.NewSecret("old-access"),
 		RefreshToken: logx.NewSecret("bad-refresh"),
 		Expiry:       time.Now().Add(-time.Hour),
-		Scopes:       Scopes,
+		Scopes:       ScopesList(),
 	}
 	b, _ := json.Marshal(saved)
 	_ = kr.Set(KeyringService, KeyringUser, string(b))
@@ -526,7 +526,7 @@ func TestOAuth2RefreshFailureFallsBackToRemoteFlow(t *testing.T) {
 // is ignored and overwritten by a fresh remote flow.
 func TestOAuth2CorruptStoredTokenFallsBackToRemoteFlow(t *testing.T) {
 	srv := fakeTokenServer(t, func(f url.Values) (int, string) {
-		return 200, tokenJSON("fresh-access", "fresh-refresh", 3600, Scopes)
+		return 200, tokenJSON("fresh-access", "fresh-refresh", 3600, ScopesList())
 	})
 	defer srv.Close()
 	cfg, kr, _, stderr := testConfig(t, srv.URL, "code\n")
@@ -571,7 +571,7 @@ func TestOAuth2KeyringInaccessibleFallsBackToFile(t *testing.T) {
 	var refreshes int
 	srv := fakeTokenServer(t, func(f url.Values) (int, string) {
 		refreshes++
-		return 200, tokenJSON("minted-from-file", "", 3600, Scopes)
+		return 200, tokenJSON("minted-from-file", "", 3600, ScopesList())
 	})
 	defer srv.Close()
 	cfg, kr, _, stderr := testConfig(t, srv.URL, "")
@@ -582,7 +582,7 @@ func TestOAuth2KeyringInaccessibleFallsBackToFile(t *testing.T) {
 		RefreshToken: logx.NewSecret("file-refresh"),
 		TokenType:    "Bearer",
 		Expiry:       time.Now().Add(time.Hour),
-		Scopes:       Scopes,
+		Scopes:       ScopesList(),
 	}
 	b, _ := json.Marshal(saved)
 	path := filepath.Join(cfg.ConfigDir, OAuthTokenFileName)
@@ -649,7 +649,7 @@ func TestLegacyTokenFileMigrated(t *testing.T) {
 // Here *both* tiers fail, unlike upstream (which has only the keyring tier).
 func TestLegacyTokenFileKeptWhenSaveFails(t *testing.T) {
 	srv := fakeTokenServer(t, func(url.Values) (int, string) {
-		return 200, tokenJSON("fresh-access", "fresh-refresh", 3600, Scopes)
+		return 200, tokenJSON("fresh-access", "fresh-refresh", 3600, ScopesList())
 	})
 	defer srv.Close()
 	cfg, _, _, _ := testConfig(t, srv.URL, "fresh-code\n")

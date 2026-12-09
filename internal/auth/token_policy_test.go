@@ -18,7 +18,7 @@ import (
 // token on demand (one HTTP exchange per process when none is cached).
 func TestSavedTokenOmitsAccessToken(t *testing.T) {
 	srv := fakeTokenServer(t, func(_ url.Values) (int, string) {
-		return 200, tokenJSON("minted-access", "new-refresh", 3600, Scopes)
+		return 200, tokenJSON("minted-access", "new-refresh", 3600, ScopesList())
 	})
 	defer srv.Close()
 
@@ -80,7 +80,7 @@ func TestAccessTokenMintedFromRefreshToken(t *testing.T) {
 	var grants []string
 	srv := fakeTokenServer(t, func(f url.Values) (int, string) {
 		grants = append(grants, f.Get("grant_type"))
-		return 200, tokenJSON("fresh-access", "", 3600, Scopes)
+		return 200, tokenJSON("fresh-access", "", 3600, ScopesList())
 	})
 	defer srv.Close()
 
@@ -89,7 +89,7 @@ func TestAccessTokenMintedFromRefreshToken(t *testing.T) {
 		RefreshToken: logx.NewSecret("only-refresh"),
 		TokenType:    "Bearer",
 		Expiry:       time.Now().Add(time.Hour),
-		Scopes:       append([]string(nil), Scopes...),
+		Scopes:       append([]string(nil), ScopesList()...),
 	}
 	b, _ := json.Marshal(stored)
 	if err := kr.Set(KeyringService, KeyringUser, string(b)); err != nil {

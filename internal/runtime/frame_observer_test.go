@@ -15,7 +15,7 @@ func TestFrameObserverCountsInboundAndOutbound(t *testing.T) {
 	ws := &fakeWS{events: make(chan wsEvent, 8), closed: make(chan struct{})}
 	var mu sync.Mutex
 	var got []FrameEvent
-	c := newConn(ws, logx.Logger(), func(e FrameEvent) {
+	c := newConn(t.Context(), ws, logx.Logger(), func(e FrameEvent) {
 		mu.Lock()
 		got = append(got, e)
 		mu.Unlock()

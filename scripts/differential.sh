@@ -87,7 +87,7 @@ for scenario in "${scenarios[@]}"; do
   normalise <"$py_out" >"$py_out.n"
   normalise <"$go_out" >"$go_out.n"
   if ! diff -u "$py_out.n" "$go_out.n"; then
-    echo "[$scenario] DIFF (file an entry in testdata/golden/DELTAS.yaml if intentional)" >&2
+    echo "[$scenario] DIFF (if intentional, record the divergence in docs/CONFORMANCE.md)" >&2
     if (( update )); then
       cp "$go_out.n" "testdata/golden/$scenario.differential"
       echo "[$scenario] updated testdata/golden/$scenario.differential"

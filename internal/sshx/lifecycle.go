@@ -5,10 +5,19 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"sync"
 
 	"github.com/20Youssef10/golab/internal/logx"
 )
+
+// restoreDefaultSignalsHook restores the default disposition for the
+// termination signals, undoing signal.Notify so a further signal kills the
+// process instead of being relayed to a handler that has already run.
+// Test seam; production code resets the real signals.
+var restoreDefaultSignalsHook = func() {
+	signal.Reset(terminationSignals()...)
+}
 
 // Teardown wraps an idempotent teardown callback (--rm). It can be invoked
 // concurrently from a signal handler and from the normal finally path; the

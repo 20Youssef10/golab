@@ -90,7 +90,31 @@ func TestRunSecretInjectedAndRedacted(t *testing.T) {
 	if len(execs) < 2 || !strings.Contains(execs[1].Code, pyRepr(secret)) {
 		t.Fatalf("secret not injected into kernel payload: %+v", execs)
 	}
+	// F-09: the payload cell carrying the secret must not enter kernel
+	// %history.
+	if execs[1].StoreHistory {
+		t.Fatalf("secret-carrying run payload has store_history=true: %+v", execs[1])
+	}
 	assertNoSecret(t, secret, h.stdout.String(), h.stderr.String(), runHistory(t, h.dir))
+}
+
+// F-09 control: a plain script run with no injected values keeps the
+// kernel's default store_history=true on its payload cell.
+func TestRunStoreHistoryEnabledWithoutInjectedValues(t *testing.T) {
+	h := newHarness(t)
+	h.kernel.Script(fakekernel.Status("idle"), fakekernel.Reply("ok", nil)) // /content prelude
+	h.kernel.Script(fakekernel.Status("idle"), fakekernel.Reply("ok", nil)) // script payload
+	script := writeRunParityScript(t, "print('x')\n")
+	if code := h.run(t, "", "run", script); code != 0 {
+		t.Fatalf("exit=%d stderr=%q", code, h.stderr.String())
+	}
+	execs := h.kernel.Executions()
+	if len(execs) < 2 {
+		t.Fatalf("executions = %+v, want /content prelude + script payload", execs)
+	}
+	if !execs[1].StoreHistory {
+		t.Fatalf("plain script payload has store_history=false, want default true: %+v", execs[1])
+	}
 }
 
 // --env-file is an owner-only secrets bridge; every value is registered with
@@ -205,6 +229,11 @@ func TestRunJSONWithNotebook(t *testing.T) {
 	for _, e := range execs[1:] {
 		if !strings.Contains(e.Code, `os.environ["A"] = "1"`) {
 			t.Fatalf("--env not re-applied: %q", e.Code)
+		}
+		// F-09: notebook cells carrying the injected prelude disable
+		// kernel history storage.
+		if e.StoreHistory {
+			t.Fatalf("notebook cell with injected --env has store_history=true: %+v", e)
 		}
 	}
 }

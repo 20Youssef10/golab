@@ -158,6 +158,38 @@ func errString(err error) string {
 	return err.Error()
 }
 
+// P3-2 regression: ClearToken on a live provider must not leave
+// probe-cached bytes behind for a later Load to resurrect.
+func TestClearTokenDoesNotResurrectViaProbeCache(t *testing.T) {
+	dir := t.TempDir()
+	kr := &memKeyring{data: make(map[string]string)}
+	_ = kr.Set(KeyringService, KeyringUser, `{"refresh_token":"probe-cached"}`)
+	cfg := Config{Provider: AuthOAuth2, ConfigDir: dir, Keyring: kr,
+		Stdout: io.Discard, Stderr: io.Discard}
+	p, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	op, ok := p.(*oauth2Provider)
+	if !ok {
+		t.Fatalf("provider type = %T, want *oauth2Provider", p)
+	}
+	res, err := op.ClearToken(context.Background())
+	if err != nil {
+		t.Fatalf("ClearToken: %v", err)
+	}
+	if !res.Removed || !res.Keyring {
+		t.Fatalf("result = %+v, want keyring removed", res)
+	}
+	data, err := op.store.Load()
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Load after ClearToken = %q, %v; want no credential", data, err)
+	}
+	if len(data) != 0 {
+		t.Fatalf("Load after ClearToken resurrected %q", data)
+	}
+}
+
 // TestPackageClearTokenADCOnly is the provider-level counterpart of the CLI's
 // --auth=adc guidance: ADC has no local OAuth token to clear.
 func TestPackageClearTokenADCOnly(t *testing.T) {

@@ -51,10 +51,14 @@ func TestServeFlagsHelpAndParseErrors(t *testing.T) {
 	}
 	// The standard flag package prints single-dash names; it accepts both
 	// -flag and --flag spellings, exactly like the legacy golab-mcp binary.
-	for _, want := range []string{"-transport", "-addr", "-golab-bin", "-auth-token", "-allow-interfaces"} {
+	for _, want := range []string{"-transport", "-addr", "-golab-bin", "-allow-interfaces", "GOLAB_MCP_AUTH_TOKEN"} {
 		if !strings.Contains(errOut.String(), want) {
 			t.Errorf("--help output missing %q:\n%s", want, errOut.String())
 		}
+	}
+	// B-08 (WS4 F-01): the removed flag must not appear in usage output.
+	if strings.Contains(errOut.String(), "-auth-token") {
+		t.Errorf("--help output must not mention the removed -auth-token flag:\n%s", errOut.String())
 	}
 
 	errOut.Reset()
@@ -74,6 +78,29 @@ func TestServeFlagsHelpAndParseErrors(t *testing.T) {
 	}
 	if !strings.Contains(errOut.String(), "unexpected arguments") {
 		t.Fatalf("unexpected arg stderr = %q", errOut.String())
+	}
+}
+
+// B-08 (WS4 F-01): --auth-token no longer exists on either entry point;
+// passing it is an unknown-flag usage error (exit 2). The token is
+// supplied only via GOLAB_MCP_AUTH_TOKEN. A pre-cancelled context keeps
+// the pre-fix behaviour (flag accepted, clean exit 0) from blocking.
+func TestServeFlagsRejectsAuthTokenFlag(t *testing.T) {
+	restoreDiscardLogger(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	var errOut bytes.Buffer
+	code := mcpserver.ServeFlags(ctx,
+		[]string{"--transport", "http", "--addr", "127.0.0.1:8080", "--auth-token", "canary-secret-argv"}, &errOut,
+		mcpserver.ServeFlagsOptions{Prog: "golab mcp", Embedded: true})
+	if code != 2 {
+		t.Fatalf("--auth-token exit = %d, want 2 (stderr=%q)", code, errOut.String())
+	}
+	if !strings.Contains(errOut.String(), "flag provided but not defined") {
+		t.Fatalf("stderr = %q, want an unknown-flag error", errOut.String())
+	}
+	if strings.Contains(errOut.String(), "canary-secret-argv") {
+		t.Fatalf("supplied token value was echoed:\n%s", errOut.String())
 	}
 }
 
@@ -116,7 +143,7 @@ func TestServeFlagsAuthTokenEnvFallback(t *testing.T) {
 	var errOut bytes.Buffer
 	code := mcpserver.ServeFlags(ctx, base, &errOut,
 		mcpserver.ServeFlagsOptions{Prog: "golab mcp", Embedded: true})
-	if code != 1 || !strings.Contains(errOut.String(), "auth-token") {
+	if code != 1 || !strings.Contains(errOut.String(), "GOLAB_MCP_AUTH_TOKEN") {
 		t.Fatalf("without token: code=%d stderr=%q, want wildcard auth refusal", code, errOut.String())
 	}
 

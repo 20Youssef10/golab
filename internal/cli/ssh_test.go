@@ -2,7 +2,10 @@ package cli
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"flag"
 	"io"
@@ -15,6 +18,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/crypto/ssh"
 
 	"github.com/20Youssef10/golab/internal/app"
 	"github.com/20Youssef10/golab/internal/budget"
@@ -130,6 +135,72 @@ func TestSSHAutoCreateBudgetGuardDenies(t *testing.T) {
 				t.Fatalf("session persisted despite budget denial: %+v", local)
 			}
 		})
+	}
+}
+
+// Regression (audit 2026-12-09 F-03 / B-07): an explicit --identity that
+// does not exist must fail BEFORE any allocation. Before the fix the key was
+// only resolved inside sshx.Runner.Run, after resolveSSHTarget had already
+// auto-created (and persisted) a billable runtime.
+func TestSSHMissingIdentityFailsBeforeAllocation(t *testing.T) {
+	h := newHarness(t)
+	srv := newFakeSSH(t, fakesshd.Options{Output: []byte("SHELL-OK\n")})
+	overrideAssignResponse(h, srv.URL())
+	missing := filepath.Join(t.TempDir(), "missing_key")
+
+	code := h.run(t, "", "ssh", "--proxy-mode", "-s", "brandnew", "-i", missing)
+	if code != 2 {
+		t.Fatalf("exit = %d; want 2; stderr=%q stdout=%q", code, h.stderr.String(), h.stdout.String())
+	}
+	if !strings.Contains(h.stderr.String(), "missing_key") {
+		t.Fatalf("no identity diagnostic: %q", h.stderr.String())
+	}
+	for _, r := range h.ctrl.Requests() {
+		if r.Method == http.MethodPost && r.Path == "/tun/m/assign" {
+			t.Fatalf("allocated a runtime despite a missing --identity: %+v", h.ctrl.Requests())
+		}
+	}
+	if _, err := h.deps.Store.Get("brandnew"); err == nil {
+		t.Fatal("session persisted despite a missing --identity")
+	}
+}
+
+// Companion to TestSSHMissingIdentityFailsBeforeAllocation: an explicit
+// passphrase-protected private key with no usable signer in a
+// non-interactive run must also fail before allocation, with a clear
+// diagnostic instead of a post-allocation handshake failure.
+func TestSSHSignerlessEncryptedIdentityFailsBeforeAllocation(t *testing.T) {
+	h := newHarness(t)
+	srv := newFakeSSH(t, fakesshd.Options{Output: []byte("SHELL-OK\n")})
+	overrideAssignResponse(h, srv.URL())
+
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, err := ssh.MarshalPrivateKeyWithPassphrase(priv, "test", []byte("test-passphrase"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	encKey := filepath.Join(t.TempDir(), "id_ed25519_encrypted")
+	if err := os.WriteFile(encKey, pem.EncodeToMemory(block), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	code := h.run(t, "", "ssh", "--proxy-mode", "-s", "brandnew", "-i", encKey)
+	if code != 2 {
+		t.Fatalf("exit = %d; want 2; stderr=%q stdout=%q", code, h.stderr.String(), h.stdout.String())
+	}
+	if !strings.Contains(h.stderr.String(), "signer") {
+		t.Fatalf("no signer diagnostic: %q", h.stderr.String())
+	}
+	for _, r := range h.ctrl.Requests() {
+		if r.Method == http.MethodPost && r.Path == "/tun/m/assign" {
+			t.Fatalf("allocated a runtime despite a signer-less --identity: %+v", h.ctrl.Requests())
+		}
+	}
+	if _, err := h.deps.Store.Get("brandnew"); err == nil {
+		t.Fatal("session persisted despite a signer-less --identity")
 	}
 }
 

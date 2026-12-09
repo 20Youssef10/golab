@@ -36,7 +36,7 @@ func depWithScopes(t *testing.T, mode auth.ScopeMode) (*app.Deps, *scopeRecordin
 }
 
 // Issue #71 (a): app.Config.Scopes must propagate the reduced set to the
-// provider's HTTPClient instead of the hard-coded auth.Scopes.
+// provider's HTTPClient instead of the hard-coded full scope set.
 func TestConfigScopesPropagatesMinimalToProvider(t *testing.T) {
 	d, p := depWithScopes(t, auth.ScopeModeMinimal)
 	if _, err := d.ColabClient(context.Background()); err != nil {
@@ -45,8 +45,8 @@ func TestConfigScopesPropagatesMinimalToProvider(t *testing.T) {
 	if p.calls != 1 {
 		t.Fatalf("provider HTTPClient calls = %d, want 1", p.calls)
 	}
-	if got := strings.Join(p.scopes, "|"); got != strings.Join(auth.MinimalScopes, "|") {
-		t.Fatalf("provider scopes = %v; want %v", p.scopes, auth.MinimalScopes)
+	if got := strings.Join(p.scopes, "|"); got != strings.Join(auth.MinimalScopesList(), "|") {
+		t.Fatalf("provider scopes = %v; want %v", p.scopes, auth.MinimalScopesList())
 	}
 }
 
@@ -56,8 +56,8 @@ func TestConfigScopesDefaultRemainsFull(t *testing.T) {
 	if _, err := d.ColabClient(context.Background()); err != nil {
 		t.Fatalf("ColabClient: %v", err)
 	}
-	if got := strings.Join(p.scopes, "|"); got != strings.Join(auth.Scopes, "|") {
-		t.Fatalf("provider scopes = %v; want the full set %v", p.scopes, auth.Scopes)
+	if got := strings.Join(p.scopes, "|"); got != strings.Join(auth.ScopesList(), "|") {
+		t.Fatalf("provider scopes = %v; want the full set %v", p.scopes, auth.ScopesList())
 	}
 }
 

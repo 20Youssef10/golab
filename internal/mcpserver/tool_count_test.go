@@ -12,7 +12,8 @@ import (
 
 // C12 single-source guard: the registered tool count (tools/list), the
 // docs-site YAML inventory, and every current-state count claim in the
-// skill/docs mirrors must agree. Historical mentions (e.g. a skill's
+// skill/docs mirrors (including README.md, docs/FAQ.md and
+// docs/MIGRATION.md) must agree. Historical mentions (e.g. a dated
 // version-history line describing the older 42-tool surface) deliberately
 // do not match these patterns, which target present-tense claims.
 func TestToolCountSingleSource(t *testing.T) {
@@ -53,6 +54,9 @@ func TestToolCountSingleSource(t *testing.T) {
 		`(\d+) colab_\* tools`,
 		"flags, (\\d+) tools and",
 		`exposes (\d+) allow-listed`,
+		`exposes (\d+) tools`,
+		`exposes (\d+) MCP tools`,
+		"exposes (\\d+) `colab_\\*` tools",
 		`\((\d+) tools\)`,
 		"(\\d+) `colab_\\*` tools",
 	}
@@ -72,9 +76,33 @@ func TestToolCountSingleSource(t *testing.T) {
 		"docs-site/pages/mcp.md",
 		"docs-site/_data/nav.yml",
 		"docs/USAGE.md",
+		"README.md",
+		"docs/FAQ.md",
+		"docs/MIGRATION.md",
 	}
 	for _, rel := range files {
 		assertCountsIn(t, rel, read(rel), actual, patterns...)
+	}
+
+	// README/FAQ/MIGRATION must not revive the pre-0.6.0 current-state
+	// claims: a separate 42-tool golab-mcp binary shipped in release
+	// archives. Dated version-history mentions (e.g. "grew ... to
+	// 42 tools" in a v0.5.0 note) deliberately do not match these
+	// present-tense patterns.
+	stalePatterns := []string{
+		`exposes 42\b`,
+		"42 `colab_\\*` tools",
+		`\bgolab-mcp\b[^|\n]*separate binary`,
+		`separate binary built on`,
+		`Shipped in every signed v0\.5\.0 release archive`,
+	}
+	for _, rel := range []string{"README.md", "docs/FAQ.md", "docs/MIGRATION.md"} {
+		content := read(rel)
+		for _, pat := range stalePatterns {
+			if regexp.MustCompile(pat).MatchString(content) {
+				t.Errorf("%s: stale pre-0.6.0 MCP claim matches %q", rel, pat)
+			}
+		}
 	}
 
 	// The registered names themselves must be exactly the YAML inventory.

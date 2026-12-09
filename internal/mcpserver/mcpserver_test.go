@@ -630,6 +630,78 @@ func TestHTTPAuthAndMounts(t *testing.T) {
 	}
 }
 
+// F-04: a cross-origin browser POST to /mcp is rejected 403 by
+// http.CrossOriginProtection before bearer auth / the SDK, even with a valid
+// token; a non-browser client (no Origin/Sec-Fetch-Site) passes through to
+// auth and the SDK unchanged.
+func TestHTTPRejectsCrossOriginPost(t *testing.T) {
+	bin, _, _ := fakeGolabBin(t)
+	srv, err := mcpserver.NewServer(mcpserver.Config{GolabBin: bin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(mcpserver.NewHTTPHandler(srv, mcpserver.HTTPOptions{AuthToken: "s3cret"}))
+	defer ts.Close()
+
+	for _, tc := range []struct {
+		name       string
+		method     string
+		origin     string
+		fetchSite  string
+		wantStatus int
+	}{
+		// A valid bearer token must not rescue a cross-origin browser POST:
+		// 403 proves CrossOriginProtection runs outermost.
+		{"disallowed-origin-post", http.MethodPost, "https://evil.example.test", "", http.StatusForbidden},
+		{"cross-site-fetch-post", http.MethodPost, "", "cross-site", http.StatusForbidden},
+		// Safe methods are exempt from cross-origin checks by design, but
+		// still reach auth+SDK (400 for a bodiless GET, as in
+		// TestHTTPAuthAndMounts' correct-token case) — never 403.
+		{"disallowed-origin-get", http.MethodGet, "https://evil.example.test", "", http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req, err := http.NewRequest(tc.method, ts.URL+"/mcp", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Authorization", "Bearer s3cret")
+			if tc.origin != "" {
+				req.Header.Set("Origin", tc.origin)
+			}
+			if tc.fetchSite != "" {
+				req.Header.Set("Sec-Fetch-Site", tc.fetchSite)
+			}
+			resp, err := ts.Client().Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = resp.Body.Close() }()
+			if resp.StatusCode != tc.wantStatus {
+				t.Fatalf("%s: status %d want %d", tc.name, resp.StatusCode, tc.wantStatus)
+			}
+		})
+	}
+
+	// Non-browser MCP client shape: no Origin, no Sec-Fetch-Site. It must
+	// pass CrossOriginProtection and reach the SDK (which rejects the empty
+	// body with 400), i.e. anything except the cross-origin 403.
+	t.Run("no-origin-post-passes-through", func(t *testing.T) {
+		req, err := http.NewRequest(http.MethodPost, ts.URL+"/mcp", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer s3cret")
+		resp, err := ts.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		if resp.StatusCode == http.StatusForbidden {
+			t.Fatal("non-browser request without Origin was rejected as cross-origin")
+		}
+	})
+}
+
 // TestHTTPWildcardRefusal verifies Serve refuses all-interface binds unless
 // explicitly allowed, and always requires a token when they are allowed.
 func TestHTTPWildcardRefusal(t *testing.T) {
@@ -639,14 +711,14 @@ func TestHTTPWildcardRefusal(t *testing.T) {
 		t.Fatalf("wildcard without opt-in: err = %v", err)
 	}
 	err := mcpserver.Serve(ctx, mcpserver.Config{AllowInterfaces: true}, "http", "0.0.0.0:0")
-	if err == nil || !strings.Contains(err.Error(), "auth-token") {
+	if err == nil || !strings.Contains(err.Error(), "GOLAB_MCP_AUTH_TOKEN") {
 		t.Fatalf("wildcard without token: err = %v", err)
 	}
 	// A specific non-loopback address is not a wildcard, but it is still
 	// network-exposed: the SDK's localhost protection does not engage, so a
 	// token is required (M2).
 	err = mcpserver.Serve(ctx, mcpserver.Config{}, "http", "192.0.2.10:0")
-	if err == nil || !strings.Contains(err.Error(), "auth-token") {
+	if err == nil || !strings.Contains(err.Error(), "GOLAB_MCP_AUTH_TOKEN") {
 		t.Fatalf("non-loopback without token: err = %v", err)
 	}
 }

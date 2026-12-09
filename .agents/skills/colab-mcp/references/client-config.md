@@ -1,6 +1,6 @@
 # MCP client configuration and Inspector recipes
 
-Install the server first: `go install github.com/20Youssef10/golab/cmd/golab@latest`, then serve it with `golab mcp`. Verified flags: `--transport stdio|http` (default `stdio`), `--addr :8080` (HTTP listen address), `--golab-bin PATH` (default the current `golab` executable), `--auth-token TOKEN` (env `GOLAB_MCP_AUTH_TOKEN`), `--allow-interfaces` (wildcard binds; requires a token). Streamable HTTP is served at `/mcp` and `/`; there is no `/sse` endpoint.
+Install the server first: `go install github.com/20Youssef10/golab/cmd/golab@latest`, then serve it with `golab mcp`. Verified flags: `--transport stdio|http` (default `stdio`), `--addr :8080` (HTTP listen address), `--golab-bin PATH` (default the current `golab` executable), no token flag — set `GOLAB_MCP_AUTH_TOKEN` in the environment, `--allow-interfaces` (wildcard binds; requires a token). Streamable HTTP is served at `/mcp` and `/`; there is no `/sse` endpoint.
 
 ## Preferred: let the server install its own config
 

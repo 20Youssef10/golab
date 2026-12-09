@@ -414,6 +414,53 @@ func TestAcceptHostKeyMustMatchStoredPin(t *testing.T) {
 	}
 }
 
+// B-02 (audit 2026-12-09, WS3 P2-2): a zero-length (or literal `null`)
+// EXISTING known-hosts file must abort as corrupt, never silently reset TOFU
+// trust to "no pins" (which would pin whatever key is presented next as
+// first-use). Only a MISSING file means no pins yet. There is no upstream
+// Python equivalent: upstream disables host-key checking entirely (ADR-005).
+func TestHostKeyEmptyFileIsCorrupt(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"zero length", ""},
+		{"whitespace only", "  \n"},
+		{"literal null", "null"},
+		{"invalid json", "{not json"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "known_hosts.json")
+			if err := os.WriteFile(path, []byte(tc.body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			store, err := NewFileHostKeyStore(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := store.KnownHost("host"); !errors.Is(err, ErrCorruptHostKeyStore) {
+				t.Fatalf("KnownHost: expected ErrCorruptHostKeyStore, got %v", err)
+			}
+			if err := store.RecordHost("host", "SHA256:x"); !errors.Is(err, ErrCorruptHostKeyStore) {
+				t.Fatalf("RecordHost: expected ErrCorruptHostKeyStore, got %v", err)
+			}
+		})
+	}
+	// A missing file alone still means "no pins yet" (unchanged).
+	t.Run("missing file", func(t *testing.T) {
+		store, err := NewFileHostKeyStore(filepath.Join(t.TempDir(), "known_hosts.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok, err := store.KnownHost("host"); err != nil || ok {
+			t.Fatalf("missing file KnownHost ok=%v err=%v; want false, nil", ok, err)
+		}
+		if err := store.RecordHost("host", "SHA256:x"); err != nil {
+			t.Fatalf("missing file RecordHost: %v", err)
+		}
+	})
+}
+
 // TestNormalizeHostKeyFingerprint pins the accepted input forms: canonical
 // SHA256:<base64>, the same fingerprint without the prefix, surrounding space
 // and a case-insensitive prefix. Malformed values are rejected early.

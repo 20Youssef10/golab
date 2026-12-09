@@ -22,7 +22,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"runtime"
 	"sync/atomic"
 	"testing"
@@ -64,15 +63,8 @@ func setTrustedMaterialForTests(fn func(context.Context) (root.TrustedMaterial, 
 	trustedMaterialLoader = fn
 }
 
-func TestMain(m *testing.M) {
-	vs, err := ca.NewVirtualSigstore()
-	if err != nil {
-		panic(err)
-	}
-	testVS = vs
-	setTrustedMaterialForTests(func(context.Context) (root.TrustedMaterial, error) { return vs, nil })
-	os.Exit(m.Run())
-}
+// TestMain (virtual Sigstore setup plus the goleak gate) lives in
+// testmain_test.go.
 
 // withTrustedMaterial swaps the trusted root for the duration of a test.
 func withTrustedMaterial(t *testing.T, tm root.TrustedMaterial) {

@@ -50,6 +50,14 @@ func (e *HostKeyMismatchError) Error() string {
 
 const knownHostsFileName = "known_hosts.json"
 
+// ErrCorruptHostKeyStore means the known-hosts file exists but cannot be
+// parsed — including a zero-length or literal `null` file (B-02). It must
+// never be treated as "no pins yet": that would silently reset TOFU trust
+// and pin whatever key is presented next as first-use. Only a missing file
+// means no pins. sshx defines its own sentinel rather than importing
+// internal/state (protocol-package boundary, ADR-005).
+var ErrCorruptHostKeyStore = errors.New("corrupt host-key store")
+
 const fpPrefix = "SHA256:"
 
 // NormalizeHostKeyFingerprint converts a user-supplied host-key fingerprint to
@@ -163,8 +171,10 @@ func tofuHostKeyCallback(store HostKeyStore, host string) ssh.HostKeyCallback {
 }
 
 // FileHostKeyStore is a locked, atomically-written host -> fingerprint map in
-// the config dir. A missing or empty file means "no pins yet"; no schema
-// migration is involved and unrelated pins are preserved on every write.
+// the config dir. A missing file means "no pins yet"; an existing empty,
+// `null` or unparseable file is ErrCorruptHostKeyStore (B-02) — never a
+// silent TOFU reset. No schema migration is involved and unrelated pins are
+// preserved on every write.
 type FileHostKeyStore struct{ path string }
 
 // NewFileHostKeyStore resolves the store path. An explicit path wins (tests);
@@ -223,12 +233,13 @@ func (s *FileHostKeyStore) read() (map[string]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(strings.TrimSpace(string(b))) == 0 {
-		return map[string]string{}, nil
+	if trimmed := strings.TrimSpace(string(b)); trimmed == "" || trimmed == "null" {
+		// B-02: an existing but empty/null file is corrupt, never "no pins".
+		return nil, fmt.Errorf("%w: %s: empty or null host-key store file", ErrCorruptHostKeyStore, s.path)
 	}
 	var out map[string]string
 	if err := json.Unmarshal(b, &out); err != nil {
-		return nil, fmt.Errorf("corrupt host-key store %s: %w", s.path, err)
+		return nil, fmt.Errorf("%w: %s: %w", ErrCorruptHostKeyStore, s.path, err)
 	}
 	if out == nil {
 		out = map[string]string{}

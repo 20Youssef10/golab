@@ -33,7 +33,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      COLAB_REFRESH_TOKEN: ${{ secrets.COLAB_REFRESH_TOKEN }}
       COLAB_BIN: ./golab
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -45,6 +44,7 @@ jobs:
 
       - name: Guard - secrets, kill switch and billing acknowledgement
         env:
+          COLAB_REFRESH_TOKEN: ${{ secrets.COLAB_REFRESH_TOKEN }}
           ALLOW: ${{ inputs.allow_allocations }}
           ACK: ${{ inputs.billing_ack }}
         run: |
@@ -58,28 +58,47 @@ jobs:
           fi
           echo "mode: $([[ "$ALLOW" == 'true' ]] && echo BILLABLE || echo READ-ONLY)"
 
+      # Build intentionally runs without the refresh-token secret; it is
+      # scoped only to the steps below that actually use it.
       - name: Build CLI
         run: make build
 
       # GET-ONLY by default. `colab sessions` reads /tun/m/assignments and
       # `colab usage` reads /tun/m/ccu-info; neither creates a VM.
       - name: GET-only read probe
+        env:
+          COLAB_REFRESH_TOKEN: ${{ secrets.COLAB_REFRESH_TOKEN }}
         run: |
           set -euo pipefail
           "$COLAB_BIN" sessions
           "$COLAB_BIN" usage
 
       # Billable allocation: only with the explicit human opt-in above. Every
-      # allocated session gets a `finally`-style cleanup via the sweeper below.
+      # allocated session is stopped by the always() cleanup step below,
+      # with the sweeper after it as a backstop.
       - name: Billable CPU smoke (opt-in)
+        id: billable
         if: inputs.allow_allocations
         env:
+          COLAB_REFRESH_TOKEN: ${{ secrets.COLAB_REFRESH_TOKEN }}
           LIVE_SESSION: ci-smoke
         run: |
           set -euo pipefail
           echo "allocating ONE CPU session (billable)"
           "$COLAB_BIN" new -s "$LIVE_SESSION"
           "$COLAB_BIN" exec -s "$LIVE_SESSION" 'print("live smoke ok")'
+
+      # Stop is a separate always() step (not the last line of the exec
+      # script) so a failed exec still stops the VM. It runs only when
+      # the billable step was actually attempted: GET-only runs and
+      # guard failures never issue a spurious stop.
+      - name: Stop billable CPU smoke (cleanup)
+        if: ${{ always() && inputs.allow_allocations && (steps.billable.outcome == 'success' || steps.billable.outcome == 'failure' || steps.billable.outcome == 'cancelled') }}
+        env:
+          COLAB_REFRESH_TOKEN: ${{ secrets.COLAB_REFRESH_TOKEN }}
+          LIVE_SESSION: ci-smoke
+        run: |
+          set -euo pipefail
           "$COLAB_BIN" stop -s "$LIVE_SESSION"
 
       # Sweeper: always runs, even if a step above failed. Dry-run by default;
@@ -88,11 +107,14 @@ jobs:
       - name: Sweep sessions older than 60 minutes
         if: always()
         env:
+          COLAB_REFRESH_TOKEN: ${{ secrets.COLAB_REFRESH_TOKEN }}
           APPLY: ${{ inputs.allow_allocations && '1' || '0' }}
         run: bash scripts/live-sweeper.sh
 
       - name: Final emptiness check
         if: always()
+        env:
+          COLAB_REFRESH_TOKEN: ${{ secrets.COLAB_REFRESH_TOKEN }}
         run: |
           set -euo pipefail
           err="$(mktemp)"

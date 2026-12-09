@@ -59,16 +59,31 @@ git push origin vX.Y.Z          # never force-push tags; never force-push main
 
 Pushing `v*` triggers [`.github/workflows/release.yml`](../.github/workflows/release.yml)
 (`on: push: tags: - "v*"`). **Do not rename that workflow file** — its path is
-part of the updater's pinned signing identity (§4). The job:
+part of the updater's pinned signing identity (§5). The workflow has two
+jobs in the same file, so the pinned certificate
+identity (§5) is unchanged by the split. The `build` job holds only
+`contents: read` (no `id-token: write`, no `contents: write`); the `sign`
+job alone holds `contents: write` + `id-token: write`, has no checkout,
+and executes no build code — it only handles the already-built bytes.
 
 1. refuses lightweight tags;
-2. runs `goreleaser check` and `goreleaser release --snapshot --clean` (no publish);
-3. runs `goreleaser release --clean` to publish archives + `checksums.txt`;
-4. generates a CycloneDX SBOM (`dist/sbom.cdx.json`) and, per archive, publishes
-   a cosign keyless signature bundle and a signed SBOM attestation (both with
-   cosign v2.6.5's `--new-bundle-format`; the attestation uses the exact predicate
+2. runs `goreleaser check` and a snapshot dry-run
+   (`goreleaser release --snapshot --clean`, no publish);
+3. builds — but does not publish — with
+   `goreleaser release --clean --skip=publish`: the archives and
+   `checksums.txt` land in `dist/` only, no GitHub release is created.
+   (`--skip=publish` is the primary guard; the read-only token is the
+   backstop.) It then generates a CycloneDX SBOM (`dist/sbom.cdx.json`,
+   via pinned syft) and hands the whole `dist/` directory to the `sign`
+   job as a short-lived Actions artefact;
+4. in the `sign` job, signs each archive with a cosign keyless signature
+   bundle and attests the SBOM for it (both with cosign v2.6.5's
+   `--new-bundle-format`; the attestation uses the exact predicate
    URI `--type https://cyclonedx.org/schema/bom-1.5`, never the `cyclonedx`
-   alias), then uploads all bundles with
+   alias), creates the release with `gh release create --verify-tag`
+   (static notes pointing at `CHANGELOG.md`; a `--prerelease` flag is
+   added for `-alpha`/`-beta`/`-rc`-style suffixes), uploading the
+   archives and `checksums.txt`, then uploads all bundles with
    `gh release upload` (no `--clobber`: published signatures are immutable);
 5. verifies every published asset class against the real repo identity — all
    checksums (`sha256sum -c`), every archive bundle with `cosign verify-blob`,
@@ -84,6 +99,13 @@ part of the updater's pinned signing identity (§4). The job:
    Both guards are essential: cosign's verifiers accept
    legacy bundles and both SBOM predicate forms, while `golab update --install`
    rejects the wrong ones.
+
+> **Note on `.goreleaser.yaml`.** Its `release:` block (GitHub
+> owner/name, `prerelease: auto`, `name_template`) is retained but unused
+> while the build runs `--skip=publish`: publication and prerelease
+> detection are implemented in the `sign` job instead (step 4 above).
+> Removing that dead block is a separate code/CI change — do not rely on
+> it, and do not expect GoReleaser to publish anything.
 
 Monitor the workflow to completion; if any step fails, fix the cause and create a
 **new** patch version — never re-tag or force-update a published tag.
@@ -105,8 +127,9 @@ from 97 at v0.4.0: 13 `golab_<version>_<os>_<arch>.tar.gz` archives, 3 Windows
 `.zip` repacks for winget, one `checksums.txt`, and for each of those 16
 archives one `.sigstore.json` signature and one `.sbom.sigstore.json`
 attestation (32 sidecars). 16 + 32 + 1 = 49. The redundant standalone
-`golab-mcp_<version>_<os>_<arch>` archive set was removed: every platform
-archive already contains both binaries, so the second copy doubled signatures,
+`golab-mcp_<version>_<os>_<arch>` archive set was removed: the MCP server
+is embedded in the single `golab` binary (`golab mcp`; the `cmd/golab-mcp`
+shim is source-only), so the second copy doubled signatures,
 SBOMs and checksum lines without giving users a different binary. The updater's
 anchored `golab_*` asset parsing is unchanged and cannot mistake a hyphenated
 MCP name for a CLI update.

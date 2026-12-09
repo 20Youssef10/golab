@@ -15,7 +15,6 @@ testdata/golden/<scenario>/
   stdout    # expected normalised stdout
   stderr    # expected normalised stderr
   exit      # expected exit code (single integer)
-DELTAS.yaml   # intentional Python-vs-Go differences (to be added)
 ```
 
 ## First scenarios to generate (from the Python CLI via L4)
@@ -30,7 +29,7 @@ DELTAS.yaml   # intentional Python-vs-Go differences (to be added)
    proxy (`scripts/differential.sh`), so the fixture is ground truth.
 2. `COLAB_BIN=./golab bash scripts/golden.sh --scenario <name> --update`
 3. **Review the diff** (mandatory) and record intentional divergences in
-   `DELTAS.yaml` (mirrors docs/05's Δ-table). An unlisted diff must fail CI.
+   `docs/CONFORMANCE.md` (mirrors docs/05's Δ-table). An unlisted diff must fail CI.
 4. Normalisation already strips timestamps, UUIDs, 6-hex session names,
    tokens, temp/home paths and CRLF — do not hand-edit those placeholders.
 

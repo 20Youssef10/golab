@@ -61,7 +61,13 @@ $script:cosignBin = ''
 
 try { Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction Stop } catch { }
 
-# Save-Url is HTTPS-only: plaintext downloads and HTTP redirects are refused.
+# Save-Url is HTTPS-only for the initial URI. RESIDUAL (F-07.2): Invoke-WebRequest
+# follows redirects itself, so a redirect downgrade to plaintext is not refused
+# here — integrity still rests on the SHA-256 + cosign gate before anything is
+# executed. Manual redirect handling with per-hop scheme checks needs a
+# PowerShell 5.1/7-safe implementation verified under pwsh; deferred rather
+# than faked blind (a botched -MaximumRedirection 0 loop would break the
+# legitimate github.com -> CDN redirects every release download relies on).
 function Save-Url {
     param([string] $Uri, [string] $Path)
     if (-not $Uri.StartsWith('https://', [System.StringComparison]::Ordinal)) {
@@ -190,6 +196,16 @@ function Read-Exactly {
 function Expand-TarGz {
     param([string] $ArchivePath, [string] $Destination, [string[]] $AllowedPrefixes)
     $fullDest = [System.IO.Path]::GetFullPath($Destination)
+    # Member-size caps (F-07.2): this reader only ever unpacks the signed
+    # golab-skills.tar.gz bundle, whose members are markdown (largest
+    # SKILL.md ~15 KB; the whole bundle is well under 1 MiB). 16 MiB per
+    # member / 32 MiB cumulative is >100x headroom for growth, while keeping
+    # a hostile tar header from forcing a multi-gigabyte byte[] allocation
+    # from the untrusted size field (the previous New-Object byte[]
+    # ([int]$size) trusted that header blindly).
+    $maxMemberSize = [int64](16 * 1MB)
+    $maxTotalSize = [int64](32 * 1MB)
+    $totalSize = [int64]0
     $stream = [System.IO.File]::OpenRead($ArchivePath)
     try {
         $gzip = [System.IO.Compression.GZipStream]::new($stream, [System.IO.Compression.CompressionMode]::Decompress)
@@ -203,8 +219,15 @@ function Expand-TarGz {
                 $name = [System.Text.Encoding]::UTF8.GetString($header, 0, 100).TrimEnd([char]0)
                 if ([string]::IsNullOrEmpty($name)) { continue }
                 $sizeField = [System.Text.Encoding]::ASCII.GetString($header, 124, 12).Trim([char]0, ' ')
-                $size = 0
+                $size = [int64]0
                 if ($sizeField -match '^[0-7]+$') { $size = [Convert]::ToInt64($sizeField, 8) }
+                elseif (-not [string]::IsNullOrEmpty($sizeField)) { throw "unsafe member size in skills bundle: $name" }
+                # Reject negative/huge header sizes BEFORE any allocation from
+                # $size (the allocation site below casts to [int], so the cap
+                # also keeps the value well inside int32 range).
+                if ($size -lt 0 -or $size -gt $maxMemberSize) { throw "unsafe member size in skills bundle: $name" }
+                $totalSize += $size
+                if ($totalSize -gt $maxTotalSize) { throw "unsafe member size in skills bundle: $name" }
                 $type = [char]$header[156]
                 # USTAR prefix field (offset 345, 155 bytes) carries the first
                 # part of long names: join it unless this is a GNU longname

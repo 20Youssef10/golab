@@ -68,8 +68,8 @@ func TestADCSuccessUsesScopesAndExplicitTimeouts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(requested, "|") != strings.Join(Scopes, "|") {
-		t.Fatalf("ADC scopes = %v; want %v", requested, Scopes)
+	if strings.Join(requested, "|") != strings.Join(ScopesList(), "|") {
+		t.Fatalf("ADC scopes = %v; want %v", requested, ScopesList())
 	}
 	if tr, ok := client.Transport.(*oauth2.Transport); !ok {
 		t.Fatalf("transport = %T, want *oauth2.Transport", client.Transport)
@@ -95,12 +95,12 @@ func TestADCUsesCallerScopes(t *testing.T) {
 		requested = append([]string(nil), scopes...)
 		return fakeTokenSource{tok: &oauth2.Token{AccessToken: "x", Expiry: time.Now().Add(time.Hour)}}, nil
 	}
-	_, err := p.HTTPClient(context.Background(), MinimalScopes)
+	_, err := p.HTTPClient(context.Background(), MinimalScopesList())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(requested, "|") != strings.Join(MinimalScopes, "|") {
-		t.Fatalf("ADC scopes = %v; want %v", requested, MinimalScopes)
+	if strings.Join(requested, "|") != strings.Join(MinimalScopesList(), "|") {
+		t.Fatalf("ADC scopes = %v; want %v", requested, MinimalScopesList())
 	}
 }
 

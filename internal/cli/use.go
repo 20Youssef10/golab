@@ -36,12 +36,14 @@ func useCommand() *cobra.Command {
 					return usagef("[colab] use: %v", err)
 				}
 			}
-			settings, err := d.SettingsStore.Load()
-			if err != nil {
+			// P3-1: preliminary Load only for the distinct load-failure
+			// message; the mutation+save is atomic inside Update.
+			if _, err := d.SettingsStore.Load(); err != nil {
 				return exitf(1, "[colab] use: %s", logx.Redact(err.Error()))
 			}
-			settings.DefaultSession = name
-			if err := d.SettingsStore.Save(settings); err != nil {
+			if err := d.SettingsStore.Update(func(s *state.Settings) {
+				s.DefaultSession = name
+			}); err != nil {
 				return exitf(1, "[colab] use: could not save settings: %s", logx.Redact(err.Error()))
 			}
 			if clear {

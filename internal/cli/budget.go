@@ -112,6 +112,13 @@ var budgetCheckFn = func(ctx context.Context, usage *colabapi.Consumption, polic
 // Without a profile it is a no-op; with one it is advisory unless the profile
 // sets enforce: true. Thresholds are compute units only — no dollar prices are
 // invented. Auth/network failures are reported by the real command, not here.
+//
+// B-05 (WS4 F-02): if the caller explicitly requested a profile (see
+// budgetProfileExplicitlyRequested) and the file or the named profile is
+// missing, the guard fails closed with a usage error (exit 2), exactly like
+// a malformed profile. Only the never-configured default keeps the silent
+// no-op; no warning is emitted there, preserving the advisory noise
+// contract (see TestGuardBudgetAdvisoryStaysSilentOnUsageError).
 func guardBudget(ctx context.Context, d *app.Deps, cmd *cobra.Command) error {
 	if cmd == nil || explainRequested(cmd) {
 		return nil
@@ -122,12 +129,36 @@ func guardBudget(ctx context.Context, d *app.Deps, cmd *cobra.Command) error {
 	}
 	policy, err := budget.LoadProfile(ctx, path, budgetProfileName(cmd))
 	if errors.Is(err, os.ErrNotExist) || errors.Is(err, budget.ErrProfileNotFound) {
+		if budgetProfileExplicitlyRequested(cmd) {
+			return exitf(2, "[colab] invalid budget profile: %s", logx.Redact(err.Error()))
+		}
 		return nil
 	}
 	if err != nil {
 		return exitf(2, "[colab] invalid budget profile: %s", logx.Redact(err.Error()))
 	}
 	return guardBudgetWithPolicy(ctx, d, policy)
+}
+
+// budgetProfileExplicitlyRequested reports whether the caller explicitly
+// asked for a budget profile (B-05). Explicit means any of: the persistent
+// --budget-profile flag was changed on the command line (the root flag's
+// default is seeded from GOLAB_BUDGET_PROFILE or "default", so Changed —
+// not the value — distinguishes an explicit request, including an explicit
+// "default", from the never-configured default), or GOLAB_BUDGET_FILE is
+// set, or GOLAB_BUDGET_PROFILE is set to a non-blank value (including an
+// explicit "default"). Commands without the root flag (bare cobra commands)
+// fall back to the two environment checks.
+func budgetProfileExplicitlyRequested(cmd *cobra.Command) bool {
+	if cmd != nil && cmd.Root() != nil {
+		if f := cmd.Root().PersistentFlags().Lookup("budget-profile"); f != nil && f.Changed {
+			return true
+		}
+	}
+	if strings.TrimSpace(os.Getenv("GOLAB_BUDGET_FILE")) != "" {
+		return true
+	}
+	return strings.TrimSpace(os.Getenv("GOLAB_BUDGET_PROFILE")) != ""
 }
 
 // budgetProfileName resolves the profile the guard loads. The persistent flag

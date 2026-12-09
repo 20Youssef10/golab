@@ -3,7 +3,7 @@
 // It is the Go counterpart of upstream colab_cli/history.py and
 // colab_cli/converter.py (google-colab-cli HEAD). Writes use the same
 // cross-process flock + temp + fsync + rename atomicity as internal/state,
-// and session names are validated with state.ValidateName (fixes D-2).
+// and session names are validated with namecheck.ValidateName (fixes D-2).
 //
 // Payloads are free-form JSON objects flattened into each log line to keep
 // the Python on-disk format. The Logger constructor is per-session so the

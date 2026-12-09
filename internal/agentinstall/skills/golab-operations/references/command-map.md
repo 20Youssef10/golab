@@ -89,5 +89,5 @@ Source of truth: `golab --help` and `<command> --help` for the installed binary,
 
 ## Companion surfaces
 
-- MCP server: `golab mcp` (`go install github.com/20Youssef10/golab/cmd/golab@latest`); flags `--transport stdio|http`, `--addr :8080`, `--golab-bin PATH` (default current executable), `--auth-token TOKEN`, `--allow-interfaces`; 46 `colab_*` tools. See the sibling `colab-mcp` skill.
+- MCP server: `golab mcp` (`go install github.com/20Youssef10/golab/cmd/golab@latest`); flags `--transport stdio|http`, `--addr :8080`, `--golab-bin PATH` (default current executable), `--allow-interfaces` (requires `GOLAB_MCP_AUTH_TOKEN` env; no token flag); 46 `colab_*` tools. See the sibling `colab-mcp` skill.
 - Distribution configs in `packaging/`: `golab.rb` (Homebrew), `golab.json` (Scoop), `20Youssef10.golab*.yaml` (winget), `nfpm.yaml` (`.deb`/`.rpm`/`.apk`). The winget manifests use signed `.zip` repacks of the same release binaries (hashes from the signed `checksums.txt`) and are ready for a `winget-pkgs` PR. Channel configs are not install proof.

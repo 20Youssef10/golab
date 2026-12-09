@@ -109,6 +109,42 @@ func TestProxyBridgeTextFramesAndClose(t *testing.T) {
 	}
 }
 
+// Regression (audit 2026-12-09 P1-1 / B-01): cancelling the context must
+// return promptly even when the stdin copy is blocked in Read on an unowned
+// reader that closing the conn cannot unblock. Before the fix, bridgeProxy
+// waited indefinitely for both copy goroutines on the ctx.Done path, so a
+// blocked stdin hung the process past SIGINT/SIGTERM/SIGHUP. The existing
+// gated-reader tests only ever unblock stdin via the gate, never via
+// cancellation, which is why this was untested.
+func TestProxyBridgeCancelWithBlockedStdinReturnsPromptly(t *testing.T) {
+	client, server := net.Pipe()
+	defer func() { _ = server.Close() }()
+	ctx, cancel := context.WithCancel(context.Background())
+	gate := make(chan struct{})
+	// Release the blocked stdin copy at test end so its goroutine can exit
+	// (the package goleak gate runs in TestMain).
+	defer close(gate)
+	var out, errBuf syncBuffer
+	done := make(chan int, 1)
+	go func() {
+		done <- bridgeProxy(ctx, client, Config{
+			Stdin: &gatedReader{gate: gate}, Stdout: &out, Stderr: &errBuf,
+		})
+	}()
+	// Let the stdin copy block in Read before cancelling, so the cancel
+	// path is exercised against a genuinely blocked reader.
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+	select {
+	case rc := <-done:
+		if rc != 0 {
+			t.Fatalf("bridgeProxy rc = %d; want 0", rc)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("bridgeProxy did not return promptly on cancel with blocked stdin")
+	}
+}
+
 // No upstream equivalent: upstream disables host-key checking (ADR-005).
 // §4.12 replaces accept-any with TOFU: an unpinned host is trusted on first
 // use and recorded, so a fresh runtime still connects.

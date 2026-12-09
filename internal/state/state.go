@@ -10,13 +10,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 
 	"github.com/gofrs/flock"
 
 	"github.com/20Youssef10/golab/internal/logx"
+	"github.com/20Youssef10/golab/internal/namecheck"
 	"github.com/20Youssef10/golab/internal/platform"
 )
 
@@ -267,35 +267,44 @@ func (s *SettingsStore) Load() (Settings, error) {
 	defer cancel()
 	var out Settings
 	err := s.locked(ctx, func() error {
-		fi, err := statStateFile(s.path)
-		if errors.Is(err, os.ErrNotExist) {
-			out = DefaultSettings()
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		b, err := os.ReadFile(s.path)
-		if errors.Is(err, os.ErrNotExist) {
-			out = DefaultSettings()
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		if err := checkStateFileUnchanged(s.path, fi); err != nil {
-			return err
-		}
-		if len(strings.TrimSpace(string(b))) == 0 {
-			out = DefaultSettings()
-			return nil
-		}
-		if err := json.Unmarshal(b, &out); err != nil {
-			return fmt.Errorf("%w: %s: %w", ErrCorrupt, s.path, err)
-		}
-		return nil
+		var err error
+		out, err = s.loadLocked()
+		return err
 	})
 	return out, err
+}
+
+// loadLocked reads settings assuming the caller already holds the store
+// lock (see Load and Update). A missing file yields DefaultSettings; an
+// existing but empty, null or unparseable file is ErrCorrupt (B-02).
+func (s *SettingsStore) loadLocked() (Settings, error) {
+	var out Settings
+	fi, err := statStateFile(s.path)
+	if errors.Is(err, os.ErrNotExist) {
+		return DefaultSettings(), nil
+	}
+	if err != nil {
+		return out, err
+	}
+	b, err := os.ReadFile(s.path)
+	if errors.Is(err, os.ErrNotExist) {
+		return DefaultSettings(), nil
+	}
+	if err != nil {
+		return out, err
+	}
+	if err := checkStateFileUnchanged(s.path, fi); err != nil {
+		return out, err
+	}
+	if isEmptyOrNullState(b) {
+		// B-02: an existing but empty/null file is corrupt, never
+		// defaults. Only a missing file (handled above) means defaults.
+		return out, fmt.Errorf("%w: %s: empty or null settings file", ErrCorrupt, s.path)
+	}
+	if err := json.Unmarshal(b, &out); err != nil {
+		return out, fmt.Errorf("%w: %s: %w", ErrCorrupt, s.path, err)
+	}
+	return out, nil
 }
 
 // Save persists settings atomically.
@@ -303,6 +312,30 @@ func (s *SettingsStore) Save(v Settings) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	return s.locked(ctx, func() error { return writeJSON(s.path, v) })
+}
+
+// Update performs a read-modify-write under ONE lock acquisition: it loads
+// the current settings (defaults when the file is missing), calls fn to
+// mutate them, and writes the result back, all while holding the settings
+// lock (mirroring Store.Put's read-under-lock). Callers must use Update
+// rather than Load -> mutate -> Save across separate lock acquisitions, so
+// concurrent processes cannot lose each other's changes by writing stale
+// snapshots (P3-1). A nil fn is a no-op. fn must not call back into the
+// store: the lock is already held.
+func (s *SettingsStore) Update(fn func(*Settings)) error {
+	if fn == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return s.locked(ctx, func() error {
+		settings, err := s.loadLocked()
+		if err != nil {
+			return err
+		}
+		fn(&settings)
+		return writeJSON(s.path, settings)
+	})
 }
 
 // statStateFile validates a state file before it is read. A missing file is
@@ -369,8 +402,10 @@ func readSessions(p string) (map[string]Session, error) {
 	if err := checkStateFileUnchanged(p, fi); err != nil {
 		return nil, err
 	}
-	if len(strings.TrimSpace(string(b))) == 0 {
-		return map[string]Session{}, nil
+	if isEmptyOrNullState(b) {
+		// B-02: an existing but empty/null file is corrupt, never an empty
+		// store. Only a missing file (handled above) means empty.
+		return nil, fmt.Errorf("%w: %s: empty or null state file", ErrCorrupt, p)
 	}
 	// tier6 hunk: decode the additive schema_version key without treating it
 	// as a session. The version type itself lives in schema.go.
@@ -382,6 +417,16 @@ func readSessions(p string) (map[string]Session, error) {
 		file.Sessions = map[string]Session{}
 	}
 	return file.Sessions, nil
+}
+
+// isEmptyOrNullState reports whether b carries no JSON value at all: zero
+// length, whitespace only, or the literal `null` (B-02). For an EXISTING
+// state file any of these is corruption (ErrCorrupt), never an empty store
+// or defaults — "a corrupt file aborts, never resets". A missing file is
+// handled by callers before this check and alone means empty/defaults.
+func isEmptyOrNullState(b []byte) bool {
+	t := strings.TrimSpace(string(b))
+	return t == "" || t == "null"
 }
 
 // syncParentDir flushes the directory entry created by os.Rename. Without it
@@ -396,21 +441,36 @@ func syncParentDir(dir string) error {
 	return d.Sync()
 }
 
-// refreshBackup replaces bak with a copy of the file currently at p. The
-// stale backup is removed first: os.Link fails with EEXIST against an
-// existing .bak, which previously froze the backup at the second write
-// forever (H-08). If hard-linking is unavailable (e.g. cross-device or a
+// refreshBackup replaces bak with a copy of the file currently at p.
+//
+// Defence in depth (B-02): if p is missing, unreadable, empty or `null`, the
+// existing backup is left untouched — the good .bak must never be overwritten
+// by a truncated file (e.g. on the SettingsStore.Save path, which writes
+// without reading first).
+//
+// The refreshed backup is hard-linked to a temporary sibling name and then
+// atomically renamed over bak (platform.ReplaceAtomic never pre-deletes the
+// destination), so a crash mid-refresh cannot leave the store with no .bak
+// at all — the previous remove-then-link sequence had exactly that window.
+// os.Link fails with EEXIST against an existing name, which is why the
+// temporary sibling is used (it also keeps the backup refreshed on every
+// write, H-08). If hard-linking is unavailable (e.g. cross-device or a
 // filesystem without link support), fall back to copying the bytes through
-// the shared atomic-write helper. Callers hold the store lock.
+// the shared atomic-write helper. Callers hold the store lock, so the fixed
+// temporary sibling name cannot collide with a concurrent refresh.
 func refreshBackup(p, bak string) {
-	_ = os.Remove(bak)
-	if err := os.Link(p, bak); err == nil {
-		_ = platform.MakePrivate(bak)
+	data, err := os.ReadFile(p)
+	if err != nil || isEmptyOrNullState(data) {
 		return
 	}
-	data, err := os.ReadFile(p)
-	if err != nil {
-		return
+	tmpBak := bak + ".tmp"
+	_ = os.Remove(tmpBak)
+	if err := os.Link(p, tmpBak); err == nil {
+		if err := platform.ReplaceAtomic(tmpBak, bak); err == nil {
+			_ = platform.MakePrivate(bak)
+			return
+		}
+		_ = os.Remove(tmpBak)
 	}
 	if err := platform.WriteFileAtomic(bak, data, 0o600); err == nil {
 		_ = platform.MakePrivate(bak)
@@ -469,29 +529,11 @@ func writeJSONWithDirSync(p string, v any, syncDir func(string) error) error {
 	return nil
 }
 
-var nameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
-
-var windowsReserved = map[string]bool{
-	"CON": true, "PRN": true, "AUX": true, "NUL": true,
-	"COM1": true, "COM2": true, "COM3": true, "COM4": true, "COM5": true,
-	"COM6": true, "COM7": true, "COM8": true, "COM9": true,
-	"LPT1": true, "LPT2": true, "LPT3": true, "LPT4": true, "LPT5": true,
-	"LPT6": true, "LPT7": true, "LPT8": true, "LPT9": true,
-}
-
 // ValidateName enforces docs/03 §6 (fixes the path-traversal defect D-2).
+// The rule itself lives in the leaf package internal/namecheck (B-13) so
+// the history logger can validate names without importing this store
+// package; this wrapper keeps the state API and every existing caller
+// unchanged, with identical semantics.
 func ValidateName(name string) error {
-	if !nameRE.MatchString(name) {
-		return fmt.Errorf("invalid session name %q: expected ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$", name)
-	}
-	// tier6 hunk: reserve the top-level metadata key so a session cannot
-	// shadow schema_version when the store is written.
-	if name == schemaVersionKey {
-		return fmt.Errorf("invalid session name %q: reserved for state metadata", name)
-	}
-	base := strings.ToUpper(strings.SplitN(name, ".", 2)[0])
-	if windowsReserved[base] {
-		return fmt.Errorf("invalid session name %q: Windows reserved device name", name)
-	}
-	return nil
+	return namecheck.ValidateName(name)
 }

@@ -276,6 +276,34 @@ func (d *Deps) SetStreams(in io.Reader, out, errOut io.Writer) {
 	}
 }
 
+// NewAuthProvider builds the auth provider for one named account profile
+// (B-09). It is the single construction site for per-account providers used
+// by account sign-in and lookup, so future wiring changes in New (streams,
+// isolation) reach those paths too. configDir is the resolved config
+// directory and name the account profile; the provider's streams and logger
+// follow this Deps, exactly as the two former cli call sites constructed it.
+func (d *Deps) NewAuthProvider(configDir, name string) (auth.Provider, error) {
+	return auth.New(auth.Config{
+		Provider:              d.Config.AuthProvider,
+		ScopeMode:             d.Config.Scopes,
+		ClientOAuthConfigPath: d.Config.ClientOAuthConfigPath,
+		ConfigDir:             configDir,
+		KeyringUser:           account.KeyringUser(name),
+		TokenFileName:         account.TokenFileName(name),
+		Stdin:                 d.Stdin,
+		Stdout:                d.Stdout,
+		Stderr:                d.Stderr,
+		Logger:                d.Log,
+	})
+}
+
+// AccountSessionStore opens the isolated session store for one named
+// account profile under configDir (B-09). It is the single construction
+// site for per-account stores outside New's own active-account store.
+func (d *Deps) AccountSessionStore(configDir, name string) (*state.Store, error) {
+	return state.NewStore(filepath.Join(configDir, account.SessionsFileName(name)))
+}
+
 // ColabClient returns the lazily-created control-plane client.
 func (d *Deps) ColabClient(ctx context.Context) (colabapi.Client, error) {
 	d.mu.Lock()
@@ -284,7 +312,7 @@ func (d *Deps) ColabClient(ctx context.Context) (colabapi.Client, error) {
 		return d.colab, nil
 	}
 	// The scope mode is resolved once here and handed to the provider; nil
-	// (zero-value Config.Scopes) resolves to auth.Scopes for compatibility.
+	// (zero-value Config.Scopes) resolves to the full set for compatibility.
 	httpClient, err := d.Auth.HTTPClient(ctx, d.Config.Scopes.Scopes())
 	if err != nil {
 		return nil, err
@@ -357,6 +385,18 @@ func (d *Deps) UpdateConfig(ctx context.Context) (update.Config, error) {
 	}, nil
 }
 
+// persistSessionAfterAttach writes the session ids learned during attach.
+// A failure is logged (redacted) and otherwise ignored (P3-6): attach must
+// not fail just because persisting the new ids failed, but the failure must
+// not be silently swallowed either — the next invocation would otherwise
+// inspect a stale kernel id with no diagnostic.
+func (d *Deps) persistSessionAfterAttach(s *state.Session) {
+	if err := d.Store.Put(*s); err != nil && d.Log != nil {
+		d.Log.Warn("app: could not persist session after attach; continuing with unpersisted ids",
+			"session", s.Name, "error", logx.Redact(err.Error()))
+	}
+}
+
 // RuntimeFor attaches to the session's kernel and persists the effective ids.
 func (d *Deps) RuntimeFor(ctx context.Context, s *state.Session) (runtime.Kernel, error) {
 	target := runtime.Target{
@@ -368,11 +408,11 @@ func (d *Deps) RuntimeFor(ctx context.Context, s *state.Session) (runtime.Kernel
 	return d.Runtime.Attach(ctx, target, runtime.AttachOptions{
 		OnKernelStarted: func(id string) {
 			s.KernelID = id
-			_ = d.Store.Put(*s)
+			d.persistSessionAfterAttach(s)
 		},
 		OnSessionStarted: func(id string) {
 			s.SessionID = id
-			_ = d.Store.Put(*s)
+			d.persistSessionAfterAttach(s)
 		},
 	})
 }

@@ -42,14 +42,14 @@ func TestScopeModeParsingAndDefaults(t *testing.T) {
 	if m.Type() != "string" {
 		t.Fatalf("Type = %q, want string", m.Type())
 	}
-	if strings.Join(ScopeMode("").Scopes(), "|") != strings.Join(Scopes, "|") {
+	if strings.Join(ScopeMode("").Scopes(), "|") != strings.Join(ScopesList(), "|") {
 		t.Fatal("empty mode must default to the full scope set")
 	}
-	if strings.Join(ScopeModeFull.Scopes(), "|") != strings.Join(Scopes, "|") {
+	if strings.Join(ScopeModeFull.Scopes(), "|") != strings.Join(ScopesList(), "|") {
 		t.Fatal("full mode must map to the six-scope set")
 	}
-	if strings.Join(ScopeModeMinimal.Scopes(), "|") != strings.Join(MinimalScopes, "|") {
-		t.Fatal("minimal mode must map to MinimalScopes")
+	if strings.Join(ScopeModeMinimal.Scopes(), "|") != strings.Join(MinimalScopesList(), "|") {
+		t.Fatal("minimal mode must map to MinimalScopesList()")
 	}
 	if !contains(ScopeModeFull.Scopes(), DriveFileScope) || contains(ScopeModeMinimal.Scopes(), DriveFileScope) {
 		t.Fatal("drive.file must be present only in full mode (drivemount requires it)")
@@ -73,13 +73,13 @@ func TestScopeModeConfigDrivesNilScopes(t *testing.T) {
 		if _, err := p.HTTPClient(context.Background(), nil); err != nil {
 			t.Fatal(err)
 		}
-		if strings.Join(requested, "|") != strings.Join(MinimalScopes, "|") {
-			t.Fatalf("ADC scopes = %v; want %v", requested, MinimalScopes)
+		if strings.Join(requested, "|") != strings.Join(MinimalScopesList(), "|") {
+			t.Fatalf("ADC scopes = %v; want %v", requested, MinimalScopesList())
 		}
 	})
 	t.Run("oauth2", func(t *testing.T) {
 		srv := fakeTokenServer(t, func(url.Values) (int, string) {
-			return 200, tokenJSON("access", "refresh", 3600, MinimalScopes)
+			return 200, tokenJSON("access", "refresh", 3600, MinimalScopesList())
 		})
 		defer srv.Close()
 		cfg, _, _, stderr := testConfig(t, srv.URL, "code\n")
@@ -91,8 +91,8 @@ func TestScopeModeConfigDrivesNilScopes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := strings.Fields(q.Query().Get("scope")); strings.Join(got, "|") != strings.Join(MinimalScopes, "|") {
-			t.Fatalf("auth scope = %v; want %v", got, MinimalScopes)
+		if got := strings.Fields(q.Query().Get("scope")); strings.Join(got, "|") != strings.Join(MinimalScopesList(), "|") {
+			t.Fatalf("auth scope = %v; want %v", got, MinimalScopesList())
 		}
 	})
 }
@@ -119,7 +119,32 @@ func TestRequestedScopesPersisted(t *testing.T) {
 	if strings.Join(out.Scopes, "|") != strings.Join(granted, "|") {
 		t.Fatalf("granted scopes = %v; want the partial grant %v", out.Scopes, granted)
 	}
-	if strings.Join(out.RequestedScopes, "|") != strings.Join(MinimalScopes, "|") {
-		t.Fatalf("requested scopes = %v; want %v", out.RequestedScopes, MinimalScopes)
+	if strings.Join(out.RequestedScopes, "|") != strings.Join(MinimalScopesList(), "|") {
+		t.Fatalf("requested scopes = %v; want %v", out.RequestedScopes, MinimalScopesList())
+	}
+}
+
+// TestScopeAccessorsReturnCopies pins B-13: the scope policy is unexported
+// and every accessor (ScopesList, MinimalScopesList and the ScopeMode
+// Scopes method) hands out a copy, so a caller mutating its result can
+// never corrupt the shared sets for later callers.
+func TestScopeAccessorsReturnCopies(t *testing.T) {
+	full := ScopesList()
+	full[0] = "mutated"
+	if contains(ScopesList(), "mutated") || contains(ScopeModeFull.Scopes(), "mutated") {
+		t.Fatalf("mutating ScopesList() result leaked into later calls: %v", ScopesList())
+	}
+	viaMode := ScopeModeFull.Scopes()
+	viaMode[0] = "mutated-mode"
+	if contains(ScopesList(), "mutated-mode") {
+		t.Fatalf("mutating ScopeMode.Scopes() result leaked into ScopesList(): %v", ScopesList())
+	}
+	minimal := MinimalScopesList()
+	minimal[0] = "mutated-minimal"
+	if contains(MinimalScopesList(), "mutated-minimal") || contains(ScopeModeMinimal.Scopes(), "mutated-minimal") {
+		t.Fatalf("mutating MinimalScopesList() result leaked into later calls: %v", MinimalScopesList())
+	}
+	if got := ScopeModeMinimal.Scopes(); len(got) != 3 || !contains(got, CollaboratoryScope) {
+		t.Fatalf("minimal scopes after mutation attempts = %v", got)
 	}
 }

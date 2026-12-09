@@ -29,7 +29,7 @@ func plantToken(t *testing.T, kr *memKeyring, mutate func(*storedToken)) {
 		RefreshToken: logx.NewSecret("non-expiring-refresh"),
 		TokenType:    "Bearer",
 		Expiry:       time.Now().Add(24 * time.Hour),
-		Scopes:       append([]string(nil), Scopes...),
+		Scopes:       append([]string(nil), ScopesList()...),
 	}
 	if mutate != nil {
 		mutate(&s)
@@ -88,7 +88,7 @@ func TestPlantedTokenURIIsIgnored(t *testing.T) {
 	var forms []url.Values
 	srv := fakeTokenServer(t, func(f url.Values) (int, string) {
 		forms = append(forms, f)
-		return 200, tokenJSON("fresh-access", "", 3600, Scopes)
+		return 200, tokenJSON("fresh-access", "", 3600, ScopesList())
 	})
 	defer srv.Close()
 
@@ -114,7 +114,7 @@ func TestPlantedClientIDIsIgnored(t *testing.T) {
 	var forms []url.Values
 	srv := fakeTokenServer(t, func(f url.Values) (int, string) {
 		forms = append(forms, f)
-		return 200, tokenJSON("fresh-access", "", 3600, Scopes)
+		return 200, tokenJSON("fresh-access", "", 3600, ScopesList())
 	})
 	defer srv.Close()
 
@@ -170,7 +170,7 @@ func TestPinnedGoogleEndpointStillRefreshes(t *testing.T) {
 		return &http.Response{
 			StatusCode: http.StatusOK,
 			Header:     make(http.Header),
-			Body:       io.NopCloser(strings.NewReader(tokenJSON("google-access", "", 3600, Scopes))),
+			Body:       io.NopCloser(strings.NewReader(tokenJSON("google-access", "", 3600, ScopesList()))),
 			Request:    req,
 		}, nil
 	})}

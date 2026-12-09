@@ -12,7 +12,7 @@ go install github.com/20Youssef10/golab/cmd/golab@latest
 
 # 2. Sanity-check that you are running the Go binary, not a stale Python one
 which colab && colab version     # names the Python implementation
-golab version                    # golab 0.5.0 (compatible with google-colab-cli 0.8.x+HEAD)
+golab version                    # golab 0.6.0 (compatible with google-colab-cli 0.8.x+HEAD)
 
 # 3. Your existing sessions should already be visible
 golab sessions
@@ -21,6 +21,12 @@ golab status
 
 A globally installed Python `colab` can shadow binaries on your `PATH`. Always invoke `golab` by its own name (or full path) during the transition; the two tools can coexist.
 
+> **v0.6.0 migration notes.** The MCP server is embedded in the `golab`
+> binary as `golab mcp` (46 tools); release archives ship only `golab`.
+> The standalone `cmd/golab-mcp` binary remains in source only as a
+> deprecated shim for existing installs — new installs must use
+> `golab mcp`.
+>
 > **v0.5.0 migration notes.** `golab` now refuses the flags that `run --detach`
 > silently ignored (`--secret`, `--env-file`, `--lockfile`, `-p`,
 > `--params-file`, `--bundle`, `--out`, `--timeout`, `--json`,
@@ -63,8 +69,8 @@ The following are deliberate equivalents. Flags are the same where practical; di
 | `colab test-public-api` *(hidden)* | `golab test-public-api` *(hidden)* | Probes both control-plane paths and caches the result. |
 | `colab help` | `golab help` | Cobra-backed. |
 | — | `golab completion bash\|zsh\|fish\|powershell` | New in Go. |
-| — | `golab doctor`, `audit`, `budget`, `bundle`, `sync`, `agentout`, `reap`, `cost`, `wait`, `config`, `init`, `use`, `state migrate`, `trace` | Go-only extras; see [USAGE.md](USAGE.md#6-utilities-and-go-only-extras). |
-| — | `golab-mcp` *(separate binary)* | MCP server over the official Go SDK: 42 `colab_*` tools, `confirm: true` for mutating calls, stdio/streamable HTTP (loopback default, optional bearer token). Shipped in every signed v0.5.0 release archive alongside `golab`; also installable via `go install …/cmd/golab-mcp@latest`. See [USAGE.md](USAGE.md#12-mcp-server-golab-mcp). |
+| — | `golab doctor`, `audit`, `budget`, `bundle`, `sync`, `agentout`, `reap`, `cost`, `wait`, `config`, `init`, `use`, `state migrate`, `trace`, `account`, `attach`, `compat`, `env`, `jobs`/`logs`, `init-gcp-project` | Go-only extras; see [USAGE.md](USAGE.md#6-utilities-and-go-only-extras). |
+| — | `golab mcp` *(embedded subcommand)* | MCP server over the official Go SDK: it exposes 46 `colab_*` tools, `confirm: true` for mutating calls, stdio/streamable HTTP (loopback default, optional bearer token via `GOLAB_MCP_AUTH_TOKEN`). Shipped in the single `golab` binary in every signed release archive (no separate `golab-mcp` archive); the `cmd/golab-mcp` shim remains in source, deprecated, for existing installs only. See [USAGE.md](USAGE.md#12-mcp-server-golab-mcp). |
 | — | `.agents/skills/golab-operations`, `.agents/skills/colab-mcp` | Portable Agent Skills, validated with `agentskills`; no Python equivalent. |
 | `colab console` | — | Removed upstream; not ported. |
 
@@ -120,7 +126,7 @@ If a session was already gone on the server, `golab` prunes the local record and
 - **`--max-cu` is account-level.** `run --max-cu N [--enforce]` samples `GET /tun/m/ccu-info`, which reports compute units for the **account**, not for one session; `--enforce` interrupts a foreground run when the reserve is breached. No prices are computed. `cost [--since --json]` reports the observed CU samples.
 - **Detached runs are remote.** `run --detach --ttl D` requires a positive `--ttl`, starts a child on the VM, and leaves the VM allocated and billable. `--ttl` was advisory in the original tier and is now **enforced by a remote watchdog** (5-second poll; at the deadline it kills the process group and records `exit=124` / `ttl-reason=ttl_exceeded`). The watchdog ends the **job**, not the runtime — you still `golab stop` the VM — and it cannot survive VM reclamation. This is a semantics change for anyone relying on the old advisory behaviour; [ADR-001](adr-001-detached-runs.md) is amended. `jobs`, `logs ID [-f]` and `wait` poll on demand; there is no local daemon.
 - **Foreground-only CU guard.** `run --max-cu N --enforce` samples an account-level endpoint inside the foreground process, so `--detach` combined with an explicit `--max-cu` or `--enforce` is a usage error (exit 2) before any allocation. A remote CU sampler is deferred.
-- **MCP and Agent Skills.** `golab-mcp` is a separate binary built on the official Go MCP SDK; it exposes 42 `colab_*` tools with `confirm: true` gating for billable/destructive calls and stdio or streamable HTTP transports. Since the v0.4.0 release it is built by `.goreleaser.yaml` and ships in the same signed archives as `golab`; `go install github.com/20Youssef10/golab/cmd/golab-mcp@latest` remains an option. Two portable skills (`.agents/skills/golab-operations` and `.agents/skills/colab-mcp`) validate with the `agentskills` CLI and ship in those archives, the installers and the GHCR image. See [USAGE.md](USAGE.md#12-mcp-server-golab-mcp) and [USAGE.md](USAGE.md#13-agent-skills-discovery).
+- **MCP and Agent Skills.** `golab mcp` is embedded in the single `golab` binary and built on the official Go MCP SDK; it exposes 46 `colab_*` tools with `confirm: true` gating for billable/destructive calls and stdio or streamable HTTP transports. Release archives ship only `golab` (`.goreleaser.yaml` builds `./cmd/golab` only); the `cmd/golab-mcp` binary remains in source as a deprecated shim for existing installs, and new installs must use `golab mcp`. Two portable skills (`.agents/skills/golab-operations` and `.agents/skills/colab-mcp`) validate with the `agentskills` CLI and ship in those archives, the installers and the GHCR image. See [USAGE.md](USAGE.md#12-mcp-server-golab-mcp) and [USAGE.md](USAGE.md#13-agent-skills-discovery).
 - **Verification honesty.** Most of these additions were written test-first with fakes. A billable CPU e2e on 2026-11-26/27 covered `new`/`run`, VM inspection, detach submission, `reap` and `cost`, and fixed two VM path/decoding bugs; it did **not** cover TTL expiry, OAuth re-consent, Drive approval, interactive TTY, real devices, the GCP quota project or >75 MiB uploads. See [CONFORMANCE.md §6](CONFORMANCE.md#6-human-only--external-steps-blocking-done).
 
 ## `--public-api` vs `--no-public-api`
@@ -136,11 +142,11 @@ Upstream is mid-migration to the Colab Public API (`colaboratory.googleapis.com/
 Upstream issue #289 announces a breaking change to the Public API and the likely retirement of the tunnel API. To move `golab` onto the Public API control plane:
 
 1. Export `COLAB_CLI_PUBLIC_API=1`, or pass `--public-api` to the commands you want on that path. The default stays on the tunnel API; a command-level `--no-public-api` forces the tunnel path when you have exported the variable globally.
-2. Complete the **GCP-side prerequisites for the credentials `golab` uses**: enable `colaboratory.googleapis.com` in your Google Cloud project and configure a billing/quota project for it. Upstream has announced a `colab init-gcp-project` helper, but enabling the API, selecting a quota project and granting billing access are human actions in your own GCP account. `golab` does not provision any of them.
+2. Complete the **GCP-side prerequisites for the credentials `golab` uses**: enable `colaboratory.googleapis.com` in your Google Cloud project and configure a billing/quota project for it. Upstream has announced a `colab init-gcp-project` helper, and `golab init-gcp-project` performs the same read-only checks and, only after explain + confirm (`--apply` with `--yes` or an interactive confirmation), runs `gcloud config set quota/project` and `services enable colaboratory.googleapis.com`. Without `--apply` it provisions nothing; billing access itself remains a human action in your own GCP account.
 3. Upstream's change **may require you to re-run authentication** and complete browser consent again with the same Google account. If a command reports an auth or scope error, finish that consent flow; `golab logout` clears local token state if you need a fresh grant (it does not revoke the token at Google).
 4. Check reachability before relying on the switch: `golab test-public-api` (hidden) probes both planes and caches the result in `settings.json`; `golab doctor --section api` is a GET-only, redacting check that does not allocate. Both are probes, not live proof.
 
-`--no-public-api` is the escape hatch until the tunnel API is shut down: use it per command or unset `COLAB_CLI_PUBLIC_API` to keep your existing workflow. None of the prerequisites above are created by `golab`, and no flag bypasses the browser or GCP-side setup.
+`--no-public-api` is the escape hatch until the tunnel API is shut down: use it per command or unset `COLAB_CLI_PUBLIC_API` to keep your existing workflow. Other than the explicit, confirm-gated `golab init-gcp-project --apply` mutations in step 2, none of the prerequisites above are created by `golab`, and no flag bypasses the browser or GCP-side setup.
 
 ## Upstream drift and what we fix
 

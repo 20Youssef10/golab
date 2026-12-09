@@ -65,7 +65,31 @@ golab/
     ├── release.yml
     └── termux-nightly.yml
 ```
-Rule: **`internal/cli` may import everything; nothing imports `internal/cli`.** `colabapi`, `runtime`, `contents`, `sshx` never import `state` or `cli` (they take plain values), which keeps them promotable to a public module.
+Rule: **`internal/cli` may import everything; nothing imports `internal/cli`.** `colabapi`, `runtime`, `contents`, `sshx` never import `state` or `cli` (they take plain values), which keeps them promotable to a public module **after extracting the `logx`/`platform` leaf packages they import** (protocol packages import `logx` Secret/logger; `contents`/`sshx` also import `platform`; WS2 P2-3, 2026-12-09).
+
+### CLI god-package extraction plan (B-12, 2026-12-09)
+
+`internal/cli` is the de-facto second composition root (WS2 P1-4: ~26k lines, commands importing `app`+`state`+protocol packages directly). Extraction is incremental — no big-bang split. `register.go` already centralises registration through exported `RegisterXCommands(root)` helpers, so each family extraction only changes that call, its import, and the family's tests. What blocks every candidate today is the same set of unexported `cli` helpers: a subpackage under `internal/cli/<family>cmd` that `cli` imports cannot itself import `cli` (import cycle), so exporting helpers from `cli` does not help — they must move *down* to a leaf first.
+
+Dependency findings (grep-verified 2026-12-09; line numbers at that date):
+
+| Family | Unexported `cli` identifiers used | Reverse dependencies |
+|---|---|---|
+| `compat.go` (142 lines) — smallest blocker set | `depsOf` (`root.go:42`), `noArgs` (`helpers.go:112`), `noTTLEnforcementAnnotation` (`root.go:426`); no `exitf`/`usagef` | `compatFetch` seam referenced only by `compat_test.go` |
+| `logout.go` (99) | `depsOf`, `noArgs`, `exitf` ×3 | tests reference unexported `logoutCommand`, `mapError`, `exitError` |
+| `audit.go` (120) | `depsOf`, `noArgs`, `noTTLEnforcementAnnotation`, `exitf(code, "")`, `currentAccountName` (`account.go:69`) | `NewAuditCommand` reached only via `register.go` |
+| `budget.go`+`cost.go`+`maxcu.go` (214+93+201) | `depsOf`, `noArgs`, `noTTLEnforcementAnnotation`, `usagef`, `exitf`, `explainRequested` (`explain.go:16`), `envOr` (`root.go:454`); intra-cluster `sampleCCU` | `guardBudget` called from `run.go`, `ssh.go`, `env.go`, `detach.go`, `session.go`; `sampleCCU` from `usage.go`; `precheckRunCU`/`runCUMonitorStarter`/unexported `runCUMonitor.breached` from `run.go`; `budgetCheckFn` seam overridden in `ssh_test.go`/`budget_profile_test.go` |
+
+Ordered sequence:
+
+1. **Shared leaf first** (`internal/cli/shared`, imports only `cobra`+`app`+stdlib): move the no-TTL annotation constant and its `suppressed` predicate, the `noArgs`/`exactArgs`/`maxArgs` validators, and the exit-error primitives (`exitError`, `exitf`, `usagef`, `exitCausef`) into the leaf; `cli/errors.go` keeps the `mapError` table and typed sentinels, delegating construction to the leaf, with thin aliases in `cli` so existing call sites compile unchanged. Effort **S**, risk **low** (mechanical move; the `cli` suite guards behaviour).
+2. **Deps context accessor in the leaf**: move the deps context key with `WithDeps`/`depsFromContext`/`depsOf` (renamed exported) into the leaf — one key, moved not duplicated; `root.go` delegates. (`internal/app` does not import `cobra`, so the accessor cannot live there without pulling `cobra` into `app`; the leaf may.) Effort **S**, risk **low–medium** (a duplicated context key would silently lose the injected graph).
+3. **Extract `compat` first** to `internal/cli/compatcmd` with exported `RegisterCompatCommands(root)`; `register.go` calls it. `compatFetch` moves with the family. Command-level tests stay in `package cli` (the harness lives there) driving the root; snapshot-unit tests move with the family. Effort **S–M**, risk **low**.
+4. **Extract `audit`** to `internal/cli/auditcmd`, after `currentAccountName` moves behind an `app`-level accessor (coordinate with the B-09 account-factory work in `account.go`). Effort **M**, risk **medium** (account-isolation semantics, H-07).
+5. **Extract `logout`** to `internal/cli/logoutcmd` (leaf `exitf` covers its exits; export the constructor the unexported `logoutCommand` becomes). Effort **S–M**, risk **low**.
+6. **Budget cluster last**: first lift `guardBudget`/`sampleCCU`/the run-CU monitor behind exported service APIs (they are called from `run`, `ssh`, `env`, `detach`, `session`, `usage`, and `run.go` reads the monitor's unexported `breached` field), then move `budget`/`cost`/`maxcu`. Effort **L**, risk **high** — do not start until steps 1–5 have landed.
+
+Do not duplicate the annotation string or the deps context key inside a subpackage as a shortcut: both must stay single-sourced in the leaf, or annotation/context handling will drift silently.
 
 ## 3. Key interfaces (sketch)
 
@@ -138,7 +162,7 @@ flowchart LR
 ## 5. Error model
 * Typed errors: `colabapi.StatusError{Code, Body}`, `colabapi.ErrTooManyAssignments`, `runtime.ErrSessionLost`, `runtime.ErrKernelGone`, `runtime.ErrTimeout{Idle}`, `sshx.HandshakeError{Status, Body}`.
 * `errors.As`/`errors.Is` everywhere; **never** string-match "404"/"401".
-* The CLI layer maps errors to `[colab] …` messages and exit codes in one table (`internal/cli/errors.go`), so messages stay identical to upstream and are unit-testable.
+* The CLI layer maps errors to `[colab] …` messages and exit codes in the central table in `internal/cli/errors.go`, so messages stay identical to upstream and are unit-testable. The table is the destination rather than the whole story: deliberate per-command overrides (usage exit-2 validation, direct `exitf(1, …)` reports with command-specific prefixes, variable script exit codes) are catalogued with dated grep counts in the `mapError` comment in `errors.go` and are migrating incrementally — e.g. `pruneLost` session-lost handling now routes through the table via the typed `sessionLostError` (B-10, 2026-12-09).
 
 ## 6. Paths, config and compatibility (ADR-004)
 

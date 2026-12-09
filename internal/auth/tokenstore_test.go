@@ -290,6 +290,28 @@ func TestFileStoreConcurrentSavesYieldOneValidBlob(t *testing.T) {
 	}
 }
 
+// P3-2 regression: Delete must drop bytes cached by probe(), or a later
+// Load on the same store resurrects the deleted credential.
+func TestTieredStoreDeleteClearsCachedProbeData(t *testing.T) {
+	kr := &memKeyring{data: map[string]string{}}
+	_ = kr.Set(KeyringService, KeyringUser, `{"refresh_token":"probe-cached"}`)
+	st, _ := newTestTieredStore(t, kr, io.Discard)
+	st.probe()
+	if len(st.probeData) == 0 {
+		t.Fatal("setup: probe did not cache keyring bytes")
+	}
+	if err := st.Delete(); err != nil {
+		t.Fatal(err)
+	}
+	data, err := st.Load()
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Load after Delete = %q, %v; want no credential", data, err)
+	}
+	if len(data) != 0 {
+		t.Fatalf("Load after Delete resurrected %q", data)
+	}
+}
+
 // A symlinked token file must be refused (§4.10): following it would let a
 // planted link redirect the token read to attacker-controlled content.
 func TestFileStoreLoadRejectsSymlink(t *testing.T) {

@@ -9,3 +9,7 @@ settings.json
 
 # Generated documentation site
 docs-site/_site/
+
+# Python bytecode (scripts/update-packaging.py is run as a script)
+__pycache__/
+*.pyc

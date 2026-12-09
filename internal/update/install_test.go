@@ -19,6 +19,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/gofrs/flock"
 )
 
 // Regression for the critical self-update bug: the release asset is a
@@ -61,7 +63,9 @@ func TestVerifyAndInstallExtractsBinaryFromArchive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantNames := []string{"golab", "golab.old"}
+	// golab.lock is the persistent exclusive-flock file taken for the swap
+	// (P3-5); it is intentionally not unlinked afterwards (see updateLockPath).
+	wantNames := []string{"golab", "golab.lock", "golab.old"}
 	var names []string
 	for _, e := range entries {
 		names = append(names, e.Name())
@@ -393,6 +397,92 @@ func TestReplaceBinaryWindows(t *testing.T) {
 	// The currently installed executable must never be deleted.
 	if _, err := os.Stat(target); err != nil {
 		t.Fatalf("running executable was removed: %v", err)
+	}
+}
+
+// P3-5: the swap holds an exclusive flock beside the executable for its
+// whole duration, so a concurrent updater (here: a replaceBinary in another
+// goroutine while a simulated peer process holds the lock, the same pattern
+// as internal/auth's TestFileStoreSaveHonoursCrossProcessLock) waits instead
+// of interleaving renames, then completes cleanly once the lock is released.
+func TestReplaceBinarySerialisesOnUpdateLock(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "golab")
+	if err := os.WriteFile(target, []byte("old"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	lock := flock.New(updateLockPath(target))
+	ok, err := lock.TryLock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ok {
+		t.Fatal("could not acquire simulated peer update lock")
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- replaceBinary(target, []byte("new"), 0o755) }()
+
+	select {
+	case err := <-done:
+		t.Fatalf("replaceBinary completed while a peer held the update lock: %v", err)
+	case <-time.After(100 * time.Millisecond):
+		// Expected: replaceBinary is waiting for the lock.
+	}
+
+	if err := lock.Unlock(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("replaceBinary after lock release: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("replaceBinary did not complete after the lock was released")
+	}
+	got, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "new" {
+		t.Fatalf("installed binary = %q, want new", got)
+	}
+}
+
+// F-07 folded update-window item: CleanupOld must refuse to delete .old when
+// the target binary is missing (a crash between the two renames leaves the
+// only copy at .old), and must still remove it when the target is present.
+func TestCleanupOldPreservesOldWhenTargetMissing(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "golab")
+	if err := os.WriteFile(target+".old", []byte("only-copy"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := CleanupOld(target); err != nil {
+		t.Fatalf("CleanupOld with missing target: %v", err)
+	}
+	got, err := os.ReadFile(target + ".old")
+	if err != nil {
+		t.Fatalf(".old must be preserved for manual recovery when the target is missing: %v", err)
+	}
+	if string(got) != "only-copy" {
+		t.Fatalf(".old content = %q, want only-copy", got)
+	}
+
+	// With the target present, CleanupOld removes the backup as before.
+	if err := os.WriteFile(target, []byte("new"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := CleanupOld(target); err != nil {
+		t.Fatalf("CleanupOld with present target: %v", err)
+	}
+	if _, err := os.Stat(target + ".old"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf(".old still present after CleanupOld with present target: %v", err)
+	}
+	if _, err := os.Stat(target); err != nil {
+		t.Fatalf("target binary was removed by CleanupOld: %v", err)
 	}
 }
 

@@ -102,10 +102,10 @@ func TestInstallMCPAllAgentsAuto(t *testing.T) {
 	if err != nil {
 		t.Fatalf("InstallMCP: %v", err)
 	}
-	if len(res.Targets) != len(AllAgents) {
-		t.Fatalf("targets = %d, want %d", len(res.Targets), len(AllAgents))
+	if len(res.Targets) != len(AllAgentsList()) {
+		t.Fatalf("targets = %d, want %d", len(res.Targets), len(AllAgentsList()))
 	}
-	for _, agent := range AllAgents {
+	for _, agent := range AllAgentsList() {
 		p := mcpPath(home, project, string(agent))
 		if _, err := os.Stat(p); err != nil {
 			t.Errorf("%s config not written: %v", agent, err)
@@ -380,7 +380,7 @@ func TestInstallMCPManualWritesNothingAndReturnsSnippets(t *testing.T) {
 	if *syncCalls != 0 {
 		t.Error("manual mode performed writes")
 	}
-	for _, agent := range AllAgents {
+	for _, agent := range AllAgentsList() {
 		if _, err := os.Stat(mcpPath(home, project, string(agent))); !os.IsNotExist(err) {
 			t.Errorf("%s file created in manual mode: %v", agent, err)
 		}
@@ -406,7 +406,7 @@ func TestInstallMCPDryRunWritesNothing(t *testing.T) {
 	if *syncCalls != 0 {
 		t.Error("dry run synced a directory")
 	}
-	for _, agent := range AllAgents {
+	for _, agent := range AllAgentsList() {
 		if _, err := os.Stat(mcpPath(home, project, string(agent))); !os.IsNotExist(err) {
 			t.Errorf("%s file created in dry run: %v", agent, err)
 		}
@@ -422,7 +422,7 @@ func TestInstallMCPRejectsTraversalAndUnknownAgents(t *testing.T) {
 		if err == nil {
 			t.Fatalf("agents %v accepted", agents)
 		}
-		for _, agent := range AllAgents {
+		for _, agent := range AllAgentsList() {
 			if _, err := os.Stat(mcpPath(home, project, string(agent))); !os.IsNotExist(err) {
 				t.Errorf("agents %v wrote %s", agents, agent)
 			}
@@ -450,7 +450,7 @@ func TestInstallSkillsUnifiedAndSpecific(t *testing.T) {
 		t.Fatalf("targets = %d", len(res.Targets))
 	}
 	for _, base := range []string{unified, filepath.Join(home, ".claude", "skills"), filepath.Join(project, ".agents", "skills")} {
-		for _, skill := range SkillNames {
+		for _, skill := range SkillNamesList() {
 			p := filepath.Join(base, skill, "SKILL.md")
 			if _, err := os.Stat(p); err != nil {
 				t.Errorf("%s missing: %v", p, err)
@@ -534,28 +534,97 @@ func TestInstallSkillsDryRunAndTraversal(t *testing.T) {
 
 // TestSkillNamesAreSorted keeps the reported/installed set deterministic.
 func TestSkillNamesAreSorted(t *testing.T) {
-	got := append([]string(nil), SkillNames...)
+	got := append([]string(nil), SkillNamesList()...)
 	sort.Strings(got)
-	if strings.Join(got, ",") != strings.Join(SkillNames, ",") {
-		t.Fatalf("SkillNames not sorted: %v", SkillNames)
+	if strings.Join(got, ",") != strings.Join(SkillNamesList(), ",") {
+		t.Fatalf("SkillNamesList() not sorted: %v", SkillNamesList())
 	}
-	if len(SkillNames) != 2 {
-		t.Fatalf("SkillNames = %v, want exactly two portable skills", SkillNames)
+	if len(SkillNamesList()) != 2 {
+		t.Fatalf("SkillNamesList() = %v, want exactly two portable skills", SkillNamesList())
+	}
+}
+
+// TestPolicyAccessorsReturnCopies pins B-13: the agent/skill policy lists
+// are unexported and AllAgentsList/SkillNamesList hand out copies, so a
+// caller mutating its result can never corrupt the shared policy.
+func TestPolicyAccessorsReturnCopies(t *testing.T) {
+	agents := AllAgentsList()
+	agents[0] = "mutated"
+	if got := AllAgentsList(); len(got) != 6 || got[0] == "mutated" {
+		t.Fatalf("mutating AllAgentsList() result leaked into later calls: %v", got)
+	}
+	skills := SkillNamesList()
+	skills[0] = "mutated"
+	if got := SkillNamesList(); len(got) != 2 || got[0] == "mutated" {
+		t.Fatalf("mutating SkillNamesList() result leaked into later calls: %v", got)
 	}
 }
 
 // TestEmbeddedSkillsMatchRepo guards against drift between the embedded copy
-// and the portable skill shipped in .agents/skills.
+// and the portable skill shipped in .agents/skills. The file list is derived
+// by walking both trees and comparing the two sets, so a file added to only
+// one tree (or content drift in any file) fails here instead of shipping
+// silently different skills via the release archive/Docker image (which read
+// .agents/skills) versus the embedded copy.
 func TestEmbeddedSkillsMatchRepo(t *testing.T) {
 	repo := filepath.Join("..", "..", ".agents", "skills")
-	for _, rel := range []string{
-		"colab-mcp/SKILL.md",
-		"colab-mcp/references/tools.md",
-		"colab-mcp/references/client-config.md",
-		"golab-operations/SKILL.md",
-		"golab-operations/references/command-map.md",
-		"golab-operations/references/safety.md",
-	} {
+
+	embeddedFiles := map[string]bool{}
+	err := fs.WalkDir(SkillsFS(), ".", func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		embeddedFiles[path] = true // fs paths are slash-separated by definition
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walking embedded skills: %v", err)
+	}
+
+	repoFiles := map[string]bool{}
+	err = filepath.WalkDir(repo, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		rel, err := filepath.Rel(repo, path)
+		if err != nil {
+			return err
+		}
+		repoFiles[filepath.ToSlash(rel)] = true
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walking repo skills %s: %v", repo, err)
+	}
+
+	if len(repoFiles) == 0 || len(embeddedFiles) == 0 {
+		t.Fatalf("skill trees must not be empty: repo=%d embedded=%d", len(repoFiles), len(embeddedFiles))
+	}
+	for rel := range repoFiles {
+		if !embeddedFiles[rel] {
+			t.Errorf("repo skill %s missing from embedded copy", rel)
+		}
+	}
+	for rel := range embeddedFiles {
+		if !repoFiles[rel] {
+			t.Errorf("embedded skill %s missing from repo .agents/skills", rel)
+		}
+	}
+
+	rels := make([]string, 0, len(repoFiles))
+	for rel := range repoFiles {
+		if embeddedFiles[rel] {
+			rels = append(rels, rel)
+		}
+	}
+	sort.Strings(rels)
+	for _, rel := range rels {
 		want, err := os.ReadFile(filepath.Join(repo, filepath.FromSlash(rel)))
 		if err != nil {
 			t.Fatalf("repo skill %s: %v", rel, err)
@@ -718,8 +787,8 @@ func TestInstallMCPHTTPDoesNotRequireBin(t *testing.T) {
 	if err != nil {
 		t.Fatalf("http install without bin: %v", err)
 	}
-	if len(res.Targets) != len(AllAgents) {
-		t.Fatalf("targets = %d, want %d", len(res.Targets), len(AllAgents))
+	if len(res.Targets) != len(AllAgentsList()) {
+		t.Fatalf("targets = %d, want %d", len(res.Targets), len(AllAgentsList()))
 	}
 	oc := nested(t, readMap(t, mcpPath(home, project, "opencode")), "mcp", "golab")
 	if oc["type"] != "remote" || oc["url"] != "http://127.0.0.1:9091/mcp" {

@@ -299,7 +299,10 @@ func (p *oauth2Provider) HTTPClient(ctx context.Context, scopes []string) (*http
 	if loadErr == nil {
 		storedRequested := s.RequestedScopes
 		if len(storedRequested) == 0 {
-			storedRequested = Scopes
+			// Pre-flag tokens are treated as the full set. ScopesList()
+			// (not the unexported var, which the scopes parameter of
+			// this method shadows) names that set here.
+			storedRequested = ScopesList()
 		}
 		if !sameScopeSet(storedRequested, scopes) {
 			modeChanged = true
@@ -559,7 +562,7 @@ func sameScopeSet(a, b []string) bool {
 // from the set itself so the message is accurate even when a caller overrides
 // Config.ScopeMode by passing scopes explicitly.
 func scopeModeLabel(scopes []string) string {
-	if sameScopeSet(scopes, MinimalScopes) {
+	if sameScopeSet(scopes, minimalScopes) {
 		return string(ScopeModeMinimal)
 	}
 	return string(ScopeModeFull)

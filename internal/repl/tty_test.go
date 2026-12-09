@@ -10,6 +10,7 @@ package repl
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -370,5 +371,115 @@ func TestEditorRedrawAfterSubmitDoesNotEraseOutput(t *testing.T) {
 	}
 	_ = pipeW.Close()
 	for range events {
+	}
+}
+
+// P3-3 regression: the per-submit cancel func must be invoked when the
+// execution goroutine reports completion, while Run is still alive (so the
+// deferred signal-context stop cannot mask a dropped cancel). Before the
+// fix execCancel was set to nil without being called and the execution
+// context stayed live until Run returned.
+func TestTTYExecCancelInvokedOnCompletion(t *testing.T) {
+	t.Setenv("COLAB_TEST_TTY", "0")
+	t.Setenv("COLAB_TEST_STDIN_TTY", "0")
+	t.Setenv("COLAB_CONFIG_DIR", t.TempDir())
+	pipeR, pipeW := io.Pipe()
+	defer func() { _ = pipeW.Close(); _ = pipeR.Close() }()
+	out := &lockedBuffer{}
+	var errOut lockedBuffer
+	f, err := NewTTY(pipeR, out, &errOut)
+	if err != nil {
+		t.Fatalf("NewTTY: %v", err)
+	}
+	tf := f.(*ttyFrontend)
+	tf.rawEnabled = true // synthetic raw input; no real TTY involved
+	ctxCh := make(chan context.Context, 1)
+	k := &fakeKernel{fn: func(ctx context.Context, _ string, _ ExecOptions) (Result, error) {
+		ctxCh <- ctx
+		return Result{}, nil
+	}}
+	runErr := make(chan error, 1)
+	go func() { runErr <- f.Run(context.Background(), k) }()
+	if _, err := io.WriteString(pipeW, "x\r"); err != nil {
+		t.Fatal(err)
+	}
+	var execCtx context.Context
+	select {
+	case execCtx = <-ctxCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("kernel Execute was never called")
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for execCtx.Err() == nil && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if execCtx.Err() == nil {
+		t.Fatal("per-execution cancel was never invoked after completion")
+	}
+	_ = pipeW.Close()
+	select {
+	case err := <-runErr:
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Run did not return after EOF")
+	}
+}
+
+// P3-3 regression: on parent-context cancellation with an execution
+// running, Run must cancel and join the execution goroutine (bounded)
+// before returning, not return while it may still render. Before the fix
+// Run returned immediately, so the first select below fired at once.
+func TestTTYRunWaitsForExecutionAfterContextCancel(t *testing.T) {
+	t.Setenv("COLAB_TEST_TTY", "0")
+	t.Setenv("COLAB_TEST_STDIN_TTY", "0")
+	t.Setenv("COLAB_CONFIG_DIR", t.TempDir())
+	pipeR, pipeW := io.Pipe()
+	defer func() { _ = pipeW.Close(); _ = pipeR.Close() }()
+	out := &lockedBuffer{}
+	var errOut lockedBuffer
+	f, err := NewTTY(pipeR, out, &errOut)
+	if err != nil {
+		t.Fatalf("NewTTY: %v", err)
+	}
+	tf := f.(*ttyFrontend)
+	tf.rawEnabled = true // synthetic raw input; no real TTY involved
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	k := &fakeKernel{fn: func(_ context.Context, _ string, _ ExecOptions) (Result, error) {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		<-release // ignore ctx: the goroutine is still running after cancel
+		return Result{}, nil
+	}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runErr := make(chan error, 1)
+	go func() { runErr <- f.Run(ctx, k) }()
+	if _, err := io.WriteString(pipeW, "x\r"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("kernel Execute was never entered")
+	}
+	cancel()
+	select {
+	case err := <-runErr:
+		t.Fatalf("Run returned (%v) while execution goroutine still running", err)
+	case <-time.After(250 * time.Millisecond):
+	}
+	close(release)
+	select {
+	case err := <-runErr:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Run error = %v, want context.Canceled", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Run did not return after execution finished")
 	}
 }

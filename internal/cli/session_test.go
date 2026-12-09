@@ -712,3 +712,126 @@ func TestNewStoreWriteFailureNamesBothErrors(t *testing.T) {
 		t.Fatalf("session left in store: %v", sessions)
 	}
 }
+
+// recordingUnassignClient is a stub control-plane client that records the
+// context its Unassign was called with.
+type recordingUnassignClient struct {
+	colabapi.Client
+	errAtCall   error
+	hasDeadline bool
+	until       time.Duration
+	endpoint    string
+}
+
+func (c *recordingUnassignClient) Unassign(ctx context.Context, endpoint string) error {
+	c.endpoint = endpoint
+	c.errAtCall = ctx.Err()
+	if dl, ok := ctx.Deadline(); ok {
+		c.hasDeadline = true
+		c.until = time.Until(dl)
+	}
+	return nil
+}
+
+// The compensating unassign helper must hand the client a fresh,
+// deadline-bounded context (never the caller's possibly-cancelled one).
+func TestCompensatingUnassignUsesFreshBoundedContext(t *testing.T) {
+	stub := &recordingUnassignClient{}
+	if err := compensatingUnassign(stub, "endpoint-x"); err != nil {
+		t.Fatal(err)
+	}
+	if stub.endpoint != "endpoint-x" {
+		t.Fatalf("endpoint = %q, want endpoint-x", stub.endpoint)
+	}
+	if stub.errAtCall != nil {
+		t.Fatalf("unassign ctx already done at call: %v", stub.errAtCall)
+	}
+	if !stub.hasDeadline {
+		t.Fatal("unassign ctx has no deadline; want bounded")
+	}
+	if stub.until <= 0 || stub.until > compensatingUnassignTimeout {
+		t.Fatalf("unassign deadline in %v; want within (0, %v]", stub.until, compensatingUnassignTimeout)
+	}
+}
+
+// cancelOnUnassignTransport cancels the caller's context the first time a
+// request for the compensating unassign is attempted. It mimics a user
+// interrupting (SIGINT/SIGTERM) after Assign succeeded but before the
+// record write failed: the caller's ctx is dead, so only a fresh
+// Background-derived ctx can still release the billable runtime.
+type cancelOnUnassignTransport struct {
+	base   http.RoundTripper
+	cancel context.CancelFunc
+	done   bool
+}
+
+func (tr *cancelOnUnassignTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if !tr.done && strings.Contains(req.URL.Path, "/unassign/") {
+		tr.done = true
+		tr.cancel()
+		if err := req.Context().Err(); err != nil {
+			return nil, err
+		}
+	}
+	return tr.base.RoundTrip(req)
+}
+
+// B-03 (audit 2026-12-09, WS3 P2-1): when Store.Put fails after Assign has
+// created a billable runtime, the compensating unassign must run on a fresh
+// bounded Background-derived context — not the caller's, which may already
+// be cancelled by a signal. Mirrors the teardown(...) callers in
+// run.go/env.go/detach.go, which pass context.Background() for exactly this
+// reason. No upstream Python equivalent pins this (upstream has no signal
+// context at the allocation site at all).
+func TestCreateSessionCompensatingUnassignUsesFreshContext(t *testing.T) {
+	h := newHarness(t)
+	restore := faultStorePuts(t, h.deps.Store.Path())
+	t.Cleanup(func() { _ = os.Remove(h.deps.Store.Path()) })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h.deps.Auth = fakeAuth{client: &http.Client{Transport: &cancelOnUnassignTransport{
+		base: h.ctrl.Client().Transport, cancel: cancel,
+	}}}
+
+	// Fault the unassign POST to succeed without deleting, as in
+	// TestNewStoreWriteFailureUnassignsRuntime, so the attempt is observable.
+	h.ctrl.SetFault(fakecolab.Fault{
+		Method: http.MethodPost, PathContains: "/unassign",
+		Status: http.StatusOK, Body: "[]",
+	})
+
+	opts, err := resolveRuntimeOptions("", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = createSession(ctx, h.deps, "leaky", opts)
+	if err == nil {
+		t.Fatal("createSession succeeded despite store fault")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "sessions.json") {
+		t.Fatalf("error does not name the store failure: %v", err)
+	}
+	if strings.Contains(msg, "also failed") {
+		t.Fatalf("compensating unassign failed on the caller's cancelled ctx: %v", err)
+	}
+	var posts int
+	for _, r := range h.ctrl.Requests() {
+		if r.Method == http.MethodPost && strings.HasPrefix(r.Path, "/tun/m/unassign/") {
+			posts++
+		}
+	}
+	if posts != 1 {
+		t.Fatalf("unassign POST count = %d, want 1 (fresh-ctx compensation); requests=%+v", posts, h.ctrl.Requests())
+	}
+
+	restore()
+	sessions, err := h.deps.Store.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sessions) != 0 {
+		t.Fatalf("session left in store: %v", sessions)
+	}
+}

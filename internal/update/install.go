@@ -14,6 +14,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
+
+	"github.com/gofrs/flock"
 )
 
 // Extraction failures are typed so callers can branch on them with errors.Is.
@@ -34,6 +37,43 @@ var (
 // the trustedMaterialLoader seam in trust.go and is never exposed via Config,
 // so callers cannot redirect a real update.
 var executablePath = os.Executable
+
+// Update-lock bounds (P3-5). replaceBinary holds the lock only for the local
+// temp-write + rename swap (network fetch and verification happen before it),
+// so 30 s is generous headroom for a slow fsync; a second updater either
+// serialises behind the first within that bound or fails cleanly. CleanupOld
+// runs at every startup, so its bound is shorter: the swap window it races
+// is sub-second, and on timeout it refuses to delete rather than blocking
+// startup indefinitely.
+const (
+	replaceBinaryLockTimeout = 30 * time.Second
+	cleanupOldLockTimeout    = 10 * time.Second
+)
+
+// updateLockPath is the exclusive-flock file held for the whole binary swap.
+// It sits beside the executable (target + ".lock", the same convention as
+// internal/state and internal/history) and is deliberately left in place
+// after Unlock: unlinking a flock file races with another process that has
+// already opened the old inode and would let two updaters lock different
+// inodes concurrently. gofrs/flock creates it 0600 and empty.
+func updateLockPath(target string) string { return target + ".lock" }
+
+// acquireUpdateLock takes the exclusive update lock for target, mirroring
+// internal/state's locked() pattern (TryLockContext, 50 ms retry). The caller
+// must Unlock. A timeout is a clean error, never a silent proceed-unlocked.
+func acquireUpdateLock(target string, timeout time.Duration) (*flock.Flock, error) {
+	lock := flock.New(updateLockPath(target))
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	ok, err := lock.TryLockContext(ctx, 50*time.Millisecond)
+	if err != nil {
+		return nil, fmt.Errorf("acquire update lock for %s: %w", target, err)
+	}
+	if !ok {
+		return nil, fmt.Errorf("timed out acquiring update lock for %s", target)
+	}
+	return lock, nil
+}
 
 // syncFile is the fsync seam used by replaceBinary. It is a variable so tests
 // can assert the durability ordering (temp file synced before the rename,
@@ -247,7 +287,17 @@ func (b *boundedReader) Read(p []byte) (int, error) {
 // and the .old file is removed on the next start by CleanupOld. The currently
 // running executable is never deleted. On Unix an atomic rename over the target
 // is sufficient and preserves the running process.
+//
+// The exclusive update lock (updateLockPath) is held for the whole swap, so a
+// concurrent updater serialises behind this one and CleanupOld at another
+// process's startup cannot delete the .old rollback backup mid-swap.
 func replaceBinary(target string, data []byte, mode fs.FileMode) error {
+	lock, err := acquireUpdateLock(target, replaceBinaryLockTimeout)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Unlock() }()
+
 	dir := filepath.Dir(target)
 	tmp, err := os.CreateTemp(dir, ".golab-update-*")
 	if err != nil {
@@ -315,8 +365,30 @@ func syncParentDir(dir string) {
 // CleanupOld removes the .old backup left by a Windows self-update. The CLI
 // composition root calls this at startup. It is idempotent and never removes
 // the currently installed executable.
+//
+// It takes the same exclusive update lock as replaceBinary (symmetric with
+// the swap, P3-5), so startup cleanup serialises against an in-flight
+// update; if the lock cannot be taken within cleanupOldLockTimeout it
+// refuses to delete anything rather than racing the swap unlocked. It also
+// refuses to delete .old when the target itself is missing: a crash between
+// the target->.old and temp->target renames leaves the only copy of the
+// binary at .old, and deleting it (the old behaviour) would make recovery
+// impossible. Preserving it is not a startup error — a human can rename it
+// back, and a later startup with a present target will clean it up.
 func CleanupOld(target string) error {
-	err := os.Remove(target + ".old")
+	lock, err := acquireUpdateLock(target, cleanupOldLockTimeout)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Unlock() }()
+
+	if _, err := os.Stat(target); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	err = os.Remove(target + ".old")
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}

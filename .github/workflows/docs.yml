@@ -9,10 +9,11 @@ on:
     branches: [main]
   workflow_dispatch:
 
+# Least privilege: the workflow default is read-only. Only the deploy job
+# receives pages: write + id-token: write; the build job (which pip-installs
+# docs-site/requirements.txt) therefore never holds them.
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
   group: pages
@@ -21,6 +22,9 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    # Inherits the read-only workflow permissions above (contents: read only);
+    # no job-level grant is needed to build and upload the Pages artefact.
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
@@ -34,6 +38,10 @@ jobs:
 
   deploy:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      pages: write
+      id-token: write
     needs: build
     environment:
       name: github-pages

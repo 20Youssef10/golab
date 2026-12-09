@@ -106,12 +106,12 @@ For an AI agent, the shortest path is:
 
 ```bash
 golab mcp --transport stdio                    # desktop agent
-golab mcp --transport http \
-  --addr 127.0.0.1:8080 --auth-token "$(openssl rand -hex 32)"
+GOLAB_MCP_AUTH_TOKEN="$(openssl rand -hex 32)" golab mcp --transport http \
+  --addr 127.0.0.1:8080
 ```
 
 HTTP binds to loopback by default. Wildcard binds require both
-`--allow-interfaces` and `--auth-token`.
+`--allow-interfaces` and `GOLAB_MCP_AUTH_TOKEN` to be set.
 
 ## Commands at a glance
 

@@ -23,7 +23,6 @@ import (
 	"github.com/20Youssef10/golab/internal/auth"
 	"github.com/20Youssef10/golab/internal/logx"
 	"github.com/20Youssef10/golab/internal/platform"
-	"github.com/20Youssef10/golab/internal/state"
 )
 
 // accountSignIn and accountClearToken are test seams: production runs the real
@@ -81,18 +80,7 @@ func defaultAccountSignIn(ctx context.Context, d *app.Deps, name string) error {
 	if err != nil {
 		return err
 	}
-	provider, err := auth.New(auth.Config{
-		Provider:              d.Config.AuthProvider,
-		ScopeMode:             d.Config.Scopes,
-		ClientOAuthConfigPath: d.Config.ClientOAuthConfigPath,
-		ConfigDir:             dir,
-		KeyringUser:           account.KeyringUser(name),
-		TokenFileName:         account.TokenFileName(name),
-		Stdin:                 d.Stdin,
-		Stdout:                d.Stdout,
-		Stderr:                d.Stderr,
-		Logger:                d.Log,
-	})
+	provider, err := d.NewAuthProvider(dir, name)
 	if err != nil {
 		return err
 	}
@@ -137,18 +125,7 @@ func defaultAccountLookupEmail(ctx context.Context, d *app.Deps, name string) (s
 	if err != nil {
 		return "", err
 	}
-	provider, err := auth.New(auth.Config{
-		Provider:              d.Config.AuthProvider,
-		ScopeMode:             d.Config.Scopes,
-		ClientOAuthConfigPath: d.Config.ClientOAuthConfigPath,
-		ConfigDir:             dir,
-		KeyringUser:           account.KeyringUser(name),
-		TokenFileName:         account.TokenFileName(name),
-		Stdin:                 d.Stdin,
-		Stdout:                d.Stdout,
-		Stderr:                d.Stderr,
-		Logger:                d.Log,
-	})
+	provider, err := d.NewAuthProvider(dir, name)
 	if err != nil {
 		return "", err
 	}
@@ -316,7 +293,7 @@ func accountUseCommand() *cobra.Command {
 // warns that their remote VMs were not stopped. Local-only: no control-plane
 // request is made (the account's credentials have just been cleared).
 func warnAccountLocalSessions(d *app.Deps, configDir, name string) {
-	store, err := state.NewStore(filepath.Join(configDir, account.SessionsFileName(name)))
+	store, err := d.AccountSessionStore(configDir, name)
 	if err != nil {
 		return
 	}

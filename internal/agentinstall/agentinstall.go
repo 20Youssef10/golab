@@ -32,14 +32,28 @@ const (
 	AgentVSCode     Agent = "vscode"
 )
 
-// AllAgents is the deterministic expansion of ["all"].
-var AllAgents = []Agent{
+// allAgents is the deterministic expansion of ["all"]. It is unexported
+// (B-13): callers receive a copy via AllAgentsList, so no importer can
+// mutate the shared policy.
+var allAgents = []Agent{
 	AgentOpenCode, AgentClaudeCode, AgentCursor, AgentGemini, AgentCodex, AgentVSCode,
 }
 
-// SkillNames are the only two skill trees this installer may copy. Sorted so
+// AllAgentsList returns a copy of every supported agent. Mutating the
+// result never affects later callers.
+func AllAgentsList() []Agent {
+	return append([]Agent(nil), allAgents...)
+}
+
+// skillNames are the only two skill trees this installer may copy. Sorted so
 // the copy order and the reported targets are deterministic.
-var SkillNames = []string{"colab-mcp", "golab-operations"}
+var skillNames = []string{"colab-mcp", "golab-operations"}
+
+// SkillNamesList returns a copy of the installable skill names. Mutating
+// the result never affects later callers.
+func SkillNamesList() []string {
+	return append([]string(nil), skillNames...)
+}
 
 // Skill targets, beyond the five MCP agent names.
 const (
@@ -208,13 +222,13 @@ func (i *Installer) mcpPath(agent Agent) string {
 
 func resolveAgents(agents []string) ([]Agent, error) {
 	if len(agents) == 0 {
-		return append([]Agent(nil), AllAgents...), nil
+		return append([]Agent(nil), allAgents...), nil
 	}
 	var out []Agent
 	seen := map[Agent]bool{}
 	for _, raw := range agents {
 		if raw == "all" {
-			for _, a := range AllAgents {
+			for _, a := range allAgents {
 				if !seen[a] {
 					seen[a] = true
 					out = append(out, a)
@@ -227,7 +241,7 @@ func resolveAgents(agents []string) ([]Agent, error) {
 		}
 		a := Agent(strings.ToLower(raw))
 		known := false
-		for _, cand := range AllAgents {
+		for _, cand := range allAgents {
 			if cand == a {
 				known = true
 				break
@@ -723,7 +737,7 @@ func atomicWrite(p string, data []byte, dirSync func(string) error) (backup stri
 // ---------- Skill installation ----------
 
 // InstallSkills copies exactly the two known skill trees into each requested
-// target directory. Nothing outside SkillNames is ever read or written.
+// target directory. Nothing outside skillNames is ever read or written.
 func (i *Installer) InstallSkills(req SkillsRequest) (Result, error) {
 	targets, err := resolveSkillTargets(req.Targets)
 	if err != nil {
@@ -818,10 +832,10 @@ func (i *Installer) skillBase(target string) (string, error) {
 }
 
 func (i *Installer) copySkills(base string) error {
-	for _, skill := range SkillNames {
+	for _, skill := range skillNames {
 		// Defense in depth: never walk an arbitrary path, only the two names.
 		allowed := false
-		for _, known := range SkillNames {
+		for _, known := range skillNames {
 			if skill == known {
 				allowed = true
 				break

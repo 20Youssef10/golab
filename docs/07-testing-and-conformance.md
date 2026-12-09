@@ -4,16 +4,20 @@
 
 > **Implementation status — 2026-11-26 (v0.2.0).** **L1 Unit** and **L2
 > Component** (fake Colab control plane + fake Jupyter kernel + fake sshd) are
-> green and blocking in CI. **L3 Golden and L4 Differential are scaffolding
-> only**: `scripts/golden.sh` and `scripts/differential.sh` exist, but there are
-> zero scenario fixtures. `.github/workflows/live-e2e.yml` exists (kill switch,
+> green and blocking in CI. **L3 Golden has eight checked-in local scenarios;
+> L4 Differential is scaffolding only**: `scripts/golden.sh` runs the eight
+> scenarios in `testdata/golden/` (32 fixture files) in CI, and
+> `scripts/differential.sh` exists as a skeleton. `.github/workflows/live-e2e.yml` exists (kill switch,
 > secrets gate, sweeper) and one billable CPU e2e pass is recorded in
 > `CHANGELOG.md` `[0.2.0]` Verification — but no wire capture has been made and
 > fakes are not live proof. The authoritative, up-to-date layer/porting/coverage matrix
 > is [CONFORMANCE.md](CONFORMANCE.md); the tables below are the design target.
-> The §11 coverage gates are **advisory** at v0.2.0:
-> `scripts/coverage-gate.sh` floors at 70 % via `vars.COVERAGE_MIN`, and
-> `scripts/goleak-check.sh` is a hard gate (wiring landed in `runtime`, `sshx`, `repl` and `update`). Human-only blockers are in
+> The §11 gates are **hard CI gates** (updated 2026-12-09):
+> `scripts/coverage-gate.sh` enforces per-package floors and ratchets in
+> CI (global floor 70 % in CI via `vars.COVERAGE_MIN`, 80 % by default for
+> the non-ratcheted packages), and `scripts/goleak-check.sh` is a hard
+> gate (goleak wired in 7 packages: `runtime`, `sshx`, `repl`, `cli`,
+> `auth`, `mcpserver`, `update`). Human-only blockers are in
 > [AUDIT-INDEX.md](AUDIT-INDEX.md) §5 and [CONFORMANCE.md](CONFORMANCE.md) §6.
 >
 > **Six tiers landed 2026-11-26** with new fake-tested gate packages
@@ -85,7 +89,7 @@ WebSocket server speaking the **default** protocol: kernel REST (`/api/kernels�
 ## 4. Golden outputs
 * Run every command through the **Python CLI against the fakes** (via §6) to produce `testdata/golden/<scenario>/{cmd,stdout,stderr,exit}` — the layout `scripts/golden.sh` consumes.
 * **Normalise** before comparing: timestamps, UUIDs, session auto-names (6 hex), tokens, temp paths, line endings.
-* Known intentional differences are to be recorded in `DELTAS.yaml` (mirrors doc 05 Δ-table); a golden run fails on an *unlisted* difference. The ledger does not exist yet — `testdata/golden/` currently holds only `README.md`.
+* A golden run fails on any difference from the checked-in fixtures (byte-diff after normalisation); there is no separate divergences ledger. `testdata/golden/` holds eight checked-in scenarios (32 fixture files) for local/read-only commands; live or allocating scenarios remain human-only.
 * Generate/review fixtures with `COLAB_BIN=./golab bash scripts/golden.sh --scenario <name> --update` and a mandatory human review of the diff. `bash scripts/golden.sh --scenario wire` secret-scans wire fixtures. There is no `go test ./... -update` flag.
 
 ## 5. Live capture (Phase 0 / S0) — how, safely

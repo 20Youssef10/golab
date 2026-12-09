@@ -24,7 +24,7 @@ func colabRequestFrame(t *testing.T) *Message {
 // queued hook may start after close.
 func TestColabRequestHooksAreBoundedAndStopOnClose(t *testing.T) {
 	ws := &fakeWS{events: make(chan wsEvent, 256), closed: make(chan struct{})}
-	c := newConn(ws, logx.Logger())
+	c := newConn(context.Background(), ws, logx.Logger())
 	defer c.close()
 
 	const flood = 32
@@ -86,7 +86,7 @@ func TestColabRequestHooksAreBoundedAndStopOnClose(t *testing.T) {
 func TestSendUsesSocketHeldUnderWriteLock(t *testing.T) {
 	first := newFakeWS()
 	second := newFakeWS()
-	c := newConn(first, logx.Logger())
+	c := newConn(context.Background(), first, logx.Logger())
 	defer c.close()
 
 	msg := newMessage("input_reply", "stdin", "session-test", MessageHeader{},
@@ -130,5 +130,47 @@ func TestSendUsesSocketHeldUnderWriteLock(t *testing.T) {
 	got := second.written()
 	if len(got) == 0 || got[0].typ != wantTyp || !bytes.Equal(got[0].data, wantData) {
 		t.Fatal("frame bytes changed across the socket swap")
+	}
+}
+
+// B-13 regression: the hook worker's context is parented to the caller's
+// (Attach) context, so cancelling it stops the worker between tasks and a
+// queued human-wait hook is abandoned instead of starting. Before the fix
+// the worker derived from Background, so cancelling the parent had no
+// effect and the queued hook ran (invoked would reach 2).
+func TestHookWorkerStopsOnParentContextCancel(t *testing.T) {
+	ws := &fakeWS{events: make(chan wsEvent, 256), closed: make(chan struct{})}
+	parent, cancelParent := context.WithCancel(context.Background())
+	c := newConn(parent, ws, logx.Logger())
+	defer c.close()
+
+	release := make(chan struct{})
+	var invoked atomic.Int64
+	entered := make(chan struct{}, 1)
+	c.setColabHook(func(Request) bool {
+		invoked.Add(1)
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		<-release // a hook that waits for a human
+		return true
+	})
+
+	ws.pushFrame(t, colabRequestFrame(t))
+	ws.pushFrame(t, colabRequestFrame(t))
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("colab_request hook was never invoked")
+	}
+	// Give the reader time to queue the second task while the first is parked.
+	time.Sleep(100 * time.Millisecond)
+
+	cancelParent()
+	close(release)
+	time.Sleep(150 * time.Millisecond)
+	if got := invoked.Load(); got != 1 {
+		t.Fatalf("hook invoked %d times after parent cancel; want only the one already in flight", got)
 	}
 }

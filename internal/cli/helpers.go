@@ -294,13 +294,16 @@ func runtimeOutputsAsMaps(outs []runtime.Output) []any {
 }
 
 // pruneLost prunes a session after a terminal 401/404 and returns the
-// user-facing error. The caller must propagate the returned error.
+// user-facing error. The caller must propagate the returned error. B-10: the
+// lost-session result is the typed *sessionLostError, which mapError
+// (errors.go) maps to exit 1 with the identical message; non-lost errors pass
+// through unchanged.
 func pruneLost(d *app.Deps, name string, err error) error {
 	if !errors.Is(err, runtime.ErrSessionLost) {
 		return err
 	}
 	_ = d.PruneSession(name)
-	return exitf(1, "[colab] Session '%s' appears to be lost (404/401). Cleaning up.", name)
+	return &sessionLostError{name: name}
 }
 
 // parseSystemExit is the single CPython translation for a SystemExit error

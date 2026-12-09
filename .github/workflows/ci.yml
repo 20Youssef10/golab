@@ -8,6 +8,12 @@ on:
 permissions:
   contents: read
 
+# Cancel superseded PR runs only: a new push to a PR branch abandons the old
+# run, while pushes to main are queued, never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 # Every actions/* ref is pinned to a full commit SHA (docs/08 R-13, AUDIT-03
 # §3/§4.2). govulncheck is pinned to a version, never @latest.
 env:
@@ -22,6 +28,9 @@ jobs:
         # and -race support must be confirmed on a real run (docs/04 §8).
         os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel, windows-latest, windows-11-arm]
     runs-on: ${{ matrix.os }}
+    # Full -race suite across six OSes; generous headroom over the observed
+    # 13–16 minute workflow wall time so a healthy run cannot flake.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
@@ -51,6 +60,9 @@ jobs:
 
   lint:
     runs-on: ubuntu-latest
+    # golangci-lint itself is capped at --timeout=5m below; allow setup
+    # headroom around it.
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
@@ -64,6 +76,8 @@ jobs:
 
   cross-build:
     runs-on: ubuntu-latest
+    # `make cross` builds the full linux/darwin/windows/freebsd matrix.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
@@ -81,6 +95,8 @@ jobs:
 
   security:
     runs-on: ubuntu-latest
+    # govulncheck install plus vulnerability-database fetch dominate.
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
@@ -96,6 +112,8 @@ jobs:
 
   quality-gates:
     runs-on: ubuntu-latest
+    # `make coverage` re-runs the whole suite under a coverage profile.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
@@ -114,7 +132,8 @@ jobs:
       - run: bash scripts/golden.sh
         env:
           COLAB_BIN: ./golab
-      # Short fuzz smoke on both seeds; nightly workflow runs the long gate.
+      # 10s fuzz smokes for all three targets (see `make fuzz`); there is no
+      # nightly long-run workflow — these smokes are the entire fuzz gate.
       - run: make fuzz
       # Hard gate: goleak wiring in runtime/sshx/repl/update/cli/auth/mcpserver is verified here
       # and executed by the `go test -race ./...` job above. No advisory mode.

@@ -219,6 +219,45 @@ PY
   fi
 }
 
+# reject_unsafe_archive_members ARCHIVE — refuse link/special members BEFORE
+# any extraction (F-07.2). list_archive_members checks names only; the tar
+# extraction paths in install_main previously trusted member types, unlike
+# py_extract below (member.issym()/islnk()) — a crafted skills bundle could
+# plant a symlink and write through it. The python3 path mirrors py_extract's
+# exact type test; the tar path parses `tar -tv` output (first character is
+# the type: '-' regular, 'd' directory; symlink lines also carry " -> ") and
+# fails on any other type, including 'l'/'h'. Dies on violation.
+reject_unsafe_archive_members() {
+  local archive="$1" listing="" line="" type=""
+  if have_cmd python3; then
+    python3 - "$archive" <<'PY' || die "unsafe archive member type in archive: $archive"
+import sys, tarfile
+with tarfile.open(sys.argv[1], "r:gz") as tf:
+    for member in tf.getmembers():
+        if member.issym() or member.islnk() or not (member.isfile() or member.isdir()):
+            print("install: unsafe archive member type: " + member.name, file=sys.stderr)
+            raise SystemExit(1)
+PY
+    return 0
+  fi
+  if have_cmd tar; then
+    listing="$("tar" -t -v -z -f "$archive")" || die "failed to list archive member types: $archive"
+    while IFS= read -r line; do
+      [[ -n "$line" ]] || continue
+      type="${line:0:1}"
+      case "$type" in
+        -|d) ;;
+        *) die "unsafe archive member type in archive: $line" ;;
+      esac
+      case "$line" in
+        *" -> "*) die "unsafe archive member type (link) in archive: $line" ;;
+      esac
+    done <<<"$listing"
+    return 0
+  fi
+  die "no usable archive reader (needs tar or python3)"
+}
+
 # py_extract ARCHIVE DEST MODE [allowed...] — python3 tarfile fallback. It
 # re-checks the allowlist, rejects traversal/absolute paths and refuses links
 # or special files before writing anything, matching the tar path's policy.
@@ -497,6 +536,9 @@ install_main() {
       *) die "unexpected member in archive: $member" ;;
     esac
   done < <(list_archive_members "$tmp/$asset")
+  # F-07.2: name allowlist alone does not stop a symlink/hardlink member
+  # named "golab"; refuse link/special member types before extracting.
+  reject_unsafe_archive_members "$tmp/$asset"
   if have_cmd tar; then
     # Extract ONLY known flat members: no arbitrary nested path from the outer
     # archive is ever written to disk (and a v0.2.0 updater discards the bundle).
@@ -525,6 +567,9 @@ install_main() {
         *) die "unexpected member in skills bundle: $member" ;;
       esac
     done < <(list_archive_members "$bundle")
+    # F-07.2: a symlinked skill path must never be written through during
+    # extraction into the real skills directory.
+    reject_unsafe_archive_members "$bundle"
     mkdir -p "$skills_dir"
     # Overwrite files in place; never delete the user's local edits.
     if have_cmd tar; then

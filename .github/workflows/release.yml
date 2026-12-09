@@ -35,6 +35,9 @@ jobs:
     # until a repo admin adds required reviewers there.
     environment: release
     runs-on: ubuntu-latest
+    # Generous: a full snapshot dry-run build plus the real GoReleaser build
+    # over every target, then the syft SBOM scan.
+    timeout-minutes: 60
     permissions:
       contents: read # checkout + annotated-tag fetch + changelog lookup only
       # NO contents: write and NO id-token: write here, by design (see header).
@@ -131,6 +134,9 @@ jobs:
     # publishing the archives and attaching the signatures.
     environment: release
     runs-on: ubuntu-latest
+    # Generous: 16 archives each need a keyless sign-blob plus an attest-blob
+    # to Fulcio/Rekor, and the proof step then re-verifies every bundle.
+    timeout-minutes: 60
     permissions:
       contents: write # ONLY job that creates the release and uploads its assets
       id-token: write # keyless Fulcio certificate for cosign

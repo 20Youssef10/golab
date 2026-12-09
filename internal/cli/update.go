@@ -12,25 +12,25 @@ import (
 
 	"github.com/20Youssef10/golab/internal/app"
 	"github.com/20Youssef10/golab/internal/logx"
+	"github.com/20Youssef10/golab/internal/state"
 	"github.com/20Youssef10/golab/internal/update"
 )
 
 // persistUpdateCheck writes the fresh LastCheck (and cached LatestVersion)
 // through the atomic settings store. It is a no-op when the check was throttled.
+// P3-1: the read-modify-write is atomic inside SettingsStore.Update; any
+// failure (load or save) stays silent exactly as before.
 func persistUpdateCheck(d *app.Deps, rel *update.Release) {
 	if d.SettingsStore == nil {
 		return
 	}
-	settings, err := d.SettingsStore.Load()
-	if err != nil {
-		return
-	}
-	now := time.Now().UTC()
-	settings.LastCheck = &now
-	if rel != nil && rel.Version != "" {
-		settings.LatestVersion = rel.Version
-	}
-	_ = d.SettingsStore.Save(settings)
+	_ = d.SettingsStore.Update(func(s *state.Settings) {
+		now := time.Now().UTC()
+		s.LastCheck = &now
+		if rel != nil && rel.Version != "" {
+			s.LatestVersion = rel.Version
+		}
+	})
 }
 
 // applyUpdate reports the check result, persists throttle state and optionally

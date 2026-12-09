@@ -128,6 +128,10 @@ func runDetached(cmd *cobra.Command, args []string, ttl time.Duration) error {
 	// The launcher cell is short-lived: it starts the detached remote child and
 	// returns. We DO wait for this cell (not the child) so a submission failure
 	// is surfaced, then close the local socket. The VM stays allocated.
+	// F-09: the VM-side runner deletes payload.b64 itself right after reading
+	// it (the watchdog's deadline is an embedded number, so no second reader
+	// races the unlink); the --env values then live only in the runner
+	// process environment for the run's lifetime, on the user's own VM.
 	_, err = kernel.Execute(ctx, launcher, runtime.ExecOptions{IdleTimeout: 30 * time.Second, StoreHistory: runtime.StoreHistoryDisabled()})
 	closeErr := kernel.Close()
 	if err != nil || closeErr != nil {

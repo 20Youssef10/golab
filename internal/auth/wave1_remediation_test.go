@@ -41,7 +41,7 @@ func TestWave1TokenSourceRefreshPersistsRotatedRefreshToken(t *testing.T) {
 		}
 		sawRefresh.Store(r.Form.Get("refresh_token"))
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(tokenJSON("fresh-access", "rotated-refresh", 3600, Scopes)))
+		_, _ = w.Write([]byte(tokenJSON("fresh-access", "rotated-refresh", 3600, ScopesList())))
 	}))
 	defer srv.Close()
 
@@ -55,7 +55,7 @@ func TestWave1TokenSourceRefreshPersistsRotatedRefreshToken(t *testing.T) {
 		ClientID:     "test-client",
 		ClientSecret: "test-secret",
 		Endpoint:     oauth2.Endpoint{TokenURL: srv.URL},
-		Scopes:       append([]string(nil), Scopes...),
+		Scopes:       append([]string(nil), ScopesList()...),
 	}
 	tok := &oauth2.Token{
 		AccessToken:  "expired-access",
@@ -65,7 +65,7 @@ func TestWave1TokenSourceRefreshPersistsRotatedRefreshToken(t *testing.T) {
 	}
 	old := storedToken{RefreshToken: logx.NewSecret("old-refresh")}
 	cc := clientConfig{ClientID: "test-client", TokenURL: srv.URL}
-	src := prov.tokenSource(context.Background(), conf, tok, old, append([]string(nil), Scopes...), append([]string(nil), Scopes...), cc)
+	src := prov.tokenSource(context.Background(), conf, tok, old, append([]string(nil), ScopesList()...), append([]string(nil), ScopesList()...), cc)
 
 	got, err := src.Token()
 	if err != nil {

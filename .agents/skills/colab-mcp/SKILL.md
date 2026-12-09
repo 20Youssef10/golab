@@ -15,7 +15,7 @@ Install the binary with `go install github.com/20Youssef10/golab/cmd/golab@lates
 - `--transport stdio|http` — default `stdio`.
 - `--addr :8080` — HTTP listen address, used only with `--transport http`. Streamable HTTP is served at `/mcp` and also at `/`; there is **no** `/sse` endpoint.
 - `--golab-bin PATH` — path to the `golab` binary, default the current `golab` executable. A missing binary is only a warning at startup so `tools/list` still works; tool calls then fail.
-- `--auth-token TOKEN` — bearer token required on every HTTP request (env `GOLAB_MCP_AUTH_TOKEN`); `--allow-interfaces` permits wildcard HTTP binds and requires a token.
+- Bearer token (HTTP only) comes solely from the `GOLAB_MCP_AUTH_TOKEN` environment variable — there is no token flag; `--allow-interfaces` permits wildcard HTTP binds and requires that token.
 
 ## Choose a transport
 

@@ -7,7 +7,9 @@ platform digests and rewrites the four packaging manifests. It never invents a
 hash: a missing platform is a hard error.
 
 Usage:
-    python3 scripts/update-packaging.py 0.5.0
+    python3 scripts/update-packaging.py X.Y.Z
+
+X.Y.Z is the published release version to pin (e.g. 0.6.0).
 """
 
 from __future__ import annotations

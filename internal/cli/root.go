@@ -6,7 +6,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -50,6 +53,14 @@ func nowUTC() time.Time { return time.Now().UTC() }
 // auto-update notice's network traffic and dependency construction stay local.
 var newAppDeps = app.New
 var maybeCheckFn = update.MaybeCheck
+
+// Termination-signal seams (B-03). Production registers a real os/signal
+// channel; tests swap these to capture the channel and feed fake signals, so
+// no test needs to send a real signal to its own process.
+var notifyTerminationSignals = func(ch chan<- os.Signal) {
+	signal.Notify(ch, terminationSignals...)
+}
+var stopTerminationSignals = signal.Stop
 
 type rootOptions struct {
 	clientOAuthConfig string
@@ -260,7 +271,77 @@ func Execute(ctx context.Context, args []string) int {
 	return executeWithArgv0(ctx, "", args, os.Stdin, os.Stdout, os.Stderr)
 }
 
+// terminationSignals are the signals that cancel a whole CLI invocation
+// (B-03): the first asks the command to unwind, a second force-exits.
+// Effectively-constant lookup table.
+var terminationSignals = []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGHUP}
+
+// signalContext derives a context cancelled by the first termination signal,
+// installed once at the execute() root (the funnel behind Execute and
+// ExecuteWithArgv0) so every command's ctx is signal-cancellable — Ctrl-C
+// during `new`, ssh auto-create or detach allocation can then unwind instead
+// of instantly killing the process and orphaning a billable VM with no local
+// record. A second termination signal force-exits with 130: the first has
+// already asked the command to clean up, so a second press is an explicit
+// refusal to wait. The returned stop unregisters the signal channel and
+// joins the watcher goroutine; it is idempotent.
+//
+// `run` and `resume` additionally wrap their command ctx in their own
+// signal.NotifyContext; the registrations nest harmlessly (both channels
+// receive each signal, and each stop only unregisters its own).
+func signalContext(parent context.Context) (context.Context, func()) {
+	sigCh := make(chan os.Signal, 2)
+	notifyTerminationSignals(sigCh)
+	ctx, stopWatch := watchTerminationSignals(parent, sigCh, func() { os.Exit(130) })
+	var once sync.Once
+	return ctx, func() {
+		once.Do(func() {
+			stopTerminationSignals(sigCh)
+			stopWatch()
+		})
+	}
+}
+
+// watchTerminationSignals is signalContext's core over an injected signal
+// source: the first signal received cancels the derived context, a second
+// invokes onSecondSignal. A single channel drives both steps because a
+// literal signal.NotifyContext can only cancel — it cannot count to a
+// second signal. stop closes the watcher (joined before stop returns) and
+// cancels the context; it is idempotent.
+func watchTerminationSignals(parent context.Context, sigs <-chan os.Signal, onSecondSignal func()) (context.Context, func()) {
+	ctx, cancel := context.WithCancel(parent)
+	stopCh := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer cancel()
+		select {
+		case <-sigs:
+			cancel()
+			select {
+			case <-sigs:
+				onSecondSignal()
+			case <-stopCh:
+			}
+		case <-stopCh:
+		}
+	}()
+	var once sync.Once
+	return ctx, func() {
+		once.Do(func() {
+			close(stopCh)
+			cancel()
+			<-done
+		})
+	}
+}
+
 func execute(ctx context.Context, args []string, in io.Reader, out, errOut io.Writer) int {
+	// B-03: one signal-derived context for the whole invocation (see
+	// signalContext). Nested per-command NotifyContext installs in
+	// run/resume compose harmlessly underneath it.
+	ctx, stopSignals := signalContext(ctx)
+	defer stopSignals()
 	root := NewRootCommand(in, out, errOut)
 	root.SetArgs(args)
 	err := root.ExecuteContext(ctx)
@@ -327,14 +408,13 @@ func autoUpdateNotice(ctx context.Context, d *app.Deps, cmd *cobra.Command) func
 	stderr := d.Stderr
 	return maybeCheckFn(ctx, cfg, func(rel *update.Release) {
 		fmt.Fprintf(stderr, "[colab] Update available: %s. Run 'golab update --install' to upgrade.\n", rel.Version)
-		settings, err := d.SettingsStore.Load()
-		if err != nil {
-			return
-		}
-		now := time.Now()
-		settings.LastCheck = &now
-		settings.LatestVersion = rel.Version
-		_ = d.SettingsStore.Save(settings)
+		// P3-1: atomic read-modify-write inside Update; failures stay
+		// silent exactly as the former Load/Save sequence.
+		_ = d.SettingsStore.Update(func(s *state.Settings) {
+			now := time.Now()
+			s.LastCheck = &now
+			s.LatestVersion = rel.Version
+		})
 	})
 }
 

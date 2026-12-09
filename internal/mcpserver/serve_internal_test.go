@@ -90,19 +90,19 @@ func TestLegacyDefaultGolabBin(t *testing.T) {
 	}
 }
 
+// B-08 (WS4 F-01): the MCP auth token is env-only; there is no explicit
+// (flag) source any more.
 func TestResolveAuthToken(t *testing.T) {
 	t.Setenv("GOLAB_MCP_AUTH_TOKEN", " env-token ")
-	if got := resolveAuthToken(" explicit "); got != "explicit" {
-		t.Errorf("explicit wins: got %q", got)
+	if got := resolveAuthToken(); got != "env-token" {
+		t.Errorf("env token: got %q, want trimmed %q", got, "env-token")
 	}
-	if got := resolveAuthToken(""); got != "env-token" {
-		t.Errorf("env fallback: got %q", got)
-	}
-	if got := resolveAuthToken("   "); got != "env-token" {
-		t.Errorf("blank explicit falls back: got %q", got)
+	t.Setenv("GOLAB_MCP_AUTH_TOKEN", "   ")
+	if got := resolveAuthToken(); got != "" {
+		t.Errorf("blank env: got %q, want empty", got)
 	}
 	t.Setenv("GOLAB_MCP_AUTH_TOKEN", "")
-	if got := resolveAuthToken(""); got != "" {
+	if got := resolveAuthToken(); got != "" {
 		t.Errorf("no env: got %q, want empty", got)
 	}
 }

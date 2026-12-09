@@ -288,8 +288,20 @@ func NewHTTPHandler(s *mcp.Server, opts ...HTTPOptions) http.Handler {
 		Logger:         logx.Logger(),
 		SessionTimeout: 30 * time.Minute,
 	})
+	// F-04: CrossOriginProtection is outermost on /mcp, wrapping bearer auth.
+	// A cross-origin browser POST (disallowed Origin host, or a cross-site
+	// Sec-Fetch-Site) is rejected 403 before the token check and before the
+	// SDK can create a session — there is no point authenticating a request
+	// a browser should never have been able to make. The composition is safe
+	// for real MCP clients: they are non-browser agents that send no Origin
+	// and no Sec-Fetch-Site header (or a same-origin Origin), which
+	// CrossOriginProtection passes through to authMiddleware unchanged, and
+	// safe methods (GET/HEAD/OPTIONS) are exempt by design but still hit
+	// bearer auth inside. No trusted origins are added: no browser origin is
+	// a legitimate caller of this endpoint.
+	crossOrigin := http.NewCrossOriginProtection()
 	mux := http.NewServeMux()
-	mux.Handle("/mcp", authMiddleware(handler, opt.AuthToken))
+	mux.Handle("/mcp", crossOrigin.Handler(authMiddleware(handler, opt.AuthToken)))
 	mux.Handle("/healthz", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.WriteHeader(http.StatusOK)
@@ -384,10 +396,10 @@ func Serve(ctx context.Context, cfg Config, transport, addr string) error {
 			addr = "127.0.0.1:8080"
 		}
 		if isWildcardAddr(addr) && !cfg.AllowInterfaces {
-			return fmt.Errorf("refusing to bind %q: wildcard MCP listeners are disabled by default; pass --allow-interfaces and --auth-token to expose the server", addr)
+			return fmt.Errorf("refusing to bind %q: wildcard MCP listeners are disabled by default; pass --allow-interfaces and set GOLAB_MCP_AUTH_TOKEN to expose the server", addr)
 		}
 		if !isLoopbackAddr(addr) && cfg.AuthToken == "" {
-			return fmt.Errorf("refusing to bind %q without --auth-token: a non-loopback MCP listener must be authenticated", addr)
+			return fmt.Errorf("refusing to bind %q without authentication: set GOLAB_MCP_AUTH_TOKEN for a non-loopback MCP listener", addr)
 		}
 		if cfg.AuthToken == "" {
 			logx.Logger().Warn("golab-mcp: HTTP transport has no auth token; keep it on loopback or put it behind an authenticating reverse proxy", "addr", addr)

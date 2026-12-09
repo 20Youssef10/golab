@@ -112,7 +112,13 @@ func mergeObservers(observers []func(FrameEvent)) func(FrameEvent) {
 }
 
 // The variadic observer keeps existing tests and embedders source-compatible.
-func newConn(ws wsConn, logger *slog.Logger, observer ...func(FrameEvent)) *conn {
+// ctx parents the hook worker: cancelling the caller's (Attach) context
+// stops queued hook work even though the worker otherwise lives for the
+// whole connection. A nil ctx falls back to Background.
+func newConn(ctx context.Context, ws wsConn, logger *slog.Logger, observer ...func(FrameEvent)) *conn {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	c := &conn{
 		logger:            logger,
 		frameObserver:     mergeObservers(observer),
@@ -124,8 +130,10 @@ func newConn(ws wsConn, logger *slog.Logger, observer ...func(FrameEvent)) *conn
 	}
 	// A single worker handles every intercepted colab_request. It is tied to
 	// the whole connection, not to a socket generation: a redial must not
-	// abandon a request that is waiting on a human.
-	hookCtx, hookCancel := context.WithCancel(context.Background())
+	// abandon a request that is waiting on a human. It is parented to the
+	// caller's ctx (not Background) so cancelling Attach stops it; Close
+	// still cancels it via hookCancel.
+	hookCtx, hookCancel := context.WithCancel(ctx)
 	c.hookCancel = hookCancel
 	go c.hookWorker(hookCtx)
 	for _, name := range []string{"shell", "iopub", "stdin", "control", "hb"} {

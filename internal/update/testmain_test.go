@@ -1,19 +1,31 @@
 package update
 
 import (
+	"context"
 	"testing"
 
+	"github.com/sigstore/sigstore-go/pkg/root"
+	"github.com/sigstore/sigstore-go/pkg/testing/ca"
 	"go.uber.org/goleak"
 )
 
-// TestNoGoroutineLeaks keeps the update package under the goleak gate.
+// TestMain fails the package if any goroutine outlives the suite, and
+// installs the virtual Sigstore trusted material shared by every test
+// (moved here from helpers_test.go so the goleak gate has a single home,
+// mirroring internal/runtime/testmain_test.go).
 //
-// Unlike runtime/sshx/repl, this package already has a TestMain in
-// helpers_test.go (owned by another agent), so a second TestMain cannot be
-// added here. A real VerifyNone check is used instead: it runs as part of
-// `go test` and fails on any goroutine left behind by the tests in this
-// package (AUDIT-03 §4.2). The update check spawns no background workers;
-// its httptest servers are closed via t.Cleanup.
-func TestNoGoroutineLeaks(t *testing.T) {
-	goleak.VerifyNone(t)
+// This replaces the previous single-test goleak.VerifyNone check: per
+// upstream goleak semantics VerifyNone only verifies goroutines at the end
+// of its own (empty) test, whereas VerifyTestMain runs m.Run() and checks
+// at the end of the whole test package — which is what the gate claims.
+// The update check spawns no background workers of its own; its httptest
+// servers are closed via t.Cleanup.
+func TestMain(m *testing.M) {
+	vs, err := ca.NewVirtualSigstore()
+	if err != nil {
+		panic(err)
+	}
+	testVS = vs
+	setTrustedMaterialForTests(func(context.Context) (root.TrustedMaterial, error) { return vs, nil })
+	goleak.VerifyTestMain(m)
 }

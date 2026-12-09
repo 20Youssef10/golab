@@ -23,12 +23,13 @@ var executablePath = os.Executable
 
 // ServeOptions carries the parsed `golab mcp` / `golab-mcp` flags. An empty
 // GolabBin is resolved by RunServe (current executable for the embedded
-// binary; see DefaultGolabBin).
+// binary; see DefaultGolabBin). There is deliberately no auth-token field
+// (B-08): the HTTP bearer token comes only from GOLAB_MCP_AUTH_TOKEN (see
+// resolveAuthToken), never from argv.
 type ServeOptions struct {
 	Transport       string
 	Addr            string
 	GolabBin        string
-	AuthToken       string
 	AllowInterfaces bool
 }
 
@@ -105,13 +106,11 @@ func isGolabMCPName(p string) bool {
 	return strings.EqualFold(base, "golab-mcp")
 }
 
-// resolveAuthToken returns the explicit token when non-blank, otherwise the
-// GOLAB_MCP_AUTH_TOKEN environment fallback. The result is trimmed; callers
-// must never log it (Config.AuthToken is only compared, never printed).
-func resolveAuthToken(explicit string) string {
-	if token := strings.TrimSpace(explicit); token != "" {
-		return token
-	}
+// resolveAuthToken returns the GOLAB_MCP_AUTH_TOKEN environment variable,
+// trimmed. B-08 (WS4 F-01): the token is env-only — there is no flag
+// source, so it never appears in argv. Callers must never log the result
+// (Config.AuthToken is only compared, never printed).
+func resolveAuthToken() string {
 	return strings.TrimSpace(os.Getenv("GOLAB_MCP_AUTH_TOKEN"))
 }
 
@@ -159,7 +158,7 @@ func RunServe(ctx context.Context, opts ServeOptions, prog string, stderr io.Wri
 	defer stop()
 	cfg := Config{
 		GolabBin:        bin,
-		AuthToken:       resolveAuthToken(opts.AuthToken),
+		AuthToken:       resolveAuthToken(),
 		AllowInterfaces: opts.AllowInterfaces,
 	}
 	if err := Serve(ctx, cfg, transport, opts.Addr); err != nil {
@@ -197,12 +196,11 @@ func ServeFlags(ctx context.Context, args []string, stderr io.Writer, fo ServeFl
 		binUsage = "path to the golab binary (defaults to golab on PATH)"
 	}
 	bin := fs.String("golab-bin", defaultBin, binUsage)
-	// Default stays empty so usage output can never echo the token;
-	// resolveAuthToken already falls back to the env var.
-	authToken := fs.String("auth-token", "",
-		"Bearer token required on every HTTP request (env GOLAB_MCP_AUTH_TOKEN)")
+	// B-08 (WS4 F-01): no -auth-token flag. The bearer token is env-only
+	// (GOLAB_MCP_AUTH_TOKEN, read by resolveAuthToken) so it never appears
+	// in argv, where any local user could read it via ps.
 	allowInterfaces := fs.Bool("allow-interfaces", false,
-		"Permit wildcard HTTP binds (0.0.0.0, ::, empty host); requires --auth-token")
+		"Permit wildcard HTTP binds (0.0.0.0, ::, empty host); requires GOLAB_MCP_AUTH_TOKEN")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -217,7 +215,6 @@ func ServeFlags(ctx context.Context, args []string, stderr io.Writer, fo ServeFl
 		Transport:       *transport,
 		Addr:            *addr,
 		GolabBin:        *bin,
-		AuthToken:       *authToken,
 		AllowInterfaces: *allowInterfaces,
 	}, prog, stderr)
 }

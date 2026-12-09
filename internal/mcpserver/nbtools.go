@@ -25,12 +25,21 @@ import (
 
 // nbPathLocks serialises load→modify→save cycles per notebook path so two
 // concurrent edit/insert calls on the same file cannot lose an update.
-// Package-level state is a lock registry (test-seam category): the locks
-// themselves guard no business state and entries are small path strings.
+// Entries are refcounted: refs (guarded by the registry mutex) counts
+// current holders plus waiters, and the unlock closure returned by
+// lockNotebookPath removes the entry when the last user unlocks. The map
+// is therefore bounded by concurrently locked paths, not by every path
+// ever seen in the process. The registry variable itself is a deliberate
+// process-lifetime exception named in AGENTS.md; its entries are not.
+type nbPathLockEntry struct {
+	mu   sync.Mutex
+	refs int // guarded by nbPathLocks.Mutex
+}
+
 var nbPathLocks = struct {
 	sync.Mutex
-	m map[string]*sync.Mutex
-}{m: map[string]*sync.Mutex{}}
+	m map[string]*nbPathLockEntry
+}{m: map[string]*nbPathLockEntry{}}
 
 func lockNotebookPath(p string) func() {
 	key := p
@@ -38,14 +47,27 @@ func lockNotebookPath(p string) func() {
 		key = abs
 	}
 	nbPathLocks.Lock()
-	mu, ok := nbPathLocks.m[key]
+	entry, ok := nbPathLocks.m[key]
 	if !ok {
-		mu = &sync.Mutex{}
-		nbPathLocks.m[key] = mu
+		entry = &nbPathLockEntry{}
+		nbPathLocks.m[key] = entry
 	}
+	entry.refs++
 	nbPathLocks.Unlock()
-	mu.Lock()
-	return mu.Unlock
+
+	entry.mu.Lock()
+	return func() {
+		entry.mu.Unlock()
+		nbPathLocks.Lock()
+		entry.refs--
+		if entry.refs == 0 {
+			// Still the registered entry: refs>0 prevented any
+			// earlier removal, and new callers increment under
+			// the registry mutex before they can join.
+			delete(nbPathLocks.m, key)
+		}
+		nbPathLocks.Unlock()
+	}
 }
 
 type nbListInput struct {

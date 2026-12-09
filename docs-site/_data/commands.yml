@@ -1,4 +1,4 @@
-# Generated from `golab help` on 2026-11-28 (55 top-level commands).
+# Generated from `golab help` on 2026-12-09 (57 top-level commands).
 # Regenerate with: golab help | (see docs-site/README.md)
 commands:
   - group: Session lifecycle
@@ -79,6 +79,8 @@ commands:
     items:
       - name: drivemount
         summary: "Mount Google Drive at PATH (default /content/drive)"
+      - name: init-gcp-project
+        summary: "Check (and, only after explain + confirm, set up) a GCP project for the Public API"
       - name: install
         summary: "Install python packages on the VM"
   - group: Account & info
@@ -117,6 +119,8 @@ commands:
         summary: "Probe Colab connectivity with GET-only, redacting checks"
       - name: logout
         summary: "Clear local credentials to sign out or switch accounts"
+      - name: mcp
+        summary: "Serve golab as an MCP server (stdio or streamable HTTP)"
       - name: readme
         summary: "Print bundled documentation"
       - name: reap

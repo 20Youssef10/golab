@@ -184,6 +184,9 @@ func (s *tieredStore) Save(data []byte) error {
 
 func (s *tieredStore) Delete() error {
 	s.probe()
+	// Drop probe-cached keyring bytes: a later Load on this store must not
+	// resurrect a deleted credential from the cache (P3-2).
+	s.probeData = nil
 	var firstErr error
 	if s.available {
 		firstErr = withErrorTimeout(s.timeout, func() error {

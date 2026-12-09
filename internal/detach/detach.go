@@ -35,7 +35,10 @@ const (
 	PidFile  = "pid"
 
 	// PayloadFile, RunnerFile and WatchdogFile are internal launcher scratch
-	// files written on the VM. WatchdogLogFile captures watchdog diagnostics.
+	// files written on the VM. PayloadFile is deleted by the runner itself
+	// once it has decoded the payload (F-09); RunnerFile and WatchdogFile
+	// remain for the run's lifetime. WatchdogLogFile captures watchdog
+	// diagnostics.
 	PayloadFile     = "payload.b64"
 	RunnerFile      = "runner.py"
 	WatchdogFile    = "watchdog.py"
@@ -177,11 +180,22 @@ func pyString(s string) string {
 }
 
 // runnerSource is fixed Python source: it contains no user text. It reads the
-// safe payload from disk, executes the script and records the exit code.
+// safe payload from disk, deletes payload.b64 (F-09) once the env map and
+// script are in memory, executes the script and records the exit code. The
+// watchdog does not read the payload — its deadline and interval are numbers
+// embedded by BuildLauncher — so this unlink cannot race a second reader.
+// The env values themselves necessarily live in the runner process
+// environment for the run's lifetime; they no longer persist as a readable
+// file on the VM after startup.
 const runnerSource = `import base64, json, os, sys, traceback
 _R = sys.argv[1]
-with open(os.path.join(_R, 'payload.b64')) as _f:
+_payload = os.path.join(_R, 'payload.b64')
+with open(_payload) as _f:
     _p = json.loads(base64.b64decode(_f.read()))
+try:
+    os.unlink(_payload)
+except OSError:
+    pass
 os.environ.update(_p['env'])
 sys.argv = _p['argv']
 _code = base64.b64decode(_p['script']).decode('utf-8')
@@ -202,18 +216,21 @@ with open(os.path.join(_R, 'exit'), 'w') as _f:
     _f.write(str(_rc))
 `
 
-// watchdogSource is fixed Python source: it contains no user text. It reads
-// its parameters from the same base64/JSON payload as the runner, polls until
-// the job finishes or the absolute deadline passes (exiting early as soon as
-// the exit marker appears), then kills the job's process group and records
-// the exit code and reason. It is started detached on the VM, so no local
-// timer, goroutine or process survives `run --detach`.
-const watchdogSource = `import base64, json, os, signal, sys, time
+// watchdogSourceTemplate is fixed Python source with two numeric slots
+// (%d = absolute deadline, Unix seconds; %v = polling interval, seconds),
+// filled by watchdogSourceFor from the payload BuildLauncher computed. It
+// contains no user text: the numbers are formatted by Go, never spliced from
+// user strings. The watchdog deliberately does NOT read payload.b64, so the
+// runner may delete that file immediately after reading it (F-09) without
+// racing the watchdog's startup. It polls until the job finishes or the
+// absolute deadline passes (exiting early as soon as the exit marker
+// appears), then kills the job's process group and records the exit code and
+// reason. It is started detached on the VM, so no local timer, goroutine or
+// process survives `run --detach`.
+const watchdogSourceTemplate = `import os, signal, sys, time
 _R = sys.argv[1]
-with open(os.path.join(_R, 'payload.b64')) as _f:
-    _p = json.loads(base64.b64decode(_f.read()))
-_deadline = float(_p['deadline'])
-_interval = float(_p['watch_interval'])
+_deadline = %d
+_interval = %v
 with open(os.path.join(_R, 'pid')) as _f:
     _pid = int(_f.read().strip())
 while True:
@@ -242,11 +259,20 @@ with open(os.path.join(_R, 'exit'), 'w') as _f:
     _f.write('124')
 `
 
+// watchdogSourceFor renders the watchdog for one run. The template contains
+// no % verb other than the two numeric slots, so Sprintf cannot reinterpret
+// Python source.
+func watchdogSourceFor(deadlineUnix int64, intervalSeconds float64) string {
+	return fmt.Sprintf(watchdogSourceTemplate, deadlineUnix, intervalSeconds)
+}
+
 // BuildLauncher produces the single Python cell submitted by `run --detach`.
 // It writes meta.json with the absolute deadline, then starts the user's script
 // and a bounded TTL watchdog, both with start_new_session=True so they outlive
 // the launching cell and the local CLI. Nothing persists locally: the local
-// CLI starts no process and holds no keep-alive.
+// CLI starts no process and holds no keep-alive. The runner deletes
+// payload.b64 after reading it (F-09); the watchdog's deadline and interval
+// are embedded numbers, so no second reader races that unlink.
 func BuildLauncher(r Record, script []byte, args []string, env map[string]string) (string, error) {
 	if !ValidID(r.ID) {
 		return "", fmt.Errorf("detach: unsafe run id %q", r.ID)
@@ -270,7 +296,7 @@ func BuildLauncher(r Record, script []byte, args []string, env map[string]string
 	fmt.Fprintf(&b, "with open(os.path.join(_R, %s), 'w') as _f:\n", pyString(RunnerFile))
 	fmt.Fprintf(&b, "    _f.write(%s)\n", pyString(runnerSource))
 	fmt.Fprintf(&b, "with open(os.path.join(_R, %s), 'w') as _f:\n", pyString(WatchdogFile))
-	fmt.Fprintf(&b, "    _f.write(%s)\n", pyString(watchdogSource))
+	fmt.Fprintf(&b, "    _f.write(%s)\n", pyString(watchdogSourceFor(p.Deadline, p.WatchInterval)))
 	fmt.Fprintf(&b, "with open(os.path.join(_R, %s), 'wb') as _log:\n", pyString(LogFile))
 	fmt.Fprintf(&b, "    _p = subprocess.Popen([sys.executable, os.path.join(_R, %s), _R], start_new_session=True, stdout=_log, stderr=subprocess.STDOUT, cwd='/content')\n", pyString(RunnerFile))
 	fmt.Fprintf(&b, "with open(os.path.join(_R, %s), 'w') as _f:\n", pyString(PidFile))

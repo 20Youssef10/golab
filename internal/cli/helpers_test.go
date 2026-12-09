@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -384,6 +385,48 @@ func TestSessionRecordWriteFailuresAreDebugged(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Fatalf("debug log lacks %q: %q", want, got)
 		}
+	}
+}
+
+// B-10 (2026-12-09): pruneLost must route through the mapError table via the
+// typed sessionLostError, producing the identical message/exit 1 it emitted
+// with a hand-rolled exitf before the conversion.
+func TestPruneLostMapsThroughErrorTable(t *testing.T) {
+	h := newHarness(t)
+	h.putSession(t, "s1")
+
+	err := pruneLost(h.deps, "s1", fmt.Errorf("wrapped: %w", runtime.ErrSessionLost))
+	var lost *sessionLostError
+	if !errors.As(err, &lost) {
+		t.Fatalf("pruneLost error = %T (%v), want *sessionLostError", err, err)
+	}
+	if !errors.Is(err, runtime.ErrSessionLost) {
+		t.Fatalf("pruneLost error lost its ErrSessionLost identity: %v", err)
+	}
+	mapped := mapError(err)
+	var ee *exitError
+	if !asExitError(mapped, &ee) {
+		t.Fatalf("mapError(pruneLost) = %T (%v), want *exitError", mapped, mapped)
+	}
+	if ee.code != 1 {
+		t.Fatalf("exit code = %d, want 1 (msg %q)", ee.code, ee.msg)
+	}
+	const wantMsg = "[colab] Session 's1' appears to be lost (404/401). Cleaning up."
+	if ee.msg != wantMsg {
+		t.Fatalf("mapped message = %q, want %q", ee.msg, wantMsg)
+	}
+	if err.Error() != wantMsg {
+		t.Fatalf("sessionLostError.Error() = %q, want %q", err.Error(), wantMsg)
+	}
+	// The prune itself is unchanged: the local session record is gone.
+	if _, gerr := h.deps.Store.Get("s1"); gerr == nil {
+		t.Fatal("session was not pruned")
+	}
+
+	// Non-lost errors pass through pruneLost unchanged (no prune, no remap).
+	other := errors.New("boom")
+	if got := pruneLost(h.deps, "s1", other); got != other {
+		t.Fatalf("pruneLost(non-lost) = %v, want the original error %v", got, other)
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/20Youssef10/golab/internal/logx"
 	"github.com/20Youssef10/golab/internal/nb"
 )
 
@@ -19,7 +20,17 @@ func Export(events []Event, format string) ([]byte, error) {
 
 // ExportWithSession is Export with an explicit session name, matching the
 // session_name argument of upstream converter.py::export_history.
+//
+// Stored payloads are re-redacted here (F-12, defence in depth): append-time
+// redaction covers events this process wrote, but legacy Python-written or
+// hand-edited history files can contain token-shaped strings that never saw
+// it, and every export format renders payloads verbatim. Re-running
+// redactJSONValue at export time makes the export path safe regardless of
+// how the stored file was produced. The session name is redacted the same
+// way — Export derives it from a payload field.
 func ExportWithSession(events []Event, format, sessionName string) ([]byte, error) {
+	events = redactedEventsForExport(events)
+	sessionName = logx.Redact(sessionName)
 	format = strings.TrimPrefix(strings.ToLower(strings.TrimSpace(format)), ".")
 	switch format {
 	case "ipynb":
@@ -33,6 +44,37 @@ func ExportWithSession(events []Event, format, sessionName string) ([]byte, erro
 	default:
 		return nil, fmt.Errorf("%w: %q", ErrUnsupportedFormat, format)
 	}
+}
+
+// redactedEventsForExport returns copies of events with each payload run
+// through redactJSONValue (event.go): sensitive payload keys become
+// "REDACTED" and every remaining string value gets the logx free-form
+// redaction pass, so token-shaped strings in code, outputs or structured
+// fields cannot survive into any export format. A payload that does not
+// decode is passed through unchanged, preserving the existing downstream
+// behaviour (fields() yields no fields; MarshalJSON reports the error).
+// The caller's events are never mutated.
+func redactedEventsForExport(events []Event) []Event {
+	if len(events) == 0 {
+		return events
+	}
+	out := make([]Event, len(events))
+	for i, e := range events {
+		out[i] = e
+		if len(e.Payload) == 0 {
+			continue
+		}
+		var v any
+		if err := json.Unmarshal(e.Payload, &v); err != nil {
+			continue
+		}
+		b, err := json.Marshal(redactJSONValue(v))
+		if err != nil {
+			continue
+		}
+		out[i].Payload = b
+	}
+	return out
 }
 
 func sessionNameFrom(events []Event) string {

@@ -78,6 +78,45 @@ func TestUpdateRedirectErrorRedactsCredentials(t *testing.T) {
 	}
 }
 
+// F-07.1: the initial request URL (taken from GitHub API JSON) must be held
+// to the same allowlist as redirect targets, and refused before the transport
+// is ever invoked.
+type countingTransport struct{ calls int }
+
+func (c *countingTransport) RoundTrip(_ *http.Request) (*http.Response, error) {
+	c.calls++
+	return &http.Response{
+		StatusCode:    http.StatusOK,
+		ContentLength: 7,
+		Body:          http.NoBody,
+		Header:        make(http.Header),
+	}, nil
+}
+
+func TestGetBytesRefusesUnsafeInitialURL(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		url  string
+	}{
+		{"disallowed host", "https://evil.example.test/asset"},
+		{"host suffix lookalike", "https://github.com.evil.example.test/asset"},
+		{"plaintext scheme", "http://github.com/20Youssef10/golab/asset"},
+		{"non-standard port", "https://github.com:8443/20Youssef10/golab/asset"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			transport := &countingTransport{}
+			client := &http.Client{Transport: transport}
+			_, err := getBytes(context.Background(), client, tc.url, maxArtifact)
+			if !errors.Is(err, ErrUnsafeUpdateURL) {
+				t.Fatalf("getBytes error = %v, want ErrUnsafeUpdateURL", err)
+			}
+			if transport.calls != 0 {
+				t.Fatalf("refused initial URL still reached the transport %d time(s)", transport.calls)
+			}
+		})
+	}
+}
+
 func TestUpdateRedirectAllowsGitHubHosts(t *testing.T) {
 	for _, location := range []string{
 		"https://github.com/20Youssef10/golab/releases/download/v1.2.3/asset",
