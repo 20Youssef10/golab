@@ -43,7 +43,7 @@ func TestDoctorLiveProbeIsReadOnly(t *testing.T) {
 		Token: "planted-proxy-token-SECRET", ExpireTime: time.Now().Add(time.Hour),
 	}})
 	rep, err := Probe(context.Background(), Config{
-		Live: true, Getenv: liveEnv, Timeout: 2 * time.Second,
+		Live: true, Getenv: liveEnv, Timeout: 10 * time.Second,
 	}, testClient(t, ctrl))
 	if err != nil {
 		t.Fatalf("Probe: %v", err)
@@ -468,8 +468,13 @@ func TestDoctorPrerequisitesAddWithoutReplacingAPI(t *testing.T) {
 		Name: "runtimes/r-1", Endpoint: "ep-1", URL: "https://kernel.example/",
 		Token: "planted-proxy-token-SECRET", ExpireTime: time.Now().Add(time.Hour),
 	}})
+	// 10s budget (not 2s): three live GETs against the local fake must
+	// fit the Probe timeout; on loaded macos-intel CI runners 2s was
+	// intermittently exceeded ("live Probe: context deadline exceeded",
+	// 2026-12-09). The probe normally completes in milliseconds, so the
+	// larger budget only costs wall time when the runner is saturated.
 	live, err := Probe(context.Background(), Config{
-		Live: true, Getenv: liveEnv, Timeout: 2 * time.Second, Prerequisites: cfg,
+		Live: true, Getenv: liveEnv, Timeout: 10 * time.Second, Prerequisites: cfg,
 	}, testClient(t, ctrl))
 	if err != nil {
 		t.Fatalf("live Probe: %v", err)
