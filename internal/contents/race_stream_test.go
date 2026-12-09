@@ -91,20 +91,21 @@ func TestDownloadDirStreamsLargeFile(t *testing.T) {
 
 // BUG-06 (zip audit): the per-request timeout must be scoped to a single
 // send+read, not shared across the whole recursion. The fake server
-// sleeps 2s in every handler against an 8s per-request budget: each
-// individual request completes in ~2s (far inside its budget), but the
-// cumulative tree takes ~10s (beyond one budget). The old shared-context
+// sleeps 7s in every handler against a 30s per-request budget: each
+// individual request completes in ~7s (far inside its budget), but the
+// cumulative tree takes ~35s (beyond one budget). The old shared-context
 // implementation failed the later children at the shared deadline;
 // per-request scoping completes the whole tree. Handler-side sleeping
-// (no feeder goroutine to starve) plus 6s of slack per request keeps
-// loaded macos-latest runners from flaking this — token-feeder designs
-// with 250ms, then 1.4s, then 3.8s of slack all flaked there on
-// 2026-12-09 (multi-second runner stalls, including job cancellations),
-// so the margins are now sized for a degraded pool, not a healthy one.
+// (no feeder goroutine to starve) plus 23s of slack per request keeps
+// even a degraded macos-latest pool from flaking this — token-feeder
+// designs with 250ms/1.4s of slack and handler-sleep designs with
+// 3.8s/6s of slack all flaked there on 2026-12-09 (multi-second runner
+// stalls and outright job cancellations), so the margins are sized for
+// a degraded pool, not a healthy one.
 func TestDownloadDirPerRequestTimeoutNotWholeTree(t *testing.T) {
-	const perRequestTimeout = 8 * time.Second
+	const perRequestTimeout = 30 * time.Second
 	srv := newFakeContents(t, func(w http.ResponseWriter, r *http.Request) {
-		time.Sleep(2 * time.Second)
+		time.Sleep(7 * time.Second)
 		p := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/contents/"), "/")
 		if p == "content/proj" {
 			entries := []any{}
@@ -139,7 +140,7 @@ func TestDownloadDirPerRequestTimeoutNotWholeTree(t *testing.T) {
 		t.Fatalf("count = %d, want 4 (elapsed %v)", n, elapsed)
 	}
 	// Sanity: cumulative time really did cross the shared-deadline point
-	// (5 requests paced 2s apart by the handler sleep), so a whole-tree
+	// (5 requests paced 7s apart by the handler sleep), so a whole-tree
 	// deadline implementation could not have passed.
 	if elapsed <= perRequestTimeout {
 		t.Fatalf("elapsed %v did not cross the %v budget: pacing ineffective", elapsed, perRequestTimeout)
