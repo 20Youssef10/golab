@@ -178,8 +178,9 @@ func TestSSHMissingIdentityFailsBeforeAllocation(t *testing.T) {
 // TestSSHProxySignerlessIdentityAllocatesAndDials.
 func TestSSHSignerlessEncryptedIdentityFailsBeforeAllocation(t *testing.T) {
 	t.Setenv("COLAB_TEST_AGENT", "0")
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("USERPROFILE", t.Getenv("HOME"))
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	h := newHarness(t)
 	srv := newFakeSSH(t, fakesshd.Options{Output: []byte("SHELL-OK\n")})
 	overrideAssignResponse(h, srv.URL())
