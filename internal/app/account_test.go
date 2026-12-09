@@ -8,9 +8,11 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/20Youssef10/golab/internal/account"
+	"github.com/20Youssef10/golab/internal/auth"
 	"github.com/20Youssef10/golab/internal/state"
 )
 
@@ -139,6 +141,140 @@ func TestAppNewAccountOverridePrecedence(t *testing.T) {
 	}
 	if d.Account != "bob" || d.Store.Path() != filepath.Join(dir, "sessions_bob.json") {
 		t.Fatalf("flag override = %q at %q", d.Account, d.Store.Path())
+	}
+}
+
+// P2-1 completion: a stored profile's Provider/Scopes are authoritative
+// for later invocations when no flag was explicitly changed — an adc/minimal
+// profile under the default oauth2/full globals builds an ADC provider with
+// the minimal scope mode. An explicitly changed --auth/--scopes flag
+// (AuthProviderExplicit/ScopesExplicit, as root sets from flag Changed)
+// wins over the profile. Provider kind is asserted through the TokenClearer
+// seam the existing factory tests use (adc implements no per-account token
+// clearing; oauth2 does).
+func TestAppNewHonoursStoredProfileProviderAndScopes(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("COLAB_SESSIONS_FILE", "")
+	t.Setenv("GOLAB_ACCOUNT", "")
+	reg, err := account.New(filepath.Join(dir, account.FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reg.Ensure(); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.Add(account.Profile{Name: "alice", Provider: "adc", Scopes: auth.MinimalScopesList()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.SetActive("alice"); err != nil {
+		t.Fatal(err)
+	}
+
+	// No explicit flags: the profile wins over the oauth2/full globals.
+	d, err := New(context.Background(), Config{ConfigDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := d.Auth.(auth.TokenClearer); ok {
+		t.Fatal("active adc profile built an oauth2 (token-clearing) provider from the global default")
+	}
+	if got := d.EffectiveScopeMode("alice"); got != auth.ScopeModeMinimal {
+		t.Fatalf("effective scopes for alice = %q, want stored minimal profile", got)
+	}
+	if got := d.EffectiveAuthProvider("alice"); got != auth.AuthADC {
+		t.Fatalf("effective provider for alice = %q, want stored adc profile", got)
+	}
+	// The factory honours the same profile for the named account.
+	p, err := d.NewAuthProvider(dir, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := p.(auth.TokenClearer); ok {
+		t.Fatal("factory built an oauth2 provider for the stored adc profile under a global oauth2")
+	}
+
+	// Explicitly changed flags win over the stored profile, in New and in
+	// the factory alike.
+	dExplicit, err := New(context.Background(), Config{
+		ConfigDir:            dir,
+		AuthProvider:         auth.AuthOAuth2,
+		AuthProviderExplicit: true,
+		Scopes:               auth.ScopeModeFull,
+		ScopesExplicit:       true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := dExplicit.Auth.(auth.TokenClearer); !ok {
+		t.Fatal("explicit --auth=oauth2 did not override the stored adc profile in New")
+	}
+	if got := dExplicit.EffectiveScopeMode("alice"); got != auth.ScopeModeFull {
+		t.Fatalf("explicit --scopes=full effective mode = %q, want full", got)
+	}
+	pExplicit, err := dExplicit.NewAuthProvider(dir, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := pExplicit.(auth.TokenClearer); !ok {
+		t.Fatal("explicit --auth=oauth2 did not override the stored adc profile in the factory")
+	}
+
+	// The factory also resolves the profile from its configDir argument
+	// when the Deps carries no registry (injected-deps shape).
+	bare := &Deps{Config: Config{AuthProvider: auth.AuthOAuth2}}
+	pBare, err := bare.NewAuthProvider(dir, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := pBare.(auth.TokenClearer); ok {
+		t.Fatal("factory with configDir registry did not honour the stored adc profile")
+	}
+}
+
+// P3-4: an explicit sessions override (--config / COLAB_SESSIONS_FILE) with
+// a named account is refused — it would share one sessions file across
+// accounts. The default account may still use an explicit override.
+func TestAppNewRefusesSessionsOverrideForNamedAccount(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("GOLAB_ACCOUNT", "")
+	reg, err := account.New(filepath.Join(dir, account.FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reg.Ensure(); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.Add(account.Profile{Name: "alice"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.SetActive("alice"); err != nil {
+		t.Fatal(err)
+	}
+	shared := filepath.Join(dir, "shared.json")
+
+	t.Setenv("COLAB_SESSIONS_FILE", shared)
+	if _, err := New(context.Background(), Config{ConfigDir: dir}); err == nil {
+		t.Fatal("COLAB_SESSIONS_FILE with a named account was silently accepted")
+	} else if !strings.Contains(err.Error(), "cannot be combined") {
+		t.Fatalf("refusal error = %v, want it to explain the combination is refused", err)
+	}
+
+	t.Setenv("COLAB_SESSIONS_FILE", "")
+	if _, err := New(context.Background(), Config{ConfigDir: dir, SessionsFile: shared}); err == nil {
+		t.Fatal("--config sessions override with a named account was silently accepted")
+	}
+
+	// The default account keeps the documented override behaviour.
+	if err := reg.SetActive(account.DefaultName); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("COLAB_SESSIONS_FILE", shared)
+	d, err := New(context.Background(), Config{ConfigDir: dir})
+	if err != nil {
+		t.Fatalf("default account with sessions override refused: %v", err)
+	}
+	if got := d.Store.Path(); got != shared {
+		t.Fatalf("default override store path = %q, want %q", got, shared)
 	}
 }
 

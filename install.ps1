@@ -2,13 +2,13 @@
 .SYNOPSIS
 Install golab (including `golab mcp`) on Windows from a verified signed release.
 .DESCRIPTION
-Uses only PowerShell/.NET built-ins: Invoke-WebRequest to download over HTTPS,
-Get-FileHash for the checksum gate, Expand-Archive for the signed .zip release
-asset and a small .NET GZipStream tar reader for the flat skills bundle. No
-package manager; curl.exe and tar.exe are not needed. Downloads are verified with
-SHA-256 and a cosign keyless signature pinned to the release workflow identity.
-Neither curl.exe nor tar.exe is needed. Downloaded text is never executed as
-program text.
+Downloads over HTTPS (curl.exe when present, pinned to HTTPS redirects;
+Invoke-WebRequest fallback), Get-FileHash for the checksum gate,
+Expand-Archive for the signed .zip release asset and a small .NET
+GZipStream tar reader for the flat skills bundle. No package manager;
+curl.exe (Windows 10 1803+) is preferred but not required. Downloads are
+verified with SHA-256 and a cosign keyless signature pinned to the release
+workflow identity. Downloaded text is never executed as program text.
 .NOTES
 Requires cosign >= v2.6.5. Older cosign versions cannot read the
 --new-bundle-format sigstore bundles published since v0.3.0 and fail with a
@@ -61,19 +61,30 @@ $script:cosignBin = ''
 
 try { Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction Stop } catch { }
 
-# Save-Url is HTTPS-only for the initial URI. RESIDUAL (F-07.2): Invoke-WebRequest
-# follows redirects itself, so a redirect downgrade to plaintext is not refused
-# here — integrity still rests on the SHA-256 + cosign gate before anything is
-# executed. Manual redirect handling with per-hop scheme checks needs a
-# PowerShell 5.1/7-safe implementation verified under pwsh; deferred rather
-# than faked blind (a botched -MaximumRedirection 0 loop would break the
-# legitimate github.com -> CDN redirects every release download relies on).
+# Save-Url is HTTPS-only for the initial URI, and — when curl.exe is
+# available (ships with Windows 10 1803+; feature-detected per call, so
+# PowerShell 5.1 keeps working) — for every redirect too: `--proto-redir
+# =https`, mirroring install.sh, refuses any redirect downgrade to
+# plaintext while still following the legitimate github.com -> CDN hops.
+# RESIDUAL (F-07.2, fallback path only): without curl.exe, Invoke-WebRequest
+# follows redirects itself, so a downgrade is not refused there — integrity
+# still rests on the SHA-256 + cosign gate before anything is executed.
+# Manual redirect handling with per-hop scheme checks needs a PowerShell
+# 5.1/7-safe implementation verified under pwsh; deferred rather than faked
+# blind (a botched -MaximumRedirection 0 loop would break the legitimate
+# github.com -> CDN redirects every release download relies on).
 function Save-Url {
     param([string] $Uri, [string] $Path)
     if (-not $Uri.StartsWith('https://', [System.StringComparison]::Ordinal)) {
         throw "refusing non-HTTPS download: $Uri"
     }
-    Invoke-WebRequest -Uri $Uri -OutFile $Path -UseBasicParsing -TimeoutSec 300
+    $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
+    if ($curl) {
+        & $curl.Source -fsSL --proto-redir '=https' -o $Path $Uri
+        if ($LASTEXITCODE -ne 0) { throw "download failed: $Uri" }
+    } else {
+        Invoke-WebRequest -Uri $Uri -OutFile $Path -UseBasicParsing -TimeoutSec 300
+    }
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw "download failed: $Uri" }
 }
 

@@ -6,9 +6,10 @@ import (
 	"testing"
 )
 
-// H-07: RemoveLocalState deletes a named account's isolated leftovers
-// (session store + .bak/.lock, settings, token file, history/<account>)
-// and never touches the default account's legacy files.
+// H-07/P3-3: RemoveLocalState deletes a removed account's isolated
+// leftovers (session store + .bak/.lock, settings, token file,
+// history/<account>); removing one account never touches another's state,
+// and removing default cleans its flat layout like a named account.
 func TestWave1RemoveLocalStateCleansNamedAccountOnly(t *testing.T) {
 	dir := t.TempDir()
 	hist := filepath.Join(dir, "history")
@@ -64,11 +65,39 @@ func TestWave1RemoveLocalStateCleansNamedAccountOnly(t *testing.T) {
 			t.Errorf("default-account file %q wrongly removed: %v", p, err)
 		}
 	}
-	// Removing the default account is a no-op by contract.
+	// P3-3: removing the default account cleans ITS state exactly like a
+	// named account — sessions/settings/token files and the flat history
+	// files — while named accounts' history subdirectories survive.
 	if err := RemoveLocalState(dir, hist, DefaultName); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, SessionsFileName(DefaultName))); err != nil {
-		t.Errorf("default sessions.json removed: %v", err)
+	for _, p := range []string{
+		filepath.Join(dir, SessionsFileName(DefaultName)),
+		filepath.Join(dir, SettingsFileName(DefaultName)),
+		filepath.Join(dir, TokenFileName(DefaultName)),
+		filepath.Join(hist, "keep.jsonl"),
+	} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Errorf("leftover default-account state %q present (%v)", p, err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(hist, "carol"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	carolHist := filepath.Join(hist, "carol", "keep.jsonl")
+	if err := os.WriteFile(carolHist, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(hist, "flat.jsonl"), []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveLocalState(dir, hist, DefaultName); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(hist, "flat.jsonl")); !os.IsNotExist(err) {
+		t.Errorf("flat default history file still present (%v)", err)
+	}
+	if _, err := os.Stat(carolHist); err != nil {
+		t.Errorf("named account history damaged by default removal: %v", err)
 	}
 }

@@ -32,14 +32,14 @@ func TestGuardBudgetEnforceFailsClosedOnUsageError(t *testing.T) {
 	}
 	mapped := mapError(err)
 	var ee *exitError
-	if !errors.As(mapped, &ee) || ee.code != 1 {
+	if !errors.As(mapped, &ee) || ee.Code != 1 {
 		t.Fatalf("mapped error = %#v, want exit code 1", mapped)
 	}
-	if !strings.Contains(ee.msg, "budget guard: usage unavailable") {
-		t.Fatalf("message = %q, want a clear budget-guard diagnostic", ee.msg)
+	if !strings.Contains(ee.Msg, "budget guard: usage unavailable") {
+		t.Fatalf("message = %q, want a clear budget-guard diagnostic", ee.Msg)
 	}
-	if !strings.Contains(ee.msg, "HTTP 500") || !strings.Contains(ee.msg, "ccu-info") {
-		t.Fatalf("message = %q, want the redacted underlying usage error", ee.msg)
+	if !strings.Contains(ee.Msg, "HTTP 500") || !strings.Contains(ee.Msg, "ccu-info") {
+		t.Fatalf("message = %q, want the redacted underlying usage error", ee.Msg)
 	}
 	for _, r := range h.ctrl.Requests() {
 		if r.Method != http.MethodGet {

@@ -54,10 +54,10 @@ func runWithExtraCommands(t *testing.T, d *app.Deps, stdin string, extra []*cobr
 	mapped := mapError(err)
 	var ee *exitError
 	if errors.As(mapped, &ee) {
-		if ee.msg != "" {
-			fmt.Fprintln(&errOut, ee.msg)
+		if ee.Msg != "" {
+			fmt.Fprintln(&errOut, ee.Msg)
 		}
-		return ee.code, out.String(), errOut.String()
+		return ee.Code, out.String(), errOut.String()
 	}
 	fmt.Fprintln(&errOut, mapped)
 	return 1, out.String(), errOut.String()

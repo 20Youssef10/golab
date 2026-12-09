@@ -1,6 +1,10 @@
 package cli
 
-import "github.com/spf13/cobra"
+import (
+	"github.com/spf13/cobra"
+
+	"github.com/20Youssef10/golab/internal/cli/compatcmd"
+)
 
 // registerCommands is the single registration point. Additional command
 // families can be added by appending a small registerXCommands helper here.
@@ -29,7 +33,7 @@ func registerCommands(root *cobra.Command) {
 	RegisterTier3Commands(root) // tier3: detached runs, jobs/logs, wait, sync --watch
 	// tier6 hunk: honesty tooling command families.
 	RegisterTraceCommands(root)
-	RegisterCompatCommands(root)
+	compatcmd.RegisterCompatCommands(root)
 	RegisterStateCommands(root)
 	RegisterTier1Commands(root)   // Tier 1 spend-safety commands (additive hook).
 	RegisterConfigCommands(root)  // [tier5] config get/set/unset/list/path

@@ -88,11 +88,35 @@ type tieredStore struct {
 	logger  *slog.Logger
 	timeout time.Duration
 
-	probeOnce  sync.Once
-	available  bool
-	probeErr   error // why the probe failed (nil when available); read by ClearToken after probe()
+	probeOnce sync.Once
+	available bool
+	probeErr  error // why the probe failed (nil when available); read by ClearToken after probe()
+	// probeData caches the keyring bytes read by probe() so the first Load
+	// need not re-read the keyring. Every access goes through probeMu:
+	// Load/Save/Delete may run concurrently (oauth2 transport goroutines),
+	// and the cache must never resurrect a superseded or deleted credential
+	// (P3-1). available/probeErr are written only inside probeOnce.Do and
+	// read only after probe() returns, so sync.Once synchronises them.
+	probeMu    sync.Mutex
 	probeData  []byte
 	noticeOnce sync.Once
+}
+
+// takeProbeData returns and clears the probe-cached bytes.
+func (s *tieredStore) takeProbeData() []byte {
+	s.probeMu.Lock()
+	defer s.probeMu.Unlock()
+	data := s.probeData
+	s.probeData = nil
+	return data
+}
+
+// clearProbeData drops the probe-cached bytes so a later Load re-reads the
+// underlying tier instead of resurrecting superseded credential material.
+func (s *tieredStore) clearProbeData() {
+	s.probeMu.Lock()
+	defer s.probeMu.Unlock()
+	s.probeData = nil
 }
 
 // keyringUser returns the account-specific user, falling back to the legacy
@@ -112,7 +136,9 @@ func (s *tieredStore) probe() {
 		switch {
 		case err == nil:
 			s.available = true
+			s.probeMu.Lock()
 			s.probeData = []byte(v)
+			s.probeMu.Unlock()
 		case errors.Is(err, keyring.ErrNotFound):
 			// The backend answered: it is usable, just empty.
 			s.available = true
@@ -147,9 +173,7 @@ func (s *tieredStore) notice(err error) {
 func (s *tieredStore) Load() ([]byte, error) {
 	s.probe()
 	if s.available {
-		if s.probeData != nil {
-			data := s.probeData
-			s.probeData = nil
+		if data := s.takeProbeData(); data != nil {
 			return data, nil
 		}
 		v, err := withStringTimeout(s.timeout, func() (string, error) {
@@ -175,18 +199,25 @@ func (s *tieredStore) Save(data []byte) error {
 			return s.kr.Set(KeyringService, s.keyringUser(), string(data))
 		})
 		if err == nil {
+			// The probe cache still holds the previous credential bytes;
+			// drop them so the next Load returns the value just saved (P3-1).
+			s.clearProbeData()
 			return nil
 		}
 		s.notice(err)
 	}
-	return s.file.Save(data)
+	if err := s.file.Save(data); err != nil {
+		return err
+	}
+	s.clearProbeData()
+	return nil
 }
 
 func (s *tieredStore) Delete() error {
 	s.probe()
 	// Drop probe-cached keyring bytes: a later Load on this store must not
 	// resurrect a deleted credential from the cache (P3-2).
-	s.probeData = nil
+	s.clearProbeData()
 	var firstErr error
 	if s.available {
 		firstErr = withErrorTimeout(s.timeout, func() error {

@@ -44,7 +44,9 @@ golab account list              # names, email (when known), active marker; --js
 golab account show NAME         # non-secret metadata only
 golab account use NAME          # set the active account for subsequent invocations
 golab account remove NAME       # refuse the active account unless explicitly overridden;
-                                # refuse the last remaining account
+                                # refuse the last remaining account; warns about local
+                                # sessions BEFORE clearing the token, and refuses (unless
+                                # --force) when the session store cannot be read
 
 GOLAB_ACCOUNT=work golab sessions        # one-shot override
 golab --account work sessions            # equivalent global flag
@@ -60,34 +62,55 @@ must report that plainly rather than blocking on a TTY that may not exist.
 
 ### Provider and scopes for an account profile
 
-The per-account `Provider` recorded in `accounts.json` is
-authoritative at two moments, and display-only elsewhere — this is the
-implemented increment, not yet full profile-authoritative resolution:
+The per-account `Provider`/`Scopes` recorded in `accounts.json` at `add`
+time are authoritative for later invocations of that profile, with one
+override: a flag **explicitly changed on the command line** wins over the
+stored profile. Resolution order is: explicit factory override
+(clear-by-profile, below) → explicitly changed `--auth`/`--scopes`
+flag → stored profile value → invocation-global environment/default
+(`COLAB_AUTH`/`COLAB_SCOPES`, then `oauth2`/`full`). An env-seeded value
+alone does **not** override a stored profile. In particular, an `adc`
+profile keeps constructing the ADC provider on later invocations even
+when the global default is `oauth2`, and its recorded scope set (mapped
+back to full/minimal) drives sign-in instead of forcing re-consent on
+every run; pass `--auth`/`--scopes` explicitly to override for one
+invocation. The same resolution is used by `app.New` (active profile),
+the per-account factory (sign-in/lookup), `whoami`'s displayed provider
+and the control-plane client's scope set.
 
-- **At `account add`:** the profile records the *effective* provider for
-  that invocation, resolved from the global `--auth` flag / `COLAB_AUTH`
-  (the same resolution every construction path uses). The `add`
-  subcommand's own `--provider` flag defaults to `oauth2`; when explicitly
-  set and different from the effective provider, `add` is refused with a
-  usage error naming both values instead of recording one provider while
-  signing in under another. Sign-in runs under the effective provider, so
-  the human-only banner only claims interactive OAuth consent for
-  `oauth2`.
+- **At `account add`:** the new profile records the effective provider
+  for that invocation, resolved from the global `--auth` flag /
+  `COLAB_AUTH` (a not-yet-existing profile has no stored value to win).
+  The `add` subcommand's own `--provider` flag defaults to `oauth2`;
+  when explicitly set and different from the effective provider, `add`
+  is refused with a usage error naming both values instead of recording
+  one provider while signing in under another. Sign-in runs under the
+  effective provider, so the human-only banner only claims interactive
+  OAuth consent for `oauth2`.
 - **At `account remove`:** the token is cleared by the *removed profile's
   stored* provider (read before the profile is deleted). Removing an
   `oauth2` profile under `--auth=adc` still deletes its
   `oauth_token:<name>` keyring entry and fallback file; an `adc` profile
   clears no per-account token entry at all (below).
-- **Later invocations** still resolve the invocation-global
-  `--auth`/`COLAB_AUTH` for ordinary commands. Making the stored profile
-  authoritative for every later construction is future work; until then,
-  run account commands with the provider the profile was added under.
 
-`Scopes` are likewise recorded at `add` time from that invocation's
-`--scopes`/`COLAB_SCOPES`. Later invocations use their own current scope
-mode; if it differs from the stored token's requested scopes, the token
-policy forces fresh consent rather than silently honouring the profile's
-recorded set.
+`Scopes` are recorded at `add` time from that invocation's
+`--scopes`/`COLAB_SCOPES` (an explicitly changed `--scopes` flag at add
+time is stored, so later non-explicit invocations reproduce it). If an
+explicitly changed scope mode differs from the stored token's requested
+scopes, the token policy forces fresh consent as before.
+
+Account names are unique **case-insensitively**: adding `Alice` when
+`alice` exists (in any casing) is refused, because derived per-account
+files differ only by case and would collide on case-insensitive volumes.
+Lookups remain exact-case against the stored name.
+
+An explicit sessions-file override (`--config` / `COLAB_SESSIONS_FILE`)
+names one shared file, so combining it with a **named** account is
+refused outright — it would silently share that file across accounts
+while settings/history/tokens stay isolated. The `default` account may
+still use an explicit override; `account show` and
+`status --all-accounts` report the store the invocation actually opened
+for the active account.
 
 Two `adc` profiles share the machine's single gcloud identity: ADC
 consent is not per-account, there is no `oauth_token:<name>` entry for an
@@ -130,7 +153,14 @@ Key properties:
    config file. `attach` obtains the token from the authenticated List.
 3. Account removal destroys local credentials for that account; it does **not**
    stop or delete any remote runtime. Run `GOLAB_ACCOUNT=<name> golab stop --all`
-   first if that is intended.
+   first if that is intended. Removal first lists the account's local sessions
+   and warns (before clearing anything) that their remote VMs may be orphaned;
+   if the session store cannot be read (e.g. it is corrupt) removal is refused
+   unless `--force` is given. Removing the `default` account deletes its local
+   state (sessions, settings, fallback token file and flat history files) just
+   like a named account, so a later re-added `default` starts empty; named
+   accounts' history subdirectories are never touched by another account's
+   removal.
 4. Session names are local to an account. The same name can exist in two
    accounts without collision, and the active account always decides which one
    a command addresses.

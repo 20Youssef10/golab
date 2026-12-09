@@ -19,16 +19,21 @@ func HistoryDirFor(base, name string) string {
 // RemoveLocalState deletes a removed account's isolated local state:
 // its session store (+ .bak/.lock siblings), settings file (+ siblings),
 // fallback token file (+ lock) and per-account history directory. It never
-// touches remote (Colab-side) resources and never deletes the default
-// account's legacy files (sessions.json/settings.json/the flat history
-// base), which are shared single-user state. Missing files are not errors;
+// touches remote (Colab-side) resources. Missing files are not errors;
 // the first real removal failure is returned after attempting the rest.
+//
+// The default account is cleaned exactly like a named account (P3-3):
+// sessions.json/settings.json/the fallback token file are removed and the
+// flat history files directly under the history base are deleted, so a
+// later re-added default profile starts empty instead of resurrecting the
+// previous incarnation's sessions (proxy tokens included), settings and
+// history. Named accounts' history/<name>/ subdirectories inside the same
+// base are NOT touched. The registry's last-account guard in Remove is
+// what keeps this from ever running on the sole remaining profile through
+// the CLI.
 func RemoveLocalState(configDir, historyDir, name string) error {
 	if err := ValidateName(name); err != nil {
 		return err
-	}
-	if safeName(name) == DefaultName {
-		return nil
 	}
 	var firstErr error
 	remove := func(p string) {
@@ -48,7 +53,21 @@ func RemoveLocalState(configDir, historyDir, name string) error {
 	remove(token)
 	remove(token + ".lock")
 	if historyDir != "" {
-		if err := os.RemoveAll(filepath.Join(historyDir, name)); err != nil && firstErr == nil {
+		if safeName(name) == DefaultName {
+			// The default account's history is the flat base directory
+			// itself: delete its own files, never the named accounts'
+			// subdirectories sharing the base.
+			entries, err := os.ReadDir(historyDir)
+			if err != nil && !errors.Is(err, os.ErrNotExist) && firstErr == nil {
+				firstErr = err
+			}
+			for _, e := range entries {
+				if e.IsDir() {
+					continue
+				}
+				remove(filepath.Join(historyDir, e.Name()))
+			}
+		} else if err := os.RemoveAll(filepath.Join(historyDir, name)); err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}

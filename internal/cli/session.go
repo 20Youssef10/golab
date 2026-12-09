@@ -481,9 +481,19 @@ func statusAllAccounts(cmd *cobra.Command, d *app.Deps, asJSON bool) error {
 	}
 	views := make([]accountStatusView, 0, len(profiles))
 	for _, p := range profiles {
-		store, err := d.AccountSessionStore(dir, p.Name)
-		if err != nil {
-			return err
+		// P3-4: the invocation-active profile's row must count the store
+		// this invocation actually opened (d.Store) — an explicit
+		// --config override for the default account points elsewhere
+		// than the derived path the factory would rebuild.
+		var store *state.Store
+		var err error
+		if p.Name == currentAccountName(d) && d.Store != nil {
+			store = d.Store
+		} else {
+			store, err = d.AccountSessionStore(dir, p.Name)
+			if err != nil {
+				return err
+			}
 		}
 		sessions, err := store.List()
 		if err != nil {

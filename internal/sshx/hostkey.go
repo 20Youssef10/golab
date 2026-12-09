@@ -51,7 +51,8 @@ func (e *HostKeyMismatchError) Error() string {
 const knownHostsFileName = "known_hosts.json"
 
 // ErrCorruptHostKeyStore means the known-hosts file exists but cannot be
-// parsed — including a zero-length or literal `null` file (B-02). It must
+// parsed — including a zero-length, literal `null` or empty-object `{}` file
+// (B-02, E7/P3-5). It must
 // never be treated as "no pins yet": that would silently reset TOFU trust
 // and pin whatever key is presented next as first-use. Only a missing file
 // means no pins. sshx defines its own sentinel rather than importing
@@ -137,11 +138,21 @@ func (s *expectedHostKeyStore) RecordHost(host, fp string) error {
 // hostIdentity derives the TOFU identity from the proxy URL. Colab proxy URLs
 // are unique per runtime, so a pin is scoped to one runtime rather than to the
 // whole service; this also keeps a user-supplied ProxyURL in its own namespace.
-func hostIdentity(proxyURL string) string {
-	if u, err := url.Parse(proxyURL); err == nil && u.Host != "" {
-		return u.Scheme + "://" + u.Host
+// An unparsable or host-less ProxyURL is an error (E7/P3-5): the previous
+// shared "colab-runtime:22" fallback pin would scope unrelated,
+// misconfigured runtimes to one identity. Fail closed instead — a
+// mismatch is loud, but a shared pin is silent cross-runtime coupling.
+func hostIdentity(proxyURL string) (string, error) {
+	u, err := url.Parse(proxyURL)
+	if err != nil {
+		return "", fmt.Errorf("unparsable proxy URL for host-key identity: %w", err)
 	}
-	return "colab-runtime:22"
+	if u.Host == "" {
+		// The URL itself is never echoed: a tokenised proxy URL must
+		// not be able to smuggle credentials into the error.
+		return "", fmt.Errorf("proxy URL has no host for host-key identity")
+	}
+	return u.Scheme + "://" + u.Host, nil
 }
 
 // tofuHostKeyCallback pins the first key seen for host and rejects any later
@@ -172,9 +183,9 @@ func tofuHostKeyCallback(store HostKeyStore, host string) ssh.HostKeyCallback {
 
 // FileHostKeyStore is a locked, atomically-written host -> fingerprint map in
 // the config dir. A missing file means "no pins yet"; an existing empty,
-// `null` or unparseable file is ErrCorruptHostKeyStore (B-02) — never a
-// silent TOFU reset. No schema migration is involved and unrelated pins are
-// preserved on every write.
+// `null`, `{}` or unparseable file is ErrCorruptHostKeyStore (B-02, E7) —
+// never a silent TOFU reset. No schema migration is involved and unrelated
+// pins are preserved on every write.
 type FileHostKeyStore struct{ path string }
 
 // NewFileHostKeyStore resolves the store path. An explicit path wins (tests);
@@ -233,9 +244,14 @@ func (s *FileHostKeyStore) read() (map[string]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	if trimmed := strings.TrimSpace(string(b)); trimmed == "" || trimmed == "null" {
+	if trimmed := strings.TrimSpace(string(b)); trimmed == "" || trimmed == "null" || trimmed == "{}" {
 		// B-02: an existing but empty/null file is corrupt, never "no pins".
-		return nil, fmt.Errorf("%w: %s: empty or null host-key store file", ErrCorruptHostKeyStore, s.path)
+		// E7/P3-5: a literal `{}` is the same shape one step removed —
+		// an external truncation to an empty object would otherwise
+		// unmarshal to a valid empty map and silently reset TOFU.
+		// The golab write path never emits `{}` (writes happen only
+		// after inserting a pin), so it can only be external damage.
+		return nil, fmt.Errorf("%w: %s: empty host-key store file", ErrCorruptHostKeyStore, s.path)
 	}
 	var out map[string]string
 	if err := json.Unmarshal(b, &out); err != nil {
@@ -243,6 +259,10 @@ func (s *FileHostKeyStore) read() (map[string]string, error) {
 	}
 	if out == nil {
 		out = map[string]string{}
+	} else if len(out) == 0 {
+		// Spaced variants (`{ }`, `{\n}`) that the trimmed check above
+		// missed parse to an empty map — equally corrupt (see above).
+		return nil, fmt.Errorf("%w: %s: empty host-key store file", ErrCorruptHostKeyStore, s.path)
 	}
 	return out, nil
 }

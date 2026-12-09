@@ -18,7 +18,9 @@ func TestMain(m *testing.M) {
 	// agent signers cache (B-11) can dial a real agent during key
 	// resolution tests (observed on macOS CI, where SSH_AUTH_SOCK exists),
 	// and x/crypto/ssh's pipeline readLoop lifecycle belongs to that
-	// library, not to golab. Ignore ONLY that one library function; all
-	// other goroutines are still checked.
+	// library, not to golab. The cache is closable since E3
+	// (sshx.CloseAgentSigners), but the CLI keeps the process-lifetime
+	// default, so this ignore stays. Ignore ONLY that one library
+	// function; all other goroutines are still checked.
 	goleak.VerifyTestMain(m, goleak.IgnoreAnyFunction("golang.org/x/crypto/ssh/agent.(*pipeline).readLoop"))
 }

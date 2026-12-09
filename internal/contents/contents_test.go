@@ -472,6 +472,43 @@ func TestReadStream(t *testing.T) {
 	}
 }
 
+// P3-7: on the dst path the JSON string content is unescaped incrementally
+// (jsonStringStreamReader) instead of being unmarshalled into a second
+// full-size string. Escaped payloads must decode byte-identically to the
+// retained path: base64 with a \u escape, plain text with quote/backslash
+// escapes, and a surrogate pair (U+1F600) in text.
+func TestDecodeModelStreamsEscapedStringContent(t *testing.T) {
+	b64Body := "{\"name\":\"f\",\"type\":\"file\",\"format\":\"base64\",\"content\":\"\\u0061Gk=\"}"
+	var b64Dst bytes.Buffer
+	m, err := decodeModel(newJSONDecoder(strings.NewReader(b64Body)), &b64Dst)
+	if err != nil {
+		t.Fatalf("decodeModel base64-escaped: %v", err)
+	}
+	if b64Dst.String() != "hi" {
+		t.Errorf("base64 stream = %q, want %q", b64Dst.String(), "hi")
+	}
+	if !m.ContentPresent() || len(m.Content) != 0 {
+		t.Errorf("streaming model: present=%v retained=%d bytes, want present with none retained", m.ContentPresent(), len(m.Content))
+	}
+
+	// Text: ab"c\d plus U+1F600 (surrogate pair) written with escapes.
+	textBody := "{\"name\":\"f\",\"type\":\"file\",\"format\":\"text\",\"content\":\"ab\\\"c\\\\d\\uD83D\\uDE00e\"}"
+	var textDst bytes.Buffer
+	if _, err := decodeModel(newJSONDecoder(strings.NewReader(textBody)), &textDst); err != nil {
+		t.Fatalf("decodeModel text-escaped: %v", err)
+	}
+	if want := "ab\"c\\d\U0001F600e"; textDst.String() != want {
+		t.Errorf("text stream = %q, want %q", textDst.String(), want)
+	}
+
+	// An invalid escape on the streaming path is an error, not silent data.
+	badBody := `{"name":"f","type":"file","format":"text","content":"a\xb"}`
+	var badDst bytes.Buffer
+	if _, err := decodeModel(newJSONDecoder(strings.NewReader(badBody)), &badDst); err == nil {
+		t.Errorf("invalid escape decoded without error (dst=%q)", badDst.String())
+	}
+}
+
 // TestPathEncoding guards doc 02 §3.8 path handling: strip outer slashes,
 // percent-encode each segment, keep internal '/' characters.
 func TestPathEncoding(t *testing.T) {

@@ -105,6 +105,23 @@ func (m *ScopeMode) Set(s string) error {
 // Type implements pflag.Value.
 func (m ScopeMode) Type() string { return "string" }
 
+// ScopeModeFromScopes maps a stored scope set back to its mode by set
+// comparison (order-insensitive): the minimal set yields ScopeModeMinimal,
+// anything else — including the full set, an empty slice and unrecognised
+// recorded sets — yields ScopeModeFull, the compatibility default. It is the
+// inverse of ScopeMode.Scopes for the two sets this package can record, and
+// exists so a stored account profile's Scopes can drive later invocations
+// (P2-1 completion).
+func ScopeModeFromScopes(scopes []string) ScopeMode {
+	if len(scopes) == 0 {
+		return ScopeModeFull
+	}
+	if sameScopeSet(scopes, minimalScopes) {
+		return ScopeModeMinimal
+	}
+	return ScopeModeFull
+}
+
 // Scopes returns a copy of the concrete scope set for this mode. The zero
 // value maps to the full set so callers that never set --scopes stay backward
 // compatible. Mutating the result never affects later callers (B-13).

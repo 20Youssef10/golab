@@ -1,7 +1,9 @@
 package state
 
 import (
+	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -56,5 +58,77 @@ func TestWave1DefaultSettingsUpdateURLIsGitHub(t *testing.T) {
 	}
 	if u != "" && !strings.Contains(u, "github.com/20Youssef10/golab") && !strings.Contains(u, "api.github.com/repos/20Youssef10/golab") {
 		t.Fatalf("default UpdateURL = %q; want GitHub releases endpoint for this repo (or empty)", u)
+	}
+}
+
+// 2026-12-09-remaining (update_url bug): a persisted settings.json written
+// by the Python CLI (shared config dir) still carries its PyPI update_url.
+// loadLocked must migrate the known legacy value(s) — https, http and
+// trailing-slash variants, scheme/host case-insensitively — to the golab
+// default in memory, persist the migration on the next Update, and leave
+// custom URLs (including other PyPI-looking paths) untouched. A missing
+// file still yields the defaults unchanged.
+func TestWave1LegacyPyPIUpdateURLMigratedOnLoad(t *testing.T) {
+	loadWithURL := func(t *testing.T, updateURL string) Settings {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "settings.json")
+		body := fmt.Sprintf(`{"update_url": %q, "enable_update_check": true}`, updateURL)
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got, err := newSettingsStoreOn(t, path).Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+
+	for _, legacy := range []string{
+		"https://pypi.org/pypi/google-colab-cli/json",
+		"http://pypi.org/pypi/google-colab-cli/json",
+		"https://pypi.org/pypi/google-colab-cli/json/",
+		"HTTPS://PYPI.ORG/pypi/google-colab-cli/json",
+	} {
+		if got := loadWithURL(t, legacy); got.UpdateURL != DefaultSettings().UpdateURL {
+			t.Errorf("legacy %q loaded as %q; want golab default %q", legacy, got.UpdateURL, DefaultSettings().UpdateURL)
+		}
+	}
+
+	for _, custom := range []string{
+		"https://example.com/releases/latest",
+		"https://pypi.org/pypi/some-other-package/json",
+		"https://github.com/20Youssef10/golab/releases/latest",
+	} {
+		if got := loadWithURL(t, custom); got.UpdateURL != custom {
+			t.Errorf("custom %q loaded as %q; want preserved", custom, got.UpdateURL)
+		}
+	}
+
+	// The migration is in-memory on load and persists on the next write.
+	path := filepath.Join(t.TempDir(), "settings.json")
+	body := `{"update_url": "https://pypi.org/pypi/google-colab-cli/json", "enable_update_check": true}`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := newSettingsStoreOn(t, path)
+	if err := s.Update(func(st *Settings) { st.DefaultSession = "s1" }); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), DefaultSettings().UpdateURL) || strings.Contains(string(b), "pypi") {
+		t.Fatalf("migration not persisted on Update: %s", b)
+	}
+
+	// A missing file still yields the defaults unchanged.
+	missing := newSettingsStoreOn(t, filepath.Join(t.TempDir(), "settings.json"))
+	got, err := missing.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.UpdateURL != DefaultSettings().UpdateURL || !got.EnableUpdateCheck {
+		t.Fatalf("missing-file defaults changed: %+v", got)
 	}
 }

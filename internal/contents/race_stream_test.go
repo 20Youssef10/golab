@@ -61,9 +61,11 @@ func TestRefreshTokenConcurrentWithSends(t *testing.T) {
 }
 
 // H-10 (AUDIT-05): DownloadDir must stream file content to disk (mirroring
-// ReadStream) instead of decoding whole files into RAM. Externally this is
-// a correctness guard over a multi-megabyte binary payload: the bytes on
-// disk must match exactly, including NULs and non-UTF-8 octets.
+// ReadStream) instead of retaining whole decoded files in RAM (the encoded
+// JSON payload is briefly decoder-retained; see decodeModel, P3-7).
+// Externally this is a correctness guard over a multi-megabyte binary
+// payload: the bytes on disk must match exactly, including NULs and
+// non-UTF-8 octets.
 func TestDownloadDirStreamsLargeFile(t *testing.T) {
 	srv := newTreeFake(t)
 	srv.setDir("content/proj", map[string]any{"name": "big.bin", "type": "file"})

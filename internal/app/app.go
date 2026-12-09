@@ -15,6 +15,7 @@ import (
 	"regexp"
 	goruntime "runtime"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -44,10 +45,23 @@ type Config struct {
 	LogToStderr           bool
 	Debug                 bool
 	AuthProvider          auth.AuthProvider
+	// AuthProviderExplicit records that --auth was actually changed on this
+	// invocation's command line (set by root from the flag's Changed state).
+	// Resolution order for a profile's provider is: an explicit factory
+	// override (clear-by-profile), then this explicit flag, then the stored
+	// profile Provider, then the invocation-global AuthProvider value
+	// (COLAB_AUTH env or the oauth2 default). Env-seeded values alone do
+	// NOT override a stored profile (P2-1 completion).
+	AuthProviderExplicit bool
 	// Scopes selects full (default, upstream-compatible, drivemount-capable)
 	// or minimal (no cloud-platform/drive.file, so Drive mount is impossible).
 	// The zero value means full.
 	Scopes auth.ScopeMode
+	// ScopesExplicit is the --scopes counterpart of AuthProviderExplicit:
+	// an explicitly changed --scopes flag wins over the stored profile's
+	// recorded scope set; otherwise the profile's set (mapped back to a
+	// mode) wins over the COLAB_SCOPES env/default value.
+	ScopesExplicit bool
 	// UsePublicAPI nil means "read from settings.json".
 	UsePublicAPI *bool
 	// ColabDomain/PublicAPI are normally empty (production defaults). They are
@@ -155,10 +169,22 @@ func New(ctx context.Context, cfg Config) (*Deps, error) {
 	if err := account.ValidateName(requested); err != nil {
 		return nil, fmt.Errorf("app: invalid account: %w", err)
 	}
-	if _, err := registry.Get(requested); err != nil {
+	profile, err := registry.Get(requested)
+	if err != nil {
 		return nil, fmt.Errorf("app: %w %q", err, requested)
 	}
 	cfg.Account = requested
+
+	// P3-4: an explicit sessions override (--config, mapped to
+	// cfg.SessionsFile by root, or COLAB_SESSIONS_FILE) names ONE shared
+	// file. Combining it with a named account would silently share that
+	// file across accounts while settings/history/tokens stay isolated —
+	// a composite nobody configured deliberately. Refuse it loudly; the
+	// default account may still use an explicit override.
+	if requested != account.DefaultName &&
+		(cfg.SessionsFile != "" || strings.TrimSpace(os.Getenv("COLAB_SESSIONS_FILE")) != "") {
+		return nil, fmt.Errorf("app: a sessions file override (--config / COLAB_SESSIONS_FILE) cannot be combined with named account %q: it would share one sessions file across accounts. Unset the override, or use --account %s", requested, account.DefaultName)
+	}
 
 	// The default account keeps sessions.json (and any --config override).
 	// Named accounts get their own derived store in the same config dir.
@@ -206,9 +232,16 @@ func New(ctx context.Context, cfg Config) (*Deps, error) {
 	if requested != account.DefaultName {
 		authDir = cfgDir
 	}
+	// P2-1 completion: the active profile's recorded Provider/Scopes are
+	// authoritative for this invocation unless the corresponding flag was
+	// explicitly changed. cfg.AuthProvider/cfg.Scopes keep the invocation-
+	// global (flag/env/default) values so creating a NEW profile can still
+	// fall back to them; the per-profile effective values are resolved by
+	// the same helper the factories use (resolveEffectiveAuth).
+	effProvider, effScopes := resolveEffectiveAuth(cfg, &profile, "")
 	authProvider, err := auth.New(auth.Config{
-		Provider:              cfg.AuthProvider,
-		ScopeMode:             cfg.Scopes,
+		Provider:              effProvider,
+		ScopeMode:             effScopes,
 		ClientOAuthConfigPath: cfg.ClientOAuthConfigPath,
 		ConfigDir:             authDir,
 		KeyringUser:           account.KeyringUser(requested),
@@ -276,39 +309,122 @@ func (d *Deps) SetStreams(in io.Reader, out, errOut io.Writer) {
 	}
 }
 
+// resolveEffectiveAuth is the single resolution helper for provider and
+// scope mode (P2-1 completion). Precedence, highest first:
+//
+//   - provider: the explicit override argument (clear-by-profile), then an
+//     explicitly changed --auth flag (cfg.AuthProviderExplicit), then the
+//     stored profile Provider, then the invocation-global cfg.AuthProvider
+//     (COLAB_AUTH env / oauth2 default).
+//   - scopes: an explicitly changed --scopes flag (cfg.ScopesExplicit),
+//     then the stored profile's recorded scope set mapped back to a mode,
+//     then the invocation-global cfg.Scopes (COLAB_SCOPES env / full).
+//
+// An unparsable stored provider is ignored (falls back to the global), so a
+// hand-edited registry can never silently break sign-in construction; the
+// override and the global values are validated by auth.New as before. A nil
+// profile (unknown/unrecorded account, or no registry available) resolves
+// purely from the invocation globals.
+func resolveEffectiveAuth(cfg Config, profile *account.Profile, override auth.AuthProvider) (auth.AuthProvider, auth.ScopeMode) {
+	provider := cfg.AuthProvider
+	if provider == "" {
+		provider = auth.DefaultAuthProvider
+	}
+	if profile != nil && !cfg.AuthProviderExplicit && strings.TrimSpace(profile.Provider) != "" {
+		if parsed, err := auth.ParseAuthProvider(profile.Provider); err == nil {
+			provider = parsed
+		}
+	}
+	if override != "" {
+		provider = override
+	}
+	scopeMode := cfg.Scopes
+	if !cfg.ScopesExplicit && profile != nil && len(profile.Scopes) > 0 {
+		scopeMode = auth.ScopeModeFromScopes(profile.Scopes)
+	}
+	return provider, scopeMode
+}
+
+// profileFor returns the stored profile for name from this Deps' registry,
+// or nil when no registry is available or the profile cannot be read. It is
+// a best-effort lookup for resolution: a missing profile simply falls back
+// to the invocation-global values.
+func (d *Deps) profileFor(name string) *account.Profile {
+	if d == nil || strings.TrimSpace(name) == "" {
+		return nil
+	}
+	if d.Accounts != nil {
+		if p, err := d.Accounts.Get(name); err == nil {
+			return &p
+		}
+		return nil
+	}
+	if d.ConfigDir != "" {
+		return profileForInDir(d.ConfigDir, name)
+	}
+	return nil
+}
+
+// profileForInDir reads name's profile from the registry file in dir. The
+// factory passes its configDir argument explicitly because injected Deps
+// may carry neither a registry nor a ConfigDir.
+func profileForInDir(dir, name string) *account.Profile {
+	reg, err := account.New(filepath.Join(dir, account.FileName))
+	if err != nil {
+		return nil
+	}
+	p, err := reg.Get(name)
+	if err != nil {
+		return nil
+	}
+	return &p
+}
+
+// EffectiveAuthProvider resolves the provider in effect for the named
+// profile on this invocation (see resolveEffectiveAuth). Callers that only
+// display or branch on the provider (whoami, prerequisite notes) use it
+// instead of the invocation-global Config value.
+func (d *Deps) EffectiveAuthProvider(name string) auth.AuthProvider {
+	provider, _ := resolveEffectiveAuth(d.Config, d.profileFor(name), "")
+	return provider
+}
+
+// EffectiveScopeMode resolves the scope mode in effect for the named
+// profile on this invocation (see resolveEffectiveAuth).
+func (d *Deps) EffectiveScopeMode(name string) auth.ScopeMode {
+	_, scopeMode := resolveEffectiveAuth(d.Config, d.profileFor(name), "")
+	return scopeMode
+}
+
 // NewAuthProvider builds the auth provider for one named account profile
 // (B-09). It is the single construction site for per-account providers used
 // by account sign-in and lookup, so future wiring changes in New (streams,
 // isolation) reach those paths too. configDir is the resolved config
 // directory and name the account profile; the provider's streams and logger
 // follow this Deps, exactly as the two former cli call sites constructed it.
+// The stored profile's Provider/Scopes are authoritative unless the
+// corresponding flag was explicitly changed (resolveEffectiveAuth).
 func (d *Deps) NewAuthProvider(configDir, name string) (auth.Provider, error) {
 	return d.NewAuthProviderForProfile(configDir, name, "")
 }
 
 // NewAuthProviderForProfile is NewAuthProvider with an explicit provider
 // override for one named account profile. A non-empty profileProvider
-// wins over the invocation-global d.Config.AuthProvider; an empty one
-// falls back to the global, exactly as NewAuthProvider always behaved.
-//
-// P2-1 boundary (interim increment): the override exists for
-// clear-by-profile — removing an oauth2 profile must clear its
-// oauth_token:<name> entry even when this invocation runs under --auth=adc,
-// and removing an adc profile must clear no per-account entry. The stored
-// profile Provider is authoritative at account-add time (conflicting
-// explicit --provider values are refused there) and at clear time (this
-// override). It is NOT yet authoritative for later invocations: ordinary
-// command construction in New and NewAuthProvider still resolves the
-// invocation-global --auth/COLAB_AUTH, and full profile-authoritative
-// resolution is deliberately out of scope here.
+// wins over every other source — it exists for clear-by-profile: removing
+// an oauth2 profile must clear its oauth_token:<name> entry even when this
+// invocation runs under --auth=adc, and removing an adc profile must clear
+// no per-account entry. An empty override resolves via
+// resolveEffectiveAuth: explicit --auth flag, then the stored profile
+// Provider, then the invocation-global value.
 func (d *Deps) NewAuthProviderForProfile(configDir, name string, profileProvider auth.AuthProvider) (auth.Provider, error) {
-	provider := profileProvider
-	if provider == "" {
-		provider = d.Config.AuthProvider
+	profile := d.profileFor(name)
+	if profile == nil && profileProvider == "" {
+		profile = profileForInDir(configDir, name)
 	}
+	provider, scopeMode := resolveEffectiveAuth(d.Config, profile, profileProvider)
 	return auth.New(auth.Config{
 		Provider:              provider,
-		ScopeMode:             d.Config.Scopes,
+		ScopeMode:             scopeMode,
 		ClientOAuthConfigPath: d.Config.ClientOAuthConfigPath,
 		ConfigDir:             configDir,
 		KeyringUser:           account.KeyringUser(name),
@@ -337,7 +453,10 @@ func (d *Deps) ColabClient(ctx context.Context) (colabapi.Client, error) {
 	}
 	// The scope mode is resolved once here and handed to the provider; nil
 	// (zero-value Config.Scopes) resolves to the full set for compatibility.
-	httpClient, err := d.Auth.HTTPClient(ctx, d.Config.Scopes.Scopes())
+	// The ACTIVE profile's effective mode wins over the invocation-global
+	// value unless --scopes was explicitly changed (P2-1 completion); for
+	// injected Deps without a registry this is exactly Config.Scopes.
+	httpClient, err := d.Auth.HTTPClient(ctx, d.EffectiveScopeMode(d.Account).Scopes())
 	if err != nil {
 		return nil, err
 	}

@@ -17,34 +17,31 @@ import (
 	"github.com/20Youssef10/golab/internal/agentout"
 	"github.com/20Youssef10/golab/internal/app"
 	"github.com/20Youssef10/golab/internal/auth"
+	"github.com/20Youssef10/golab/internal/cli/shared"
 	"github.com/20Youssef10/golab/internal/platform"
 	"github.com/20Youssef10/golab/internal/state"
 	"github.com/20Youssef10/golab/internal/update"
 )
 
-type depsContextKey struct{}
 type outputWriterKey struct{}
 type outputFormatKey struct{}
 type updateJoinKey struct{}
 
 // WithDeps injects a pre-built dependency graph. It is intended for tests and
-// for embedding golab's CLI inside another program.
+// for embedding golab's CLI inside another program. The deps context key and
+// accessors live in the shared leaf (internal/cli/shared, B-12 step 2) — one
+// key, moved not duplicated — and these wrappers keep cli call sites unchanged.
 func WithDeps(ctx context.Context, d *app.Deps) context.Context {
-	return context.WithValue(ctx, depsContextKey{}, d)
+	return shared.WithDeps(ctx, d)
 }
 
 func depsFromContext(ctx context.Context) (*app.Deps, bool) {
-	d, ok := ctx.Value(depsContextKey{}).(*app.Deps)
-	return d, ok
+	return shared.DepsFromContext(ctx)
 }
 
 // depsOf is called from RunE only after PersistentPreRunE has installed deps.
 func depsOf(cmd *cobra.Command) *app.Deps {
-	d, ok := depsFromContext(cmd.Context())
-	if !ok || d == nil {
-		panic("cli: dependency graph missing from command context")
-	}
-	return d
+	return shared.DepsOf(cmd)
 }
 
 func nowUTC() time.Time { return time.Now().UTC() }
@@ -118,9 +115,15 @@ func NewRootCommand(in io.Reader, out, errOut io.Writer) *cobra.Command {
 					LogToStderr:           opts.logToStderr,
 					Debug:                 opts.debug,
 					AuthProvider:          provider,
-					Scopes:                scopeMode,
-					UsePublicAPI:          &usePublic,
-					Account:               opts.account,
+					// P2-1 completion: only a flag actually changed on this
+					// command line outranks the stored profile. The env-seeded
+					// defaults in opts must not — they are the fallback the
+					// profile resolution in app.New/factories consults last.
+					AuthProviderExplicit: flagChanged(cmd, "auth"),
+					Scopes:               scopeMode,
+					ScopesExplicit:       flagChanged(cmd, "scopes"),
+					UsePublicAPI:         &usePublic,
+					Account:              opts.account,
 				}
 				// In structured mode stdout is a machine-readable stream. The
 				// interactive OAuth code prompt must go to stderr or it
@@ -158,7 +161,7 @@ func NewRootCommand(in io.Reader, out, errOut io.Writer) *cobra.Command {
 				}
 			}
 			d.SetStreams(cmd.InOrStdin(), outWriter, cmd.ErrOrStderr())
-			ctx := context.WithValue(cmd.Context(), depsContextKey{}, d)
+			ctx := shared.WithDeps(cmd.Context(), d)
 			// Record the requested format even on the pass-through path
 			// below: with raw stdout the writer alone no longer says
 			// whether --output json was asked for, and exec/run --json
@@ -369,10 +372,10 @@ func execute(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 		fmt.Fprintln(errOut, mapped)
 		return 1
 	}
-	if ee.msg != "" {
-		fmt.Fprintln(errOut, ee.msg)
+	if ee.Msg != "" {
+		fmt.Fprintln(errOut, ee.Msg)
 	}
-	return ee.code
+	return ee.Code
 }
 
 func asExitError(err error, target **exitError) bool {
@@ -421,11 +424,35 @@ func autoUpdateNotice(ctx context.Context, d *app.Deps, cmd *cobra.Command) func
 // noTTLEnforcementAnnotation marks commands that must never trigger the
 // root-level session-expiry enforcement. It is command metadata rather than a
 // hand-maintained name list: the annotation lives next to the command and is
-// visible to anyone reading its constructor.
-const noTTLEnforcementAnnotation = "golab:no-ttl-enforcement"
+// visible to anyone reading its constructor. The constant and predicate live
+// in the shared leaf (internal/cli/shared, B-12 step 1); these aliases keep
+// cli call sites unchanged and the string single-sourced.
+const noTTLEnforcementAnnotation = shared.NoTTLEnforcementAnnotation
 
 func suppressed(cmd *cobra.Command) bool {
-	return cmd != nil && cmd.Annotations[noTTLEnforcementAnnotation] == "true"
+	return shared.Suppressed(cmd)
+}
+
+// flagChanged reports whether a persistent flag was explicitly set on this
+// invocation's command line (as opposed to carrying its env-seeded or
+// compiled default). It checks the invoked command's merged/inherited flag
+// sets and, as a last resort, the root's persistent set.
+func flagChanged(cmd *cobra.Command, name string) bool {
+	if cmd == nil {
+		return false
+	}
+	if f := cmd.Flags().Lookup(name); f != nil && f.Changed {
+		return true
+	}
+	if f := cmd.InheritedFlags().Lookup(name); f != nil && f.Changed {
+		return true
+	}
+	if root := cmd.Root(); root != nil {
+		if f := root.PersistentFlags().Lookup(name); f != nil && f.Changed {
+			return true
+		}
+	}
+	return false
 }
 
 // resolvePublicAPI honours an explicit flag over the COLAB_CLI_PUBLIC_API

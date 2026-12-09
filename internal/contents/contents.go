@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/20Youssef10/golab/internal/logx"
 )
@@ -767,6 +768,17 @@ func newJSONDecoder(r io.Reader) *json.Decoder {
 
 // decodeModel consumes one JSON object from dec. When dst is non-nil, decoded
 // content is written there instead of being retained in Model.Content.
+//
+// Memory profile on the dst path (P3-7): string content streams through a
+// JSON unescaper into the base64 decoder / dst without materialising the
+// decoded string a second time (see applyStringContentStream). Residual
+// retention, honestly: the stdlib decoder still retains the whole encoded
+// JSON string in rawContent (~4/3x the decoded size) until applyContent
+// runs, and directory/JSON content is still fully materialised. A true
+// zero-retention token stream would need a hand-written JSON scanner
+// (the content field may precede "format" in key order, so its encoding
+// is not known until the object closes); that refactor is disproportionate
+// to the remaining ~1.33x transient.
 func decodeModel(dec *json.Decoder, dst io.Writer) (*Model, error) {
 	tok, err := dec.Token()
 	if err != nil {
@@ -855,6 +867,12 @@ func (m *Model) applyContent(raw json.RawMessage, dst io.Writer) error {
 		m.Entries = entries
 		return nil
 	case '"':
+		if dst != nil {
+			// Stream without a second full string copy (P3-7): raw still
+			// references the decoder-retained encoded bytes, which are
+			// unescaped incrementally straight into dst.
+			return m.applyStringContentStream(raw, dst)
+		}
 		var s string
 		if err := json.Unmarshal(raw, &s); err != nil {
 			return err
@@ -866,6 +884,153 @@ func (m *Model) applyContent(raw json.RawMessage, dst io.Writer) error {
 	}
 }
 
+// applyStringContentStream handles a JSON string content value on the
+// dst != nil path: the bytes between the quotes are unescaped
+// incrementally (see jsonStringStreamReader) and fed to dst — through the
+// base64 decoder when Format is "base64" — so the decoded string is never
+// materialised as a second full-size copy (P3-7). Output bytes are
+// identical to applyStringContent for every valid JSON string. A malformed
+// escape surfaces as an error part-way through the copy; callers on this
+// path write to a temp file they discard on error (DownloadDir) or stream
+// to a caller writer that receives the same error (ReadStream).
+func (m *Model) applyStringContentStream(raw json.RawMessage, dst io.Writer) error {
+	if len(raw) < 2 || raw[0] != '"' {
+		return errors.New("contents: malformed string content")
+	}
+	r := &jsonStringStreamReader{in: raw[1 : len(raw)-1]}
+	if m.Format == "base64" {
+		_, err := io.Copy(dst, base64.NewDecoder(base64.StdEncoding, r))
+		return err
+	}
+	_, err := io.Copy(dst, r)
+	return err
+}
+
+// jsonStringStreamReader unescapes the inner bytes of a JSON string
+// (quotes already stripped) incrementally, so a large string value can be
+// consumed without first unmarshalling it into a separate full-size
+// string. Runs of literal bytes are handed out zero-copy (they reference
+// the decoder-retained raw bytes, which outlive the copy); escapes are
+// decoded one at a time, with \uXXXX surrogate pairs combined and lone
+// surrogates replaced by U+FFFD, matching encoding/json.
+type jsonStringStreamReader struct {
+	in      []byte
+	i       int
+	pending []byte
+	off     int
+	buf     [utf8.UTFMax]byte
+}
+
+func (r *jsonStringStreamReader) Read(p []byte) (int, error) {
+	for r.off >= len(r.pending) {
+		if err := r.next(); err != nil {
+			return 0, err
+		}
+	}
+	n := copy(p, r.pending[r.off:])
+	r.off += n
+	return n, nil
+}
+
+// next loads the next literal run or decoded escape into pending. It
+// returns io.EOF at end of input.
+func (r *jsonStringStreamReader) next() error {
+	r.off = 0
+	r.pending = nil
+	if r.i >= len(r.in) {
+		return io.EOF
+	}
+	if r.in[r.i] != '\\' {
+		if j := bytes.IndexByte(r.in[r.i:], '\\'); j >= 0 {
+			r.pending = r.in[r.i : r.i+j]
+			r.i += j
+		} else {
+			r.pending = r.in[r.i:]
+			r.i = len(r.in)
+		}
+		return nil
+	}
+	if r.i+1 >= len(r.in) {
+		return errors.New("contents: truncated escape in JSON string content")
+	}
+	switch esc := r.in[r.i+1]; esc {
+	case '"', '\\', '/':
+		r.buf[0] = esc
+		r.pending = r.buf[:1]
+		r.i += 2
+	case 'b':
+		r.buf[0] = '\b'
+		r.pending = r.buf[:1]
+		r.i += 2
+	case 'f':
+		r.buf[0] = '\f'
+		r.pending = r.buf[:1]
+		r.i += 2
+	case 'n':
+		r.buf[0] = '\n'
+		r.pending = r.buf[:1]
+		r.i += 2
+	case 'r':
+		r.buf[0] = '\r'
+		r.pending = r.buf[:1]
+		r.i += 2
+	case 't':
+		r.buf[0] = '\t'
+		r.pending = r.buf[:1]
+		r.i += 2
+	case 'u':
+		cp, n, err := r.decodeUnicodeEscape(r.i)
+		if err != nil {
+			return err
+		}
+		r.i += n
+		// Combine a surrogate pair when the next escape supplies the
+		// low half; lone surrogates become U+FFFD (encoding/json parity).
+		if cp >= 0xD800 && cp <= 0xDBFF {
+			if lo, n2, err2 := r.decodeUnicodeEscape(r.i); err2 == nil && lo >= 0xDC00 && lo <= 0xDFFF {
+				r.i += n2
+				cp = 0x10000 + (cp-0xD800)<<10 + (lo - 0xDC00)
+			} else {
+				cp = utf8.RuneError
+			}
+		} else if cp >= 0xDC00 && cp <= 0xDFFF {
+			cp = utf8.RuneError
+		}
+		bn := utf8.EncodeRune(r.buf[:], rune(cp))
+		r.pending = r.buf[:bn]
+	default:
+		return fmt.Errorf("contents: invalid escape \\%c in JSON string content", esc)
+	}
+	return nil
+}
+
+// decodeUnicodeEscape decodes the \uXXXX escape starting at r.in[pos]
+// (which must point at the backslash). It returns the code point and the
+// number of input bytes consumed (6).
+func (r *jsonStringStreamReader) decodeUnicodeEscape(pos int) (uint32, int, error) {
+	if pos+6 > len(r.in) || r.in[pos] != '\\' || r.in[pos+1] != 'u' {
+		return 0, 0, errors.New("contents: truncated \\u escape in JSON string content")
+	}
+	var cp uint32
+	for _, c := range r.in[pos+2 : pos+6] {
+		cp <<= 4
+		switch {
+		case '0' <= c && c <= '9':
+			cp |= uint32(c - '0')
+		case 'a' <= c && c <= 'f':
+			cp |= uint32(c-'a') + 10
+		case 'A' <= c && c <= 'F':
+			cp |= uint32(c-'A') + 10
+		default:
+			return 0, 0, fmt.Errorf("contents: invalid \\u escape in JSON string content")
+		}
+	}
+	return cp, 6, nil
+}
+
+// applyStringContent is the retained-content path (dst == nil): s is
+// already the fully unmarshalled string. The dst != nil path goes through
+// applyStringContentStream instead (P3-7).
 func (m *Model) applyStringContent(s string, dst io.Writer) error {
 	if m.Format == "base64" {
 		decoder := base64.NewDecoder(base64.StdEncoding, strings.NewReader(s))

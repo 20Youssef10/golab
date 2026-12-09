@@ -312,6 +312,64 @@ func TestTieredStoreDeleteClearsCachedProbeData(t *testing.T) {
 	}
 }
 
+// P3-1 regression: Save must invalidate probe-cached bytes, or a later
+// Load on the same store returns the stale pre-Save credential. (The CLI
+// path always Loads before saving; embedders that Save-then-Load hit this.)
+func TestTieredStoreSaveClearsCachedProbeData(t *testing.T) {
+	kr := &memKeyring{data: map[string]string{}}
+	_ = kr.Set(KeyringService, KeyringUser, `{"refresh_token":"A"}`)
+	st, _ := newTestTieredStore(t, kr, io.Discard)
+	st.probe()
+	if len(st.probeData) == 0 {
+		t.Fatal("setup: probe did not cache keyring bytes")
+	}
+	if err := st.Save([]byte(`{"refresh_token":"B"}`)); err != nil {
+		t.Fatal(err)
+	}
+	data, err := st.Load()
+	if err != nil {
+		t.Fatalf("Load after Save: %v", err)
+	}
+	if string(data) != `{"refresh_token":"B"}` {
+		t.Fatalf("Load after Save = %q, want the just-saved credential (stale probe cache resurrected)", data)
+	}
+}
+
+// P3-1: probeData access is mutex-guarded, so concurrent Load/Save/Delete
+// from the oauth2 transport goroutines is race-free and converges on the
+// last Save. Run under -race in CI (make check).
+func TestTieredStoreConcurrentSaveLoadDelete(t *testing.T) {
+	kr := &memKeyring{data: map[string]string{}}
+	_ = kr.Set(KeyringService, KeyringUser, `{"refresh_token":"seed"}`)
+	st, _ := newTestTieredStore(t, kr, io.Discard)
+	var wg sync.WaitGroup
+	for g := 0; g < 4; g++ {
+		wg.Add(1)
+		go func(n int) {
+			defer wg.Done()
+			for i := 0; i < 25; i++ {
+				_ = st.Save([]byte(fmt.Sprintf(`{"refresh_token":"v%d-%d"}`, n, i)))
+				_, _ = st.Load()
+				if i%5 == 0 {
+					_ = st.Delete()
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
+	const final = `{"refresh_token":"final"}`
+	if err := st.Save([]byte(final)); err != nil {
+		t.Fatal(err)
+	}
+	data, err := st.Load()
+	if err != nil {
+		t.Fatalf("Load after concurrent churn: %v", err)
+	}
+	if string(data) != final {
+		t.Fatalf("Load = %q, want %q", data, final)
+	}
+}
+
 // A symlinked token file must be refused (§4.10): following it would let a
 // planted link redirect the token read to attacker-controlled content.
 func TestFileStoreLoadRejectsSymlink(t *testing.T) {

@@ -149,7 +149,7 @@ func TestResolveSecretValueTiers(t *testing.T) {
 			t.Fatal("expected error")
 		}
 		var ee *exitError
-		if !errors.As(err, &ee) || ee.code != 2 {
+		if !errors.As(err, &ee) || ee.Code != 2 {
 			t.Fatalf("error = %v (%T), want exit 2", err, err)
 		}
 		if strings.Contains(err.Error(), "GOLAB_TEST_SECRET_MISSING=") {
@@ -174,7 +174,7 @@ func TestResolveSecretValueRefusesReservedNames(t *testing.T) {
 			t.Fatal("expected reserved credential name to be refused")
 		}
 		var ee *exitError
-		if !errors.As(err, &ee) || ee.code != 2 {
+		if !errors.As(err, &ee) || ee.Code != 2 {
 			t.Fatalf("error = %v (%T), want exit 2", err, err)
 		}
 		if kr.gets != 0 {
@@ -193,6 +193,12 @@ func TestResolveSecretValueRefusesReservedNames(t *testing.T) {
 			strings.ToUpper(auth.KeyringUser),
 			auth.LegacyTokenFileName,
 			auth.OAuthTokenFileName,
+			// P3-8: named-account credential identifiers (keyring user
+			// "oauth_token:<name>", env-shaped and token-file spellings)
+			// are inside the reserved oauth_token prefix namespace.
+			"oauth_token_alice",
+			"OAUTH_TOKEN:ALICE",
+			"oauth_token_alice.json",
 		} {
 			t.Run(name, func(t *testing.T) {
 				os.Unsetenv(name)
@@ -201,7 +207,7 @@ func TestResolveSecretValueRefusesReservedNames(t *testing.T) {
 				}}
 				_, err := resolveSecretValue(secretKeyringContext(kr), name)
 				var ee *exitError
-				if !errors.As(err, &ee) || ee.code != 2 {
+				if !errors.As(err, &ee) || ee.Code != 2 {
 					t.Fatalf("error = %v (%T), want exit 2", err, err)
 				}
 				if kr.gets != 0 {
@@ -230,6 +236,25 @@ func TestResolveSecretValueRefusesReservedNames(t *testing.T) {
 			t.Fatalf("keyring read %d times, want 1", kr.gets)
 		}
 	})
+}
+
+// P3-8: the reserved namespace is the oauth_token prefix (case-insensitive),
+// covering named-account keyring users and token file names; a name that
+// merely contains the segment later is not reserved.
+func TestIsReservedSecretNameNamedAccountVariants(t *testing.T) {
+	for _, name := range []string{
+		"oauth_token", "OAUTH_TOKEN", "oauth_token:alice", "OAUTH_TOKEN:ALICE",
+		"oauth_token_alice", "oauth_token_alice.json", "token.json", "oauth_token.json",
+	} {
+		if !isReservedSecretName(name) {
+			t.Errorf("isReservedSecretName(%q) = false, want reserved", name)
+		}
+	}
+	for _, name := range []string{"MY_OAUTH_TOKEN", "GOLAB_TEST_MY_OAUTH_TOKEN", "OAUTH", "TOKEN_ALICE"} {
+		if isReservedSecretName(name) {
+			t.Errorf("isReservedSecretName(%q) = true, want not reserved", name)
+		}
+	}
 }
 
 // exec resolves secrets before attachSession, so a reserved name must exit 2
@@ -317,7 +342,7 @@ func TestParseEnvFileModeAndKeys(t *testing.T) {
 		}
 		_, _, err := parseEnvFile(path)
 		var ee *exitError
-		if !errors.As(err, &ee) || ee.code != 2 {
+		if !errors.As(err, &ee) || ee.Code != 2 {
 			t.Fatalf("error = %v (%T), want exit 2", err, err)
 		}
 		if !strings.Contains(err.Error(), "1BAD") || strings.Contains(err.Error(), "supersecret-value") {

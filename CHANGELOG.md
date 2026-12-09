@@ -106,6 +106,33 @@ on-disk schema or persisted token format (per AGENTS.md).
   redirect-scheme hardening remains a documented residual; integrity
   still rests on the checksum + cosign gate.)
 
+- **Account profiles are authoritative for provider and scopes.** When
+  `--auth`/`--scopes` are not explicitly changed on the command line, the
+  selected account profile's stored provider and scope set win over the
+  invocation-global defaults (explicit flags still override). Removal
+  warnings now precede token clearing and surface store errors, removing
+  `default` cleans its local state, sessions-file overrides are refused
+  for named accounts, case-folded account-name collisions are rejected,
+  and the active-account fallback consults the registry.
+- **Legacy PyPI `update_url` migrates to the golab default on load.** A
+  persisted `https://pypi.org/pypi/google-colab-cli/json` value (shared
+  Python-CLI config dir) is normalised to the golab GitHub releases URL;
+  custom update URLs are untouched.
+- **Windows files are owner-only.** `MakePrivate` now installs a
+  protected DACL with a single owner ACE on Windows instead of silently
+  no-opping, and returns an error rather than succeeding unprotected.
+- **SSH agent signers are bounded and closable; keepalive is opt-in.**
+  The agent cache has a 5-second initial-list bound, close/re-dial
+  lifecycle (`CloseAgentSigners`), and never-reply agents fail fast.
+  `sshx.Config.KeepAliveInterval` (default off, no CLI flag yet) sends
+  `keepalive@openssh.com` probes and closes a wedged session after
+  repeated failures. Host-key mismatch now exits 2 as documented, an
+  empty `{}` host-key store is corrupt, and `install.sh`/`install.ps1`
+  download paths prefer HTTPS-pinned redirects (`curl.exe` when present).
+- **Large downloads retain less memory.** The contents download path
+  stream-decodes string content instead of materialising a second
+  full-size copy (the decoder's own retained buffer remains, documented).
+
 ## [0.6.0] - 2026-12-08
 
 AUDIT-05 Tracks 1–5 wave: single-binary MCP merge, cell-level notebook

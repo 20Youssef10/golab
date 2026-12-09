@@ -132,13 +132,15 @@ func tty(fd uintptr, env string) bool {
 	return isatty.IsTerminal(fd) || isatty.IsCygwinTerminal(fd)
 }
 
-// MakePrivate restricts a file to its owner. On Windows 0600 is a no-op; the
-// file lives in %APPDATA% which is already user-profile ACL restricted.
+// MakePrivate restricts a file to its owner. Unix applies 0600
+// (makePrivateUnix); Windows replaces the DACL with a single owner ACE
+// (makePrivateWindows, F-06) and returns an error rather than ever
+// silently leaving the file unprotected.
 func MakePrivate(p string) error {
 	if runtime.GOOS == "windows" {
-		return nil
+		return makePrivateWindows(p)
 	}
-	return os.Chmod(p, 0o600)
+	return makePrivateUnix(p)
 }
 
 // RemotePath joins VM-side path components with Linux semantics on every host.

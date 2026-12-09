@@ -104,10 +104,12 @@ type Settings struct {
 // GitHub releases API actually queried by internal/update/check.go
 // (api.github.com/repos/<owner>/<repo>/releases/latest); the Python CLI's
 // PyPI URL it replaced is dead for this binary. The field stays in the
-// schema for JSON compatibility: existing settings files carrying the old
-// PyPI value still load, and `config unset update_url` restores this
-// default. The pinned updater never fetches this URL directly — owner/repo
-// are pinned in code — it is the human-facing default shown by `config`.
+// schema for JSON compatibility: a settings file still carrying the old
+// PyPI value (shared config dir, written by the Python CLI) is migrated to
+// this default in memory at load time (see loadLocked), and `config unset
+// update_url` restores this default. The pinned updater never fetches this
+// URL directly — owner/repo are pinned in code — it is the human-facing
+// default shown by `config`.
 func DefaultSettings() Settings {
 	return Settings{
 		UpdateURL:         "https://api.github.com/repos/20Youssef10/golab/releases/latest",
@@ -304,7 +306,49 @@ func (s *SettingsStore) loadLocked() (Settings, error) {
 	if err := json.Unmarshal(b, &out); err != nil {
 		return out, fmt.Errorf("%w: %s: %w", ErrCorrupt, s.path, err)
 	}
+	if isLegacyPyPIUpdateURL(out.UpdateURL) {
+		// Legacy migration (2026-12-09-remaining record): the config dir is
+		// shared with the Python CLI, whose settings.json carries its PyPI
+		// update_url default verbatim. That endpoint is dead for this
+		// binary, so normalise the known legacy value(s) to the golab
+		// default. The migration is in-memory only here; it is persisted
+		// on the next Save/Update write. Custom URLs are untouched.
+		out.UpdateURL = DefaultSettings().UpdateURL
+	}
 	return out, nil
+}
+
+// legacyPyPIUpdateURLs are the Python CLI's historical update_url defaults
+// (https and http, each with or without a trailing slash in the wild).
+var legacyPyPIUpdateURLs = []string{
+	"https://pypi.org/pypi/google-colab-cli/json",
+	"http://pypi.org/pypi/google-colab-cli/json",
+}
+
+// isLegacyPyPIUpdateURL reports whether u is one of the known legacy
+// PyPI defaults, compared after trimming trailing slashes and whitespace,
+// with scheme and host compared case-insensitively (path case-sensitively).
+func isLegacyPyPIUpdateURL(u string) bool {
+	t := strings.TrimRight(strings.TrimSpace(u), "/")
+	for _, legacy := range legacyPyPIUpdateURLs {
+		if equalFoldSchemeHost(t, legacy) {
+			return true
+		}
+	}
+	return false
+}
+
+// equalFoldSchemeHost compares two URLs with case-insensitive scheme and
+// host but case-sensitive path (and anything after it).
+func equalFoldSchemeHost(a, b string) bool {
+	as, aRest, aOk := strings.Cut(a, "://")
+	bs, bRest, bOk := strings.Cut(b, "://")
+	if !aOk || !bOk || !strings.EqualFold(as, bs) {
+		return false
+	}
+	aHost, aPath, _ := strings.Cut(aRest, "/")
+	bHost, bPath, _ := strings.Cut(bRest, "/")
+	return strings.EqualFold(aHost, bHost) && aPath == bPath
 }
 
 // Save persists settings atomically.

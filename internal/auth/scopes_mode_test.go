@@ -124,6 +124,34 @@ func TestRequestedScopesPersisted(t *testing.T) {
 	}
 }
 
+// TestScopeModeFromScopes pins the inverse mapping used to honour a stored
+// profile's recorded scope set on later invocations (P2-1 completion): the
+// minimal set (in any order) maps to minimal; the full set, an empty slice
+// and unrecognised sets fall back to the compatibility default, full.
+func TestScopeModeFromScopes(t *testing.T) {
+	minimal := MinimalScopesList()
+	// Reversed order must still recognise the minimal set.
+	reversed := []string{MinimalScopesList()[2], MinimalScopesList()[1], MinimalScopesList()[0]}
+	for _, tc := range []struct {
+		name   string
+		scopes []string
+		want   ScopeMode
+	}{
+		{"minimal", minimal, ScopeModeMinimal},
+		{"minimal reversed", reversed, ScopeModeMinimal},
+		{"full", ScopesList(), ScopeModeFull},
+		{"empty", nil, ScopeModeFull},
+		{"unrecognised", []string{"openid", "https://example.invalid/other"}, ScopeModeFull},
+		{"minimal plus extra", append(append([]string(nil), minimal...), DriveFileScope), ScopeModeFull},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ScopeModeFromScopes(tc.scopes); got != tc.want {
+				t.Fatalf("ScopeModeFromScopes(%v) = %q, want %q", tc.scopes, got, tc.want)
+			}
+		})
+	}
+}
+
 // TestScopeAccessorsReturnCopies pins B-13: the scope policy is unexported
 // and every accessor (ScopesList, MinimalScopesList and the ScopeMode
 // Scopes method) hands out a copy, so a caller mutating its result can

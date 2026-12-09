@@ -15,6 +15,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/20Youssef10/golab/internal/cli/compatcmd"
 	"github.com/20Youssef10/golab/internal/compat"
 )
 
@@ -23,7 +24,7 @@ func runCompatCommand(t *testing.T, h *testHarness, args ...string) int {
 	h.stdout.Reset()
 	h.stderr.Reset()
 	root := NewRootCommand(strings.NewReader(""), &h.stdout, &h.stderr)
-	addIfMissing(root, "compat", RegisterCompatCommands)
+	addIfMissing(root, "compat", compatcmd.RegisterCompatCommands)
 	root.SetArgs(args)
 	err := root.ExecuteContext(WithDeps(context.Background(), h.deps))
 	if err == nil {
@@ -34,10 +35,10 @@ func runCompatCommand(t *testing.T, h *testHarness, args ...string) int {
 	if !asExitError(mapped, &ee) {
 		panic(mapped)
 	}
-	if ee.msg != "" {
-		h.stderr.WriteString(ee.msg + "\n")
+	if ee.Msg != "" {
+		h.stderr.WriteString(ee.Msg + "\n")
 	}
-	return ee.code
+	return ee.Code
 }
 
 func TestCompatReportJSON(t *testing.T) {
@@ -85,12 +86,12 @@ func withCompatFakeUpstream(t *testing.T) {
 		_, _ = w.Write(body)
 	}))
 	t.Cleanup(srv.Close)
-	original := compatFetch
-	compatFetch = func(ctx context.Context, cfg compat.FetchConfig) (compat.Snapshot, error) {
+	original := compatcmd.CompatFetch
+	compatcmd.CompatFetch = func(ctx context.Context, cfg compat.FetchConfig) (compat.Snapshot, error) {
 		cfg.BaseURL = srv.URL
 		return compat.Fetch(ctx, cfg)
 	}
-	t.Cleanup(func() { compatFetch = original })
+	t.Cleanup(func() { compatcmd.CompatFetch = original })
 }
 
 func TestCompatRefreshDryRunDoesNotWrite(t *testing.T) {

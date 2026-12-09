@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/term"
@@ -401,20 +402,52 @@ func sshReadString(b []byte, off *int) ([]byte, error) {
 	return out, nil
 }
 
-// agentSigners returns the agent's usable signers. systemAgentSigners is
+// agentSigners returns the agent's usable signers. dialSystemAgentSigners is
 // build-tagged so Windows can also consult the named pipe and Pageant.
 // agentSignersHook is a test seam; production code always leaves it nil.
 var agentSignersHook func() []ssh.Signer
 
-// agentSignersOnce caches the agent connection for the process lifetime.
-// ResolveKey may ask for agent signers up to three times per call; dialing
-// SSH_AUTH_SOCK each time leaked one descriptor per call. OpenSSH itself
-// keeps one connection open, and the agent's key set does not change during
-// a single CLI invocation.
-var (
-	agentSignersOnce   sync.Once
-	agentSignersCached []ssh.Signer
-)
+// agentSignersTimeout bounds the initial agent Signers() round trip (E3):
+// a wedged agent endpoint that accepts the connection but never replies
+// must not hang key resolution forever (P3-2) — the dial timeout alone only
+// bounds connection establishment. It is a test seam (tests shorten it);
+// production code uses the 5 s default. The Unix dialer applies it as a
+// read deadline cleared after a successful list, the Windows dialer races
+// the list against it and closes the pipe on timeout.
+var agentSignersTimeout = 5 * time.Second
+
+// agentSignersCache caches the agent connection for the process lifetime
+// by default (E3). ResolveKey may ask for agent signers up to three times
+// per call; dialing SSH_AUTH_SOCK each time leaked one descriptor per
+// call. OpenSSH itself keeps one connection open, and the agent's key set
+// does not change during a single CLI invocation, so the CLI never closes
+// the cache; tests and future embedders release it with
+// CloseAgentSigners, after which the next resolution re-dials. loaded
+// distinguishes "not yet dialled" from "dialled, no usable signers" (the
+// old sync.Once semantics).
+var agentSignersCache struct {
+	mu      sync.Mutex
+	signers []ssh.Signer
+	closer  io.Closer
+	loaded  bool
+}
+
+// CloseAgentSigners releases the cached agent connection, if any, and
+// clears the cache so the next agentSigners call re-dials. It is an
+// internal seam for tests and future embedders: the CLI keeps the
+// process-lifetime default and does not call it. Safe to call when
+// nothing is cached and safe to call repeatedly.
+func CloseAgentSigners() {
+	agentSignersCache.mu.Lock()
+	closer := agentSignersCache.closer
+	agentSignersCache.signers = nil
+	agentSignersCache.closer = nil
+	agentSignersCache.loaded = false
+	agentSignersCache.mu.Unlock()
+	if closer != nil {
+		_ = closer.Close()
+	}
+}
 
 // suppressAgentForTest reports whether the test-only COLAB_TEST_AGENT control
 // is active. It requires a Go test binary ("test.v"): an ambient environment
@@ -435,17 +468,37 @@ func agentSigners() []ssh.Signer {
 	if suppressAgentForTest() {
 		return nil
 	}
-	agentSignersOnce.Do(func() { agentSignersCached = dialAgentSigners() })
-	return agentSignersCached
+	agentSignersCache.mu.Lock()
+	defer agentSignersCache.mu.Unlock()
+	if agentSignersCache.loaded {
+		return agentSignersCache.signers
+	}
+	signers, closer := dialAgentSigners()
+	agentSignersCache.signers = signers
+	agentSignersCache.closer = closer
+	agentSignersCache.loaded = true
+	return signers
 }
 
-func dialAgentSigners() []ssh.Signer {
+// dialAgentSigners dials the system agent once and filters to supported
+// key types. The returned closer releases the agent connection (the
+// signers retain it for later signing); it is nil when no usable signer
+// was obtained, in which case any dialled connection has already been
+// closed by the platform dialer or is closed here.
+func dialAgentSigners() ([]ssh.Signer, io.Closer) {
+	raw, closer := dialSystemAgentSigners()
 	var out []ssh.Signer
-	for _, s := range systemAgentSigners() {
+	for _, s := range raw {
 		line := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(s.PublicKey())))
 		if _, err := PublicKeyType(line); err == nil {
 			out = append(out, s)
 		}
 	}
-	return out
+	if len(out) == 0 {
+		if closer != nil {
+			_ = closer.Close()
+		}
+		return nil, nil
+	}
+	return out, closer
 }

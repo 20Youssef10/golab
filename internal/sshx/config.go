@@ -64,6 +64,15 @@ type Config struct {
 	// default disposition so a further signal kills the process.
 	OnSecondSignal func()
 
+	// KeepAliveInterval, when > 0, sends keepalive@openssh.com global
+	// requests at this cadence during an embedded session (E6); two
+	// consecutive failures close the client so a wedged session unwinds
+	// through the ctx watcher instead of hanging until the next
+	// keypress. Zero (the default) disables keepalives entirely —
+	// OpenSSH's own default is also off, and some servers/proxies
+	// dislike wantReply global requests. The CLI does not set it.
+	KeepAliveInterval time.Duration
+
 	// ExpectedHostKey is the user-supplied expected SHA256 fingerprint from
 	// --accept-host-key (with or without the SHA256: prefix). Empty means plain
 	// TOFU. It never disables verification: New wraps the store so the expected

@@ -191,7 +191,11 @@ func TestFileHostKeyStoreIsAdditiveAndPrivate(t *testing.T) {
 func TestRunRejectsChangedHostKey(t *testing.T) {
 	srv := newFakeServer(t, fakesshd.Options{})
 	store := newMemHostKeyStore()
-	if err := store.RecordHost(hostIdentity(srv.URL()), "SHA256:stale-pin"); err != nil {
+	host, err := hostIdentity(srv.URL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RecordHost(host, "SHA256:stale-pin"); err != nil {
 		t.Fatal(err)
 	}
 	var out strings.Builder
@@ -427,6 +431,8 @@ func TestHostKeyEmptyFileIsCorrupt(t *testing.T) {
 		{"zero length", ""},
 		{"whitespace only", "  \n"},
 		{"literal null", "null"},
+		{"empty object", "{}"},
+		{"empty object spaced", "{ \n}"},
 		{"invalid json", "{not json"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -459,6 +465,24 @@ func TestHostKeyEmptyFileIsCorrupt(t *testing.T) {
 			t.Fatalf("missing file RecordHost: %v", err)
 		}
 	})
+}
+
+// E7/P3-5: an unparsable or host-less ProxyURL must fail closed, not
+// fall back to a shared pin identity. A well-formed URL scopes the pin
+// to scheme://host of that one runtime.
+func TestHostIdentityRejectsUnparsableProxyURL(t *testing.T) {
+	for _, bad := range []string{"", "://missing-scheme", "no-host-path", "/relative/path"} {
+		if got, err := hostIdentity(bad); err == nil {
+			t.Errorf("hostIdentity(%q) = %q, nil; want error (no shared fallback pin)", bad, got)
+		}
+	}
+	got, err := hostIdentity("http://127.0.0.1:54321/some/path?query=1")
+	if err != nil {
+		t.Fatalf("hostIdentity(valid): %v", err)
+	}
+	if got != "http://127.0.0.1:54321" {
+		t.Fatalf("hostIdentity(valid) = %q; want scheme://host only", got)
+	}
 }
 
 // TestNormalizeHostKeyFingerprint pins the accepted input forms: canonical

@@ -26,10 +26,10 @@ func runStateCommand(t *testing.T, h *testHarness, args ...string) int {
 	if !asExitError(mapped, &ee) {
 		panic(mapped)
 	}
-	if ee.msg != "" {
-		h.stderr.WriteString(ee.msg + "\n")
+	if ee.Msg != "" {
+		h.stderr.WriteString(ee.Msg + "\n")
 	}
-	return ee.code
+	return ee.Code
 }
 
 func TestStateMigrateCLI(t *testing.T) {

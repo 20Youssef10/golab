@@ -346,6 +346,12 @@ func positiveDuration(v, fallback time.Duration) time.Duration {
 	return fallback
 }
 
+// TunedTransport returns a transport with the project's explicit
+// connect/TLS/header/idle limits (AGENTS.md: every HTTP call gets explicit
+// timeouts). One-shot callers outside this package (the tokeninfo GETs in
+// internal/cli) use it instead of http.DefaultTransport (P3-7).
+func TunedTransport() *http.Transport { return newBaseTransport() }
+
 // newBaseTransport gives every HTTP call explicit connect/TLS/header/idle
 // limits (AGENTS.md #5). No InsecureSkipVerify anywhere.
 func newBaseTransport() *http.Transport {

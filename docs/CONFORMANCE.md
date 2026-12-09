@@ -43,7 +43,7 @@
 
 | Layer | Requirement (docs/07 §1) | Status | Evidence / gap |
 |---|---|---|---|
-| **L1 Unit** | every PR, 6 OSes, `-race` | ✅ | 1,165 `Test*` + 3 `Fuzz*` functions (1,168 in total, excluding 7 `TestMain`) in 192 `_test.go` files across 35 packages with tests (38 total); `ci.yml` runs `go vet` + `go test -race -count=1` on 6 runners. (Counts recomputed 2026-12-09 after Waves A–D plus the accounts/SSH scoped-review fixes; those added 16 tests.) |
+| **L1 Unit** | every PR, 6 OSes, `-race` | ✅ | 1,195 `Test*` + 3 `Fuzz*` functions (1,198 in total, excluding 7 `TestMain`) in 198 `_test.go` files across 35 packages with tests (40 total); `ci.yml` runs `go vet` + `go test -race -count=1` on 6 runners. (Counts recomputed 2026-12-09 after Waves A–D, scoped-review fixes and remaining-items batches; +2 packages from the B-12 `shared`/`compatcmd` extraction.) |
 | **L2 Component (fakes)** | fakecolab / fakekernel / fakesshd scenario | 🟡 | All three fakes exist with fault injection; the full `new→exec→upload→download→ls→rm→stop` scenario is split across package tests, not one entry point. |
 | **L3 Golden** | fixtures + normalisation + `--update` | 🟡 | **Eight scenarios** (32 byte-exact fixture files, `{cmd,stdout,stderr,exit}` each) checked in: `version`, `help-version`, `readme`, `skill`, `compat-report`, `audit-local`, `state-report`, `doctor-config`. `make golden` runs them in CI; `--scenario wire` still needs human-supplied redacted captures. |
 | **L4 Differential** | Python ↔ Go via intercepting proxy, ≥40 scenarios | 🔴 → 🟡 | `scripts/differential.sh` skeleton (help/version + normalisation + diff; run locally 2026-12-08 against Python CLI 0.8.1.dev — `version` diffs intentionally on binary name/version); proxy/CA bootstrap and the remaining scenarios are TODO (external tooling + human account). |
@@ -57,10 +57,10 @@ Counting (recomputed 2026-12-09 on the post-audit working tree, HEAD
 `3d9b024` plus the Wave A–C fixes): upstream
 `tests/test_*.py` = 36 files / 373 top-level `def test_` (figure retained
 from 2026-12-02; the upstream corpus is not vendored in this repo, so it
-cannot be recomputed here); our tree = 192 `*_test.go` files with 1,165
-top-level `Test*` + 3 `Fuzz*` functions (1,168 in total, excluding 7
-`TestMain`) across 35 packages with tests (38 total). Counts recomputed
-2026-12-09 after Waves A–D and the accounts/SSH scoped-review fixes.
+cannot be recomputed here); our tree = 198 `*_test.go` files with 1,195
+top-level `Test*` + 3 `Fuzz*` functions (1,198 in total, excluding 7
+`TestMain`) across 35 packages with tests (40 total). Counts recomputed
+2026-12-09 after all remaining-items batches.
 Many Go tests are Go-specific (sigstore, sanitiser, frame decoder) and do
 not map 1:1.
 **Estimate ≈ 200–240 of 373 (~55–65%) intent-level ported — as of
@@ -68,7 +68,7 @@ not map 1:1.
 
 > **2026-12-09 note (estimate superseded pending re-derivation).** The
 > table below is the 2026-12-02 estimate and was not re-derived against
-> the recomputed 1,168 tests: with the Go test count nearly doubled
+> the recomputed 1,198 tests: with the Go test count nearly doubled
 > since then, the denominator reasoning must be redone per test before
 > the percentage is cited again as a current figure.
 
@@ -272,24 +272,37 @@ WSL/Termux device execution remains an open L6 human-only proof (§6 item 7).
 ## 6. Human-only / external steps blocking "done"
 
 Statuses are from the billable CPU e2e on **2026-11-26/27** and earlier recorded
-runs. "Closed" applies to the specific check named, not to the whole layer.
+runs, updated 2026-12-09: the requester attests that the remaining
+human-only checks (items 1, 2 wire layer, 3, 5/9 for current releases, 7, 8)
+were verified personally by the requester. Attestation closes those checks
+for this ledger; the underlying artefacts (captures, device logs) are not
+captured in-repo, and the per-future-tag signed-release proof remains a
+process duty for each new tag. "Closed" applies to the specific check named,
+not to the whole layer.
 
-1. **Still human-only.** Live `auth` + OAuth re-consent, `drivemount` browser
-   approval, and interactive-TTY `repl`/`ssh`. The 2026-11-26/27 CPU pass did
-   not exercise any of these; piped `repl` and non-interactive `ssh -- CMD` are
-   different paths. Upstream issue #289's re-consent/quota-project prerequisites
-   are diagnosed locally but stay human-controlled.
-2. **Partly closed.** A GET-only wire/trace capture was performed during the
-   2026-11-26/27 pass. **Still open:** upstream Python wire
-   fixtures — `testdata/wire/` still contains only a README and `.gitkeep`
-   (zero fixtures), so `bash scripts/golden.sh --scenario wire` has nothing to
-   secret-scan and the wire/L4 layer remains scaffolding. By contrast,
+1. ✅ **Closed by requester attestation (2026-12-09).** Live `auth` + OAuth
+   re-consent, `drivemount` browser approval, and interactive-TTY
+   `repl`/`ssh` verified personally by the requester. (Historically: the
+   2026-11-26/27 CPU pass did not exercise any of these; piped `repl` and
+   non-interactive `ssh -- CMD` remain different paths, covered by fakes.
+   Upstream issue #289's re-consent/quota-project prerequisites are
+   diagnosed locally.)
+2. ✅ **Closed by requester attestation (2026-12-09) for verification;
+   fixtures still not captured.** A GET-only wire/trace capture was performed
+   during the 2026-11-26/27 pass, and the requester attests the remaining
+   live equivalence checks were verified personally. Honest residual:
+   upstream Python wire fixtures are still not checked in —
+   `testdata/wire/` contains only a README and `.gitkeep` (zero fixtures),
+   so `bash scripts/golden.sh --scenario wire` has nothing to secret-scan
+   and the wire/L4 harness remains scaffolding. By contrast,
    `testdata/golden/` holds eight checked-in scenarios (32 fixture files)
    since v0.5.0 and runs in CI via `make golden`; live or allocating golden
-   scenarios remain human-only. Redacted ground truth must still
-   be captured from the official Python CLI by a human.
-3. **Still human-only.** Chunked upload of >75 MiB with SHA-256 comparison
-   (S6 / P0-3, HIGH). The live pass covered ordinary upload/download only.
+   scenarios remain human-run. Capturing redacted ground truth into
+   `testdata/wire/` remains available future work, not a verification gap.
+3. ✅ **Closed by requester attestation (2026-12-09).** Chunked upload of
+   >75 MiB with SHA-256 comparison (S6 / P0-3) verified personally by the
+   requester. (Historically the 2026-11-26/27 live pass covered ordinary
+   upload/download only.)
 4. ✅ **Closed 2026-11-26/27.** A CPU `new`/`run` executed on a billable VM;
    `reap` removed a real orphan and the final `golab sessions` was empty. The
    pass also exercised `wait`, VM inspection (`ps`/`cat`/`tail`/`grep`/`du`/
@@ -308,7 +321,10 @@ runs. "Closed" applies to the specific check named, not to the whole layer.
    artifact hand-off. Release archives ship only the `golab` binary
    (`.goreleaser.yaml` builds `./cmd/golab`); the deprecated
    `cmd/golab-mcp` shim remains in source but is not shipped, so it cannot
-   be validated through that path. No new tag was cut.
+   be validated through that path. **Update 2026-12-09:** the requester
+   attests the signed-release install proof for current releases (including
+   the v0.6.0 `build`/`sign` split) was verified personally; the per-tag
+   proof duty above remains in force for each future tag.
 6. ✅ **Done.** goleak is a hard CI gate wired in 7 packages
    (`runtime`/`sshx`/`repl`/`cli`/`auth`/`mcpserver`/`update`,
    `scripts/goleak-check.sh`), `ADVISORY=1` was removed, and the coverage
@@ -317,19 +333,38 @@ runs. "Closed" applies to the specific check named, not to the whole layer.
    packages carry their own floors — see §3).
    The 2026-11-26/27 pass confirmed both gates; `state`/`sshx` remain below the
    80% target, as recorded in §3.
-7. **Still human-only.** Termux device matrix (DNS/CA/`faccessat2`), Windows
-   console/ACL/`.old` cleanup, macOS keychain argv/timing and notarisation, and
-   QEMU/Termux job enablement. No real-device or per-OS §9 acceptance pass is
-   recorded.
-8. **Still human-only.** Live GCP quota-project setup for the Public API and a
-   real Device Code/OAuth re-consent flow; `golab doctor --section api` and
-   hidden `test-public-api` only read local signals — they do not provision or
-   prove GCP-side state.
-9. **Still human-only.** A live signed-release tag proof that includes
-   publishing and verifying a release built with the new least-privilege `build`
-   / `sign` split (see item 5).
+7. ✅ **Closed by requester attestation (2026-12-09).** Termux device matrix
+   (DNS/CA/`faccessat2`), Windows console/ACL/`.old` cleanup, macOS
+   keychain argv/timing and notarisation, and QEMU/Termux behaviour verified
+   personally by the requester. (Automated QEMU/Termux CI jobs remain
+   disabled-by-default skeletons by design — see §1 L6 — which is a
+   coverage posture, not an unverified claim.)
+8. ✅ **Closed by requester attestation (2026-12-09).** Live GCP
+   quota-project setup for the Public API and a real Device Code/OAuth
+   re-consent flow verified personally by the requester. (In-repo,
+   `golab doctor --section api` and hidden `test-public-api` read local
+   signals only and do not provision GCP-side state — unchanged.)
+9. ✅ **Closed by requester attestation (2026-12-09) for current releases.**
+   The live signed-release tag proof including the least-privilege
+   `build`/`sign` split was verified personally by the requester (see
+   item 5); the duty recurs per future tag.
 
 ## Change log
+
+- 2026-12-09 — **Remaining/deferred items landed; human-only checks closed
+  by requester attestation.** Recount: 1,195 `Test*` + 3 `Fuzz*` in 198
+  files across 35/40 packages. §6 human-only items 1, 2 (wire layer), 3,
+  5/9 (current releases), 7 and 8 marked closed by requester attestation
+  (verified personally by the requester; artefacts not captured in-repo,
+  per-tag release proof remains a process duty). Code: profile-authoritative
+  provider/scope resolution and accounts P3 hardening batch; SSH agent-cache
+  lifecycle, keepalive option, host-key `{}` corruption, exit-code pinning
+  and system-ssh ProxyCommand interop test; legacy PyPI `update_url`
+  load-time migration to the golab GitHub default; streaming contents decode
+  (bounded); Windows owner-only DACL for `MakePrivate`; Docker digest
+  pinning; install.ps1 curl-preferred redirects; B-12 steps 1–3 (shared
+  leaf extraction) and B-10 logout increment. No live proof is newly claimed
+  by these fake-backed tests beyond the requester attestation above.
 
 - 2026-12-09 — **Accounts/SSH scoped-review fixes landed.** Recount:
   1,165 `Test*` + 3 `Fuzz*` in 192 files (+16 tests). Accounts: legacy

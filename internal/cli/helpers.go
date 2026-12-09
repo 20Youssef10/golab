@@ -15,6 +15,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/20Youssef10/golab/internal/app"
+	"github.com/20Youssef10/golab/internal/cli/shared"
 	"github.com/20Youssef10/golab/internal/nb"
 	"github.com/20Youssef10/golab/internal/platform"
 	"github.com/20Youssef10/golab/internal/render"
@@ -108,31 +109,14 @@ func envPrelude(vars []envVar) string {
 }
 
 // Argument validators that map misuse to exit code 2 (cobra's own validators
-// would otherwise be mapped to the generic exit code 1).
-func noArgs(_ *cobra.Command, args []string) error {
-	if len(args) != 0 {
-		return usagef("[colab] Unexpected argument %q.", args[0])
-	}
-	return nil
-}
+// would otherwise be mapped to the generic exit code 1). Defined in the shared
+// leaf (internal/cli/shared, B-12 step 1) and aliased here so existing call
+// sites compile unchanged.
+var noArgs = shared.NoArgs
 
-func exactArgs(n int) cobra.PositionalArgs {
-	return func(_ *cobra.Command, args []string) error {
-		if len(args) != n {
-			return usagef("[colab] Expected %d argument(s), got %d.", n, len(args))
-		}
-		return nil
-	}
-}
+func exactArgs(n int) cobra.PositionalArgs { return shared.ExactArgs(n) }
 
-func maxArgs(n int) cobra.PositionalArgs {
-	return func(_ *cobra.Command, args []string) error {
-		if len(args) > n {
-			return usagef("[colab] Expected at most %d argument(s), got %d.", n, len(args))
-		}
-		return nil
-	}
-}
+func maxArgs(n int) cobra.PositionalArgs { return shared.MaxArgs(n) }
 
 // resolveSessionName implements the shared rule when only a name is needed.
 func resolveSessionName(ctx context.Context, d *app.Deps, name string) (string, error) {

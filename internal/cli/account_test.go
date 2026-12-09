@@ -16,6 +16,7 @@ import (
 	"github.com/20Youssef10/golab/internal/account"
 	"github.com/20Youssef10/golab/internal/app"
 	"github.com/20Youssef10/golab/internal/auth"
+	"github.com/20Youssef10/golab/internal/state"
 )
 
 const accountTestToken = "SECRET-ACCOUNT-TOKEN-DO-NOT-PRINT"
@@ -357,6 +358,213 @@ func TestAccountRemoveHistoryBaseFromConfigDir(t *testing.T) {
 	}
 	if _, err := r.Get("bob"); !errors.Is(err, account.ErrNotFound) {
 		t.Fatalf("bob profile still present: %v", err)
+	}
+}
+
+// P3-2: removal warns about still-tracked local sessions BEFORE the
+// credential is cleared, so the user sees the orphan risk while refusal
+// is still possible.
+func TestAccountRemoveWarnsBeforeClearingToken(t *testing.T) {
+	h := newHarness(t)
+	r := testAccountRegistry(t, h)
+	if err := r.Add(account.Profile{Name: "alice", Provider: "oauth2"}); err != nil {
+		t.Fatal(err)
+	}
+	aliceStore, err := state.NewStore(filepath.Join(h.dir, account.SessionsFileName("alice")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := aliceStore.Put(state.Session{Name: "vm-alice"}); err != nil {
+		t.Fatal(err)
+	}
+	oldSignIn, oldClear, oldLookup := accountSignIn, accountClearToken, accountLookupEmail
+	t.Cleanup(func() { accountSignIn, accountClearToken, accountLookupEmail = oldSignIn, oldClear, oldLookup })
+	accountSignIn = func(_ context.Context, _ *app.Deps, _ string) error { return nil }
+	accountLookupEmail = func(_ context.Context, _ *app.Deps, _ string) (string, error) { return "", nil }
+	var stderrAtClear string
+	accountClearToken = func(_ context.Context, _ *app.Deps, _ string, _ auth.AuthProvider) error {
+		stderrAtClear = h.stderr.String()
+		return nil
+	}
+	if code := h.run(t, "", "account", "remove", "alice"); code != 0 {
+		t.Fatalf("remove exit = %d, stderr=%q", code, h.stderr.String())
+	}
+	if !strings.Contains(stderrAtClear, "vm-alice") {
+		t.Fatalf("orphan warning had not been printed when the token was cleared; stderr at clear = %q", stderrAtClear)
+	}
+}
+
+// P3-2: an unreadable (corrupt) per-account session store is a hard stop
+// without --force — profile and token stay intact — and a surfaced warning
+// with --force, never a silent swallow followed by deletion.
+func TestAccountRemoveRefusesOnCorruptSessionStore(t *testing.T) {
+	h := newHarness(t)
+	r := testAccountRegistry(t, h)
+	if err := r.Add(account.Profile{Name: "alice", Provider: "oauth2"}); err != nil {
+		t.Fatal(err)
+	}
+	corrupt := filepath.Join(h.dir, account.SessionsFileName("alice"))
+	if err := os.WriteFile(corrupt, []byte("{not-json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var cleared []string
+	stubAccountSeams(t,
+		func(string) error { return nil },
+		func(name string) error { cleared = append(cleared, name); return nil })
+
+	if code := h.run(t, "", "account", "remove", "alice"); code != 1 {
+		t.Fatalf("remove with corrupt store exit = %d, want 1; stderr=%q", code, h.stderr.String())
+	}
+	if len(cleared) != 0 {
+		t.Fatalf("token was cleared despite the refused removal: %v", cleared)
+	}
+	if _, err := r.Get("alice"); err != nil {
+		t.Fatalf("profile was removed despite the refusal: %v", err)
+	}
+	if !strings.Contains(h.stderr.String(), "could not be read") {
+		t.Fatalf("refusal did not surface the store error: %q", h.stderr.String())
+	}
+
+	if code := h.run(t, "", "account", "remove", "alice", "--force"); code != 0 {
+		t.Fatalf("remove --force exit = %d, stderr=%q", code, h.stderr.String())
+	}
+	if len(cleared) != 1 || cleared[0] != "alice" {
+		t.Fatalf("clear calls = %v, want [alice] after --force", cleared)
+	}
+	if !strings.Contains(h.stderr.String(), "could not be read") {
+		t.Fatalf("--force removal swallowed the store error: %q", h.stderr.String())
+	}
+	if _, err := r.Get("alice"); !errors.Is(err, account.ErrNotFound) {
+		t.Fatalf("alice still present after --force removal: %v", err)
+	}
+}
+
+// P3-3: removing default cleans its local state (sessions with proxy
+// tokens, settings, token file, flat history) like a named account, so a
+// re-added default starts empty instead of resurrecting the previous
+// incarnation. Named accounts' history survives.
+func TestAccountRemoveDefaultCleansLocalState(t *testing.T) {
+	h := newHarness(t)
+	stubAccountSeams(t, func(string) error { return nil }, func(string) error { return nil })
+	r := testAccountRegistry(t, h)
+	if err := r.Add(account.Profile{Name: "alice", Provider: "oauth2"}); err != nil {
+		t.Fatal(err)
+	}
+	defStore, err := state.NewStore(filepath.Join(h.dir, account.SessionsFileName(account.DefaultName)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := defStore.Put(state.Session{Name: "vm-old"}); err != nil {
+		t.Fatal(err)
+	}
+	for path, body := range map[string]string{
+		filepath.Join(h.dir, account.SettingsFileName(account.DefaultName)): "{}",
+		filepath.Join(h.dir, account.TokenFileName(account.DefaultName)):    "{}",
+		filepath.Join(h.dir, "history", "vm-old.jsonl"):                     "{}\n",
+		filepath.Join(h.dir, "history", "alice", "keep.jsonl"):              "{}\n",
+	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if code := h.run(t, "", "account", "remove", account.DefaultName, "--force"); code != 0 {
+		t.Fatalf("remove default exit = %d, stderr=%q", code, h.stderr.String())
+	}
+	for _, p := range []string{
+		filepath.Join(h.dir, account.SessionsFileName(account.DefaultName)),
+		filepath.Join(h.dir, account.SettingsFileName(account.DefaultName)),
+		filepath.Join(h.dir, account.TokenFileName(account.DefaultName)),
+		filepath.Join(h.dir, "history", "vm-old.jsonl"),
+	} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Errorf("default-account leftover %q present after removal (%v)", p, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(h.dir, "history", "alice", "keep.jsonl")); err != nil {
+		t.Errorf("named account history damaged by default removal: %v", err)
+	}
+	// Re-adding default starts from an empty store.
+	if code := h.run(t, "", "account", "add", account.DefaultName); code != 0 {
+		t.Fatalf("re-add default exit = %d, stderr=%q", code, h.stderr.String())
+	}
+	fresh, err := state.NewStore(filepath.Join(h.dir, account.SessionsFileName(account.DefaultName)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessions, err := fresh.List()
+	if err != nil || len(sessions) != 0 {
+		t.Fatalf("re-added default resurrected sessions: %+v, %v", sessions, err)
+	}
+}
+
+// P3-6: with no resolved Account on the injected Deps and no env override,
+// currentAccountName falls back to the registry's persisted active
+// profile instead of silently targeting default.
+func TestCurrentAccountNameFallsBackToRegistryActive(t *testing.T) {
+	h := newHarness(t)
+	t.Setenv("GOLAB_ACCOUNT", "")
+	stubAccountSeams(t, func(string) error { return nil }, func(string) error { return nil })
+	r := testAccountRegistry(t, h)
+	if err := r.Add(account.Profile{Name: "alice"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SetActive("alice"); err != nil {
+		t.Fatal(err)
+	}
+	h.deps.Account = ""
+	if got := currentAccountName(h.deps); got != "alice" {
+		t.Fatalf("currentAccountName = %q, want registry-active alice", got)
+	}
+	if got := currentAccountName(&app.Deps{Accounts: r}); got != "alice" {
+		t.Fatalf("currentAccountName with injected registry = %q, want alice", got)
+	}
+	if code := h.run(t, "", "account", "show"); code != 0 {
+		t.Fatalf("show exit = %d, stderr=%q", code, h.stderr.String())
+	}
+	if !strings.Contains(h.stdout.String(), "Name: alice") {
+		t.Fatalf("show targeted the wrong profile: %q", h.stdout.String())
+	}
+}
+
+// P3-4: account show reports the sessions file this invocation actually
+// opened for the active account (d.Store.Path()), not the derived path an
+// explicit --config override replaced.
+func TestAccountShowReportsOpenedSessionsPath(t *testing.T) {
+	h := newHarness(t)
+	t.Setenv("GOLAB_ACCOUNT", "")
+	custom := filepath.Join(h.dir, "custom-sessions.json")
+	store, err := state.NewStore(custom)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.deps.Store = store
+	if code := h.run(t, "", "account", "show"); code != 0 {
+		t.Fatalf("show exit = %d, stderr=%q", code, h.stderr.String())
+	}
+	if !strings.Contains(h.stdout.String(), custom) {
+		t.Fatalf("show did not report the opened store path %q: %q", custom, h.stdout.String())
+	}
+}
+
+// P3-9: a corrupt per-account store aborts status --all-accounts with the
+// profile named (no silent skip, no panic).
+func TestStatusAllAccountsCorruptProfileFails(t *testing.T) {
+	h := newHarness(t)
+	r := testAccountRegistry(t, h)
+	if err := r.Add(account.Profile{Name: "alice"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(h.dir, account.SessionsFileName("alice")), []byte("{not-json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code := h.run(t, "", "status", "--all-accounts"); code != 1 {
+		t.Fatalf("status --all-accounts exit = %d, want 1; stderr=%q", code, h.stderr.String())
+	}
+	if !strings.Contains(h.stderr.String(), "alice") {
+		t.Fatalf("error did not name the corrupt profile: %q", h.stderr.String())
 	}
 }
 

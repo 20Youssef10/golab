@@ -8,6 +8,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -1010,5 +1011,52 @@ func TestSSHReleaseBinaryNeverAcceptsChangedKeyImplicitly(t *testing.T) {
 		if cmd.Flags().Lookup(name) != nil {
 			t.Fatalf("accept-any escape hatch --%s exists", name)
 		}
+	}
+}
+
+// E7/P3-6: pin mapSSHRunError's exit-code contract in a table. Host-key
+// trust failures exit 2 (the docs/USAGE.md promise: "a mismatch ... is a
+// usage error (exit 2)"), including when wrapped inside the SSH
+// handshake error, as they arrive from a live run. Handshake (WS
+// upgrade) failures stay 1, key discovery failures stay 2, and anything
+// else stays 1.
+func TestMapSSHRunErrorExitCodes(t *testing.T) {
+	mismatch := &sshx.HostKeyMismatchError{
+		Host: "http://127.0.0.1:22", Expected: "SHA256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		Got: "SHA256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+	}
+	expectation := &sshx.HostKeyExpectationError{
+		Host: "http://127.0.0.1:22", Expected: "SHA256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		Got: "SHA256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+	}
+	for _, tc := range []struct {
+		name string
+		err  error
+		want int
+	}{
+		{"host-key mismatch", mismatch, 2},
+		{"host-key mismatch wrapped in handshake", fmt.Errorf("SSH handshake failed: %w", mismatch), 2},
+		{"accept-host-key expectation", expectation, 2},
+		{"accept-host-key expectation wrapped", fmt.Errorf("read host-key pin: %w", expectation), 2},
+		{"corrupt host-key store", fmt.Errorf("read host-key pin for h: %w", sshx.ErrCorruptHostKeyStore), 2},
+		{"no ssh key", sshx.ErrNoSSHKey, 2},
+		{"unsupported key type", sshx.ErrUnsupportedKeyType, 2},
+		{"key error", &sshx.KeyError{Path: "id", Reason: "file not found."}, 2},
+		{"ws handshake 401", &sshx.HandshakeError{Status: 401, Message: "Authentication failed (HTTP 401): x"}, 1},
+		{"generic", errors.New("boom"), 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mapped := mapSSHRunError(tc.err)
+			var ee *exitError
+			if !errors.As(mapped, &ee) {
+				t.Fatalf("mapped error %T is not an *exitError: %v", mapped, mapped)
+			}
+			if ee.Code != tc.want {
+				t.Fatalf("exit code = %d; want %d (mapped: %q)", ee.Code, tc.want, ee.Msg)
+			}
+		})
+	}
+	if err := mapSSHRunError(nil); err != nil {
+		t.Fatalf("mapSSHRunError(nil) = %v; want nil", err)
 	}
 }

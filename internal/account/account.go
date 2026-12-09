@@ -215,17 +215,22 @@ func validateFile(f File) error {
 	if len(f.Profiles) == 0 {
 		return fmt.Errorf("%w: no profiles", ErrCorrupt)
 	}
+	// Uniqueness is case-folded (P3-5): derived per-account file names
+	// differ only by case, so "Alice" and "alice" would be the same files
+	// on a case-insensitive volume. The registry guards that collision on
+	// every platform, not only where the filesystem would.
 	seen := make(map[string]bool, len(f.Profiles))
 	for _, p := range f.Profiles {
 		if ValidateName(p.Name) != nil {
 			return fmt.Errorf("%w: invalid profile name", ErrCorrupt)
 		}
-		if seen[p.Name] {
+		folded := strings.ToLower(p.Name)
+		if seen[folded] {
 			return fmt.Errorf("%w: duplicate profile %q", ErrCorrupt, p.Name)
 		}
-		seen[p.Name] = true
+		seen[folded] = true
 	}
-	if !seen[f.Active] {
+	if !seen[strings.ToLower(f.Active)] {
 		return fmt.Errorf("%w: active profile %q does not exist", ErrCorrupt, f.Active)
 	}
 	return nil
@@ -299,6 +304,11 @@ func (r *Registry) Add(p Profile) error {
 		for _, existing := range f.Profiles {
 			if existing.Name == p.Name {
 				return fmt.Errorf("%w: %s", ErrExists, p.Name)
+			}
+			// Case-folded collision (P3-5): a differently-cased name would
+			// derive the same files on case-insensitive volumes.
+			if strings.EqualFold(existing.Name, p.Name) {
+				return fmt.Errorf("%w: %s conflicts with existing account %q (account names are case-insensitive)", ErrExists, p.Name, existing.Name)
 			}
 		}
 		f.Profiles = append(f.Profiles, p)

@@ -8,7 +8,10 @@
 #   docker build -t golab .
 #   docker run --rm golab --help
 #   docker run --rm golab mcp --help
-FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine AS builder
+# All base images are digest-pinned (tag@sha256, F-09): refresh by fetching
+# the manifest digest for the tag from its registry and re-verifying with
+# the Docker build (CI docker job runs the verify stage).
+FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS builder
 ARG TARGETOS=linux
 ARG TARGETARCH=amd64
 WORKDIR /src
@@ -23,7 +26,7 @@ RUN set -eu; \
 # Verification stage: runs the binary (CLI and MCP help) and checks the skill
 # payload without needing a shell in the final image. Used by CI with
 # --target verify.
-FROM alpine:3.22 AS verify
+FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f AS verify
 COPY --from=builder /out/golab /usr/local/bin/
 COPY .agents/skills /usr/share/golab/skills
 RUN /usr/local/bin/golab --help >/dev/null \
@@ -31,7 +34,7 @@ RUN /usr/local/bin/golab --help >/dev/null \
  && test -f /usr/share/golab/skills/golab-operations/SKILL.md \
  && test -f /usr/share/golab/skills/colab-mcp/SKILL.md
 
-FROM gcr.io/distroless/static-debian12:nonroot AS runtime
+FROM gcr.io/distroless/static-debian12:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5 AS runtime
 COPY --from=builder /out/golab /golab
 COPY .agents/skills /usr/share/golab/skills
 ENV GOLAB_SKILLS_DIR=/usr/share/golab/skills

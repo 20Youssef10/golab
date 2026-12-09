@@ -120,7 +120,7 @@ func (p *oauth2Provider) ClearToken(ctx context.Context) (ClearTokenResult, erro
 		// probe() above may have cached keyring bytes in probeData; clear
 		// them so a later Load on this provider cannot resurrect the
 		// deleted credential (P3-2).
-		ts.probeData = nil
+		ts.clearProbeData()
 	} else {
 		// An injected/in-memory store: Load is the only way to know whether it
 		// held anything. Never claim removal for an opaque empty store.

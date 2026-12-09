@@ -21,6 +21,19 @@ const signalTeardownTimeout = 15 * time.Second
 // Exit codes mirror upstream: 2 for a local key error, 1 for a connection or
 // handshake error, the remote status for `-- CMD`, 130 when a piped command is
 // interrupted, and 0 for a clean interactive/proxy bridge.
+//
+// Proxy-abandon contract (E5/P3-1): in proxy mode, if ctx is cancelled
+// while a bridge copy is blocked on an unowned Stdin reader or a full
+// Stdout writer, bridgeProxy returns after a short grace (1 s) instead
+// of hanging (B-01), leaving the blocked copy goroutine alive until the
+// reader/writer unblocks. Diagnostics from that abandoned copy are
+// suppressed by the ctx check in its report path, but a chunk already
+// blocked inside Stdout.Write may still be delivered to Stdout when the
+// writer unblocks, after Run has returned. Callers must therefore not
+// reuse (or concurrently run another session over) the same
+// Stdin/Stdout after a cancelled proxy run: construct a fresh Runner
+// with fresh streams per run, as the CLI does. In the shipped CLI the
+// process is exiting, so the abandoned goroutine dies with it.
 func (r *Runner) Run(ctx context.Context) (int, error) {
 	return r.run(ctx, nil)
 }
@@ -31,15 +44,13 @@ func (r *Runner) Run(ctx context.Context) (int, error) {
 // here, so a passphrase prompt or permission warning happens once rather
 // than twice. A nil key resolves inside, exactly as Run does; that
 // fallback is for direct library use only (the CLI always passes
-// material, E2/P2-1).
+// material, E2/P2-1). The proxy-abandon contract documented on Run
+// applies equally here.
 func (r *Runner) RunWithKey(ctx context.Context, prefetched *KeyMaterial) (int, error) {
 	return r.run(ctx, prefetched)
 }
 
 func (r *Runner) run(ctx context.Context, prefetched *KeyMaterial) (int, error) {
-	if err := ctx.Err(); err != nil {
-		return r.interruptedExitCode(), nil
-	}
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -56,6 +67,15 @@ func (r *Runner) run(ctx context.Context, prefetched *KeyMaterial) (int, error) 
 	// instead of running the callback twice, so Run never returns before
 	// a signal-driven --rm has finished.
 	defer func() { _ = teardown.Run(context.Background()) }()
+
+	// P3-3: the already-cancelled check runs AFTER the teardown defer
+	// is installed, so a ctx cancelled before Run entry (e.g. a first
+	// signal landing between allocation and Run) still honours --rm
+	// teardown instead of returning before it. Signals are not
+	// installed on this path: the run is already over.
+	if err := ctx.Err(); err != nil {
+		return r.interruptedExitCode(), nil
+	}
 
 	var interrupted atomic.Bool
 	// Always install handlers: a piped `ssh -- CMD` must turn SIGINT into 130,

@@ -235,9 +235,30 @@ but they are not live proof of those flows. The full list is in
 No. `golab` is a static `CGO_ENABLED=0` binary with an embedded Jupyter/kernel
 client and SSH client. The Python package can stay installed during migration —
 the two tools use the same state files but have different binary names.
-`golab ssh --proxy-mode` exists if you specifically want to bridge an external
-OpenSSH client; the generated config uses `StrictHostKeyChecking accept-new` and
-a real `known_hosts` file, so TOFU pinning still applies.
+`golab` does not generate an OpenSSH config file. `golab ssh --proxy-mode`
+exists if you specifically want to bridge an external OpenSSH client; add a
+block like this to your OpenSSH client config yourself (`~/.ssh/config` on
+Unix-like systems, `%USERPROFILE%\.ssh\config` on Windows):
+
+```sshconfig
+Host colab-train
+    HostName 127.0.0.1
+    User root
+    ProxyCommand golab ssh --proxy-mode -s train
+    StrictHostKeyChecking accept-new
+    UserKnownHostsFile ~/.ssh/known_hosts_golab
+```
+
+Then `ssh colab-train` connects through the bridge (`-s train` is your golab
+session name; proxy mode creates the named session on first connect if it is
+not known locally). `accept-new` records the runtime's host key in the
+dedicated `known_hosts_golab` file on first use, so OpenSSH still pins it —
+that is OpenSSH's own trust-on-first-use, separate from the embedded client's
+`known_hosts.json` pins. If the `golab` executable's path contains spaces,
+quote it in `ProxyCommand`: single-quote it for the Unix shell
+(`ProxyCommand '/opt/my tools/golab' ssh --proxy-mode -s train`), and
+double-quote it on Windows
+(`ProxyCommand "C:\Program Files\golab\golab.exe" ssh --proxy-mode -s train`).
 
 ## Upstream's `colab auth` hangs (issue #269). Does `golab`?
 

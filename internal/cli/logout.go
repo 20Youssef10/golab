@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/spf13/cobra"
@@ -35,7 +36,7 @@ func logoutCommand() *cobra.Command {
 		Args:  noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			d := depsOf(cmd)
-			if d.Config.AuthProvider == auth.AuthADC {
+			if d.EffectiveAuthProvider(currentAccountName(d)) == auth.AuthADC {
 				fmt.Fprintln(d.Stderr, "[colab] Using --auth=adc. Run 'gcloud auth application-default revoke' to sign out.")
 				return nil
 			}
@@ -48,7 +49,11 @@ func logoutCommand() *cobra.Command {
 			}
 			res, err := clearer.ClearToken(cmd.Context())
 			if err != nil {
-				return exitf(1, "[colab] Failed to clear OAuth token (%s).", logx.Redact(err.Error()))
+				// B-10: bare error routed through mapError's generic case,
+				// which adds the [colab] prefix and redacts — identical text
+				// and exit code to the former direct exit-1 report here.
+				// %s (not %w) mirrors the former non-wrapping interpolation.
+				return fmt.Errorf("Failed to clear OAuth token (%s).", err)
 			}
 			if res.Removed {
 				fmt.Fprintln(d.Stderr, "[colab] Logged out.")
@@ -75,7 +80,7 @@ func logoutCommand() *cobra.Command {
 			sessions, err := d.Store.List()
 			if err != nil {
 				fmt.Fprintf(d.Stderr, "[colab] Warning: Could not update local session cache (%s).\n", logx.Redact(err.Error()))
-				return exitf(1, "[colab] Failed to clear session proxy tokens: could not read the local session cache.")
+				return errors.New("Failed to clear session proxy tokens: could not read the local session cache.")
 			}
 			// A blanked token that fails to persist is a security failure: exit
 			// non-zero so callers do not carry a stale data-plane token forward.
@@ -96,7 +101,7 @@ func logoutCommand() *cobra.Command {
 				fmt.Fprintf(d.Stderr, "[colab] Warning: %d local session(s) may still be running on the previous account.\n", len(sessions))
 			}
 			if failed > 0 {
-				return exitf(1, "[colab] Failed to clear proxy tokens for %d local session(s); a stale token may remain on disk.", failed)
+				return fmt.Errorf("Failed to clear proxy tokens for %d local session(s); a stale token may remain on disk.", failed)
 			}
 			return nil
 		},

@@ -119,6 +119,31 @@ func TestRunnerTeardownOnNormalExit(t *testing.T) {
 	}
 }
 
+// P3-3: a ctx already cancelled at Run entry must still run --rm
+// teardown. Previously the entry check returned before the teardown
+// defer was installed, so a first signal landing between allocation
+// and Run leaked a billable session that --rm should have stopped.
+func TestPreCancelledContextStillRunsTeardown(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // cancelled before Run entry, as if a signal landed just before it
+	var calls atomic.Int32
+	rc, err := newRunner(t, Config{
+		ProxyURL: "http://127.0.0.1:1", Token: logx.NewSecret("TOK"), Mode: ModeProxy,
+		Identity: writePub(t, "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIuser host"),
+		Stdin:    strings.NewReader(""), Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{},
+		Teardown: func(context.Context) error { calls.Add(1); return nil },
+	}).Run(ctx)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if rc != 0 {
+		t.Fatalf("rc = %d; want 0 for a cancelled proxy run", rc)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("teardown calls = %d; want 1 (--rm honoured despite pre-cancelled ctx)", got)
+	}
+}
+
 // Ports upstream tests/test_ssh_cmd.py (130 on interrupt while piped).
 func TestInterruptWhilePipedReturns130(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())

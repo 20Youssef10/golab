@@ -36,10 +36,10 @@ func runNewCommand(t *testing.T, h *testHarness, args ...string) int {
 		fmt.Fprintln(&h.stderr, mapped)
 		return 1
 	}
-	if ee.msg != "" {
-		fmt.Fprintln(&h.stderr, ee.msg)
+	if ee.Msg != "" {
+		fmt.Fprintln(&h.stderr, ee.Msg)
 	}
-	return ee.code
+	return ee.Code
 }
 
 func addIfMissing(root *cobra.Command, name string, register func(*cobra.Command)) {

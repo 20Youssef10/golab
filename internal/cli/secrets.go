@@ -199,9 +199,18 @@ var reservedSecretNames = map[string]struct{}{
 // isReservedSecretName reports whether NAME identifies one of the CLI's own
 // credentials. Matching is case-insensitive: keyring backends differ in case
 // sensitivity across platforms, so "OAUTH_TOKEN" must be refused too.
+// The whole "oauth_token" prefix namespace is reserved (P3-8): it covers
+// the named-account keyring users ("oauth_token:<name>"), the env-shaped
+// spelling ("oauth_token_<name>") and the fallback token file names
+// ("oauth_token_<name>.json") even though those cannot pass envKeyRE today,
+// so the guarantee holds if key validation is ever relaxed. A name that
+// merely contains the segment later (e.g. MY_OAUTH_TOKEN) is unaffected.
 func isReservedSecretName(name string) bool {
-	_, ok := reservedSecretNames[strings.ToLower(name)]
-	return ok
+	lower := strings.ToLower(name)
+	if _, ok := reservedSecretNames[lower]; ok {
+		return true
+	}
+	return strings.HasPrefix(lower, strings.ToLower(auth.KeyringUser))
 }
 
 // resolveSecretValue resolves NAME from the process environment first, then

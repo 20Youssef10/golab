@@ -1,4 +1,8 @@
-package cli
+// Package compatcmd is the `compat` command family, extracted from
+// internal/cli (B-12 step 3, 2026-12-09). It depends only on the shared leaf
+// (internal/cli/shared) for the annotation, validators and deps accessor;
+// package cli registers it from register.go.
+package compatcmd
 
 import (
 	"context"
@@ -7,13 +11,16 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/20Youssef10/golab/internal/cli/shared"
 	"github.com/20Youssef10/golab/internal/compat"
 )
 
-// compatFetch is a test seam (production default: the real fetcher). Tests
+// CompatFetch is a test seam (production default: the real fetcher). Tests
 // point it at an httptest server; there is no flag or env var that redirects a
-// release build away from the official upstream host.
-var compatFetch = func(ctx context.Context, cfg compat.FetchConfig) (compat.Snapshot, error) {
+// release build away from the official upstream host. It is exported because
+// the command-level tests stay in package cli (the harness lives there) and
+// drive this family through the root command tree.
+var CompatFetch = func(ctx context.Context, cfg compat.FetchConfig) (compat.Snapshot, error) {
 	return compat.Fetch(ctx, cfg)
 }
 
@@ -23,9 +30,9 @@ var compatFetch = func(ctx context.Context, cfg compat.FetchConfig) (compat.Snap
 func NewCompatCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:         "compat",
-		Annotations: map[string]string{noTTLEnforcementAnnotation: "true"},
+		Annotations: map[string]string{shared.NoTTLEnforcementAnnotation: "true"},
 		Short:       "Compare the CLI surface against a local snapshot",
-		Args:        noArgs,
+		Args:        shared.NoArgs,
 	}
 	var asJSON bool
 	var snapshotPath string
@@ -35,14 +42,14 @@ func NewCompatCommand() *cobra.Command {
 		Long: "Report deltas against the embedded self-snapshot, or against an explicit " +
 			"--snapshot FILE (e.g. one produced by `compat refresh --out FILE`). " +
 			"A snapshot is never live upstream truth.",
-		Args: noArgs,
+		Args: shared.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			snap, err := loadCompatSnapshot(snapshotPath)
 			if err != nil {
 				return err
 			}
 			rep := compat.Compare(cmd.Root(), snap)
-			d := depsOf(cmd)
+			d := shared.DepsOf(cmd)
 			if asJSON {
 				b, err := json.MarshalIndent(rep, "", "  ")
 				if err != nil {
@@ -94,13 +101,13 @@ func NewCompatCommand() *cobra.Command {
 			"ref and write a conservatively parsed, provenance-tagged snapshot. " +
 			"Dry-run by default: nothing is written unless --out is given. " +
 			"--out - prints the snapshot JSON to stdout without writing a file.",
-		Args: noArgs,
+		Args: shared.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			snap, err := compatFetch(cmd.Context(), compat.FetchConfig{Ref: ref})
+			snap, err := CompatFetch(cmd.Context(), compat.FetchConfig{Ref: ref})
 			if err != nil {
 				return fmt.Errorf("compat refresh: %w", err)
 			}
-			d := depsOf(cmd)
+			d := shared.DepsOf(cmd)
 			switch out {
 			case "":
 				fmt.Fprintf(d.Stdout, "[compat] dry-run: fetched %s at %s (ref %s, %s, %d commands). "+

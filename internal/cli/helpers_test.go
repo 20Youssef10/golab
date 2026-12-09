@@ -408,12 +408,12 @@ func TestPruneLostMapsThroughErrorTable(t *testing.T) {
 	if !asExitError(mapped, &ee) {
 		t.Fatalf("mapError(pruneLost) = %T (%v), want *exitError", mapped, mapped)
 	}
-	if ee.code != 1 {
-		t.Fatalf("exit code = %d, want 1 (msg %q)", ee.code, ee.msg)
+	if ee.Code != 1 {
+		t.Fatalf("exit code = %d, want 1 (msg %q)", ee.Code, ee.Msg)
 	}
 	const wantMsg = "[colab] Session 's1' appears to be lost (404/401). Cleaning up."
-	if ee.msg != wantMsg {
-		t.Fatalf("mapped message = %q, want %q", ee.msg, wantMsg)
+	if ee.Msg != wantMsg {
+		t.Fatalf("mapped message = %q, want %q", ee.Msg, wantMsg)
 	}
 	if err.Error() != wantMsg {
 		t.Fatalf("sessionLostError.Error() = %q, want %q", err.Error(), wantMsg)

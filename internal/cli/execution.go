@@ -310,7 +310,7 @@ func redactedExecError(err error, red *execRedactor) error {
 	mapped := mapError(err)
 	var ee *exitError
 	if errors.As(mapped, &ee) {
-		return exitf(ee.code, "%s", red.Redact(ee.msg))
+		return exitf(ee.Code, "%s", red.Redact(ee.Msg))
 	}
 	return exitf(1, "%s", red.Redact(mapped.Error()))
 }

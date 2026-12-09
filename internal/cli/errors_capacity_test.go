@@ -18,16 +18,16 @@ func TestMapErrorCapacityUnavailable(t *testing.T) {
 	mapped := mapError(cause)
 	var ee *exitError
 	require.True(t, asExitError(mapped, &ee))
-	require.Equal(t, 1, ee.code)
-	require.Contains(t, ee.msg, colabapi.ReasonCapacityUnavailable)
-	require.Contains(t, ee.msg, "capacity")
-	require.Contains(t, ee.msg, "retry")
+	require.Equal(t, 1, ee.Code)
+	require.Contains(t, ee.Msg, colabapi.ReasonCapacityUnavailable)
+	require.Contains(t, ee.Msg, "capacity")
+	require.Contains(t, ee.Msg, "retry")
 
 	// Existing typed paths keep their original messages and exit codes.
 	tooMany := mapError(fmt.Errorf("wrapped: %w", colabapi.ErrTooManyAssignments))
 	var tm *exitError
 	require.True(t, asExitError(tooMany, &tm))
-	require.Equal(t, 1, tm.code)
-	require.Contains(t, tm.msg, "precondition failed")
-	require.NotContains(t, tm.msg, colabapi.ReasonCapacityUnavailable)
+	require.Equal(t, 1, tm.Code)
+	require.Contains(t, tm.Msg, "precondition failed")
+	require.NotContains(t, tm.Msg, colabapi.ReasonCapacityUnavailable)
 }

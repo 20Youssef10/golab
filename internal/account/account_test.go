@@ -201,6 +201,46 @@ func TestRegistryAddUseAndRemoveRules(t *testing.T) {
 	}
 }
 
+// P3-5: account names are unique case-insensitively, in Add and in the
+// on-disk validation, because derived per-account file names differ only
+// by case and would collide on case-insensitive volumes. The guard is
+// registry-level, so it holds on every platform.
+func TestRegistryRejectsCaseFoldedNameCollisions(t *testing.T) {
+	r, err := New(filepath.Join(t.TempDir(), FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Ensure(); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Add(Profile{Name: "Alice"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"alice", "ALICE", "aLiCe"} {
+		if err := r.Add(Profile{Name: name}); !errors.Is(err, ErrExists) {
+			t.Errorf("Add(%q) colliding with existing Alice: error = %v, want ErrExists", name, err)
+		}
+	}
+	if profiles, err := r.List(); err != nil || len(profiles) != 2 {
+		t.Fatalf("collision attempts wrote profiles: %+v, %v", profiles, err)
+	}
+
+	// A hand-written registry with fold-colliding profiles is corrupt.
+	dir := t.TempDir()
+	p := filepath.Join(dir, FileName)
+	body := `{"version":1,"active":"Alice","profiles":[{"name":"Alice","created_at":"now"},{"name":"alice","created_at":"now"}]}`
+	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r2, err := New(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r2.Load(); !errors.Is(err, ErrCorrupt) {
+		t.Fatalf("fold-colliding registry error = %v, want ErrCorrupt", err)
+	}
+}
+
 func TestRegistryUpdateNeverLosesMetadata(t *testing.T) {
 	r, err := New(filepath.Join(t.TempDir(), FileName))
 	if err != nil {

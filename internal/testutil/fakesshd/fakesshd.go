@@ -1,6 +1,7 @@
 package fakesshd
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -68,11 +69,23 @@ type Options struct {
 	InjectText [][]byte
 	// OnEvent, if set, is called for every recorded event.
 	OnEvent func(Event)
+	// ExpectedPublicKey, when non-empty, makes the public-key callback
+	// accept only a key whose marshalled blob equals the parsed
+	// advertised public line (E7/P3-9 strict auth). The default
+	// (empty) accepts any presented key, which hides the
+	// .pub-only + unrelated-agent-signer mismatch real sshd rejects.
+	ExpectedPublicKey string
+	// FailGlobalRequests, when true, replies false to wantReply global
+	// requests instead of true (E6 keepalive failure tests). Global
+	// requests are always recorded as "global-request" events (Name is
+	// the request type, e.g. keepalive@openssh.com) instead of being
+	// discarded, whether or not this is set.
+	FailGlobalRequests bool
 }
 
 // Event is one recorded SSH protocol event.
 type Event struct {
-	Type          string // "channel", "auth", "pty-req", "window-change", "env", "exec", "shell"
+	Type          string // "channel", "auth", "pty-req", "window-change", "env", "exec", "shell", "global-request"
 	Term          string
 	Width, Height int
 	Name, Value   string
@@ -263,6 +276,12 @@ func (s *Server) runSSH(c *websocket.Conn) {
 	cfg := &ssh.ServerConfig{
 		PublicKeyCallback: func(_ ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
 			s.record(Event{Type: "auth", Key: strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key)))})
+			if s.opts.ExpectedPublicKey != "" {
+				want, _, _, _, err := ssh.ParseAuthorizedKey([]byte(s.opts.ExpectedPublicKey))
+				if err != nil || want == nil || !bytes.Equal(want.Marshal(), key.Marshal()) {
+					return nil, fmt.Errorf("fakesshd: presented public key does not match the advertised public line")
+				}
+			}
 			return nil, nil
 		},
 	}
@@ -272,7 +291,17 @@ func (s *Server) runSSH(c *websocket.Conn) {
 		return
 	}
 	defer conn.Close()
-	go ssh.DiscardRequests(reqs)
+	// Record global requests (E6 keepalive traffic) instead of
+	// discarding them; the reply preserves DiscardRequests semantics
+	// (true to wantReply) unless FailGlobalRequests is set.
+	go func() {
+		for req := range reqs {
+			s.record(Event{Type: "global-request", Name: req.Type})
+			if req.WantReply {
+				_ = req.Reply(!s.opts.FailGlobalRequests, nil)
+			}
+		}
+	}()
 	for newCh := range chans {
 		if newCh.ChannelType() != "session" {
 			_ = newCh.Reject(ssh.UnknownChannelType, "only session channels")
@@ -363,7 +392,7 @@ func (s *Server) handleSession(ch ssh.Channel, reqs <-chan *ssh.Request) {
 			s.record(Event{Type: "shell"})
 			req.Reply(true, nil)
 			s.channelOutput(ch, s.opts.Banner)
-			s.waitForClient(ch)
+			s.holdShell(ch, reqs)
 			s.replyExitStatus(ch)
 			return
 		case "exec":
@@ -377,7 +406,7 @@ func (s *Server) handleSession(ch ssh.Channel, reqs <-chan *ssh.Request) {
 			if strings.Contains(p.Command, "exec ${SHELL:-/bin/bash} -l") {
 				s.record(Event{Type: "shell", Command: p.Command})
 				s.channelOutput(ch, s.opts.Banner)
-				s.waitForClient(ch)
+				s.holdShell(ch, reqs)
 				s.replyExitStatus(ch)
 				return
 			}
@@ -403,24 +432,71 @@ func (s *Server) channelOutput(ch ssh.Channel, data []byte) {
 	}
 }
 
-func (s *Server) waitForClient(ch ssh.Channel) {
+// holdShell keeps a shell channel open for ShellHold (or until the
+// client closes its stdin / disconnects), recording any further
+// channel requests that arrive meanwhile — notably post-shell
+// window-change (E7/P3-9), which the previous return-after-shell
+// shape never read. Channel data is drained/discarded in a goroutine
+// so client EOF still ends the hold promptly.
+func (s *Server) holdShell(ch ssh.Channel, reqs <-chan *ssh.Request) {
 	hold := s.opts.ShellHold
 	if hold <= 0 {
 		hold = 50 * time.Millisecond
 	}
-	done := make(chan struct{})
+	eof := make(chan struct{})
 	go func() {
 		buf := make([]byte, 256)
 		for {
 			if _, err := ch.Read(buf); err != nil {
-				close(done)
+				close(eof)
 				return
 			}
 		}
 	}()
-	select {
-	case <-done:
-	case <-time.After(hold):
+	timer := time.NewTimer(hold)
+	defer timer.Stop()
+	for {
+		select {
+		case <-eof:
+			return
+		case <-timer.C:
+			return
+		case req, ok := <-reqs:
+			if !ok {
+				return
+			}
+			switch req.Type {
+			case "window-change":
+				var p struct {
+					Columns    uint32
+					Rows       uint32
+					PixelWidth uint32
+					PixHeight  uint32
+				}
+				_ = ssh.Unmarshal(req.Payload, &p)
+				s.record(Event{Type: "window-change", Width: int(p.Columns), Height: int(p.Rows)})
+				req.Reply(true, nil)
+			case "pty-req":
+				var p struct {
+					Term       string
+					Columns    uint32
+					Rows       uint32
+					PixelWidth uint32
+					PixHeight  uint32
+					Modes      string
+				}
+				_ = ssh.Unmarshal(req.Payload, &p)
+				s.record(Event{Type: "pty-req", Term: p.Term, Width: int(p.Columns), Height: int(p.Rows)})
+				req.Reply(true, nil)
+			case "env":
+				var p struct{ Name, Value string }
+				_ = ssh.Unmarshal(req.Payload, &p)
+				s.record(Event{Type: "env", Name: p.Name, Value: p.Value})
+				req.Reply(true, nil)
+			default:
+				req.Reply(false, nil)
+			}
+		}
 	}
 }
 

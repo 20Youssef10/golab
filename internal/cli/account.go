@@ -66,14 +66,22 @@ func ensuredAccountRegistry(d *app.Deps) (*account.Registry, account.File, error
 }
 
 // currentAccountName is the profile this invocation is acting on. Injected
-// test deps often have no resolved Account, so the env and registry are the
-// fallbacks.
+// test deps often have no resolved Account, so the env and then the
+// registry's persisted active profile are the fallbacks — the same
+// precedence app.New uses (flag > GOLAB_ACCOUNT > registry active, P3-6).
+// A registry that cannot be read falls back to default rather than failing
+// a display-only lookup.
 func currentAccountName(d *app.Deps) string {
 	if v := strings.TrimSpace(d.Account); v != "" {
 		return v
 	}
 	if v := app.ConfiguredAccountName(""); v != "" {
 		return v
+	}
+	if r, err := accountRegistry(d); err == nil {
+		if active, err := r.Active(); err == nil && strings.TrimSpace(active) != "" {
+			return active
+		}
 	}
 	return account.DefaultName
 }
@@ -87,8 +95,11 @@ func defaultAccountSignIn(ctx context.Context, d *app.Deps, name string) error {
 	if err != nil {
 		return err
 	}
-	// HTTPClient is where the interactive OAuth flow actually runs.
-	_, err = provider.HTTPClient(ctx, d.Config.Scopes.Scopes())
+	// HTTPClient is where the interactive OAuth flow actually runs. The
+	// scopes are the profile-effective set for this name (explicit --scopes
+	// flag, else the stored profile's recorded set, else the global) so a
+	// sign-in never requests a different set than the profile claims.
+	_, err = provider.HTTPClient(ctx, d.EffectiveScopeMode(name).Scopes())
 	return err
 }
 
@@ -101,7 +112,7 @@ func fetchTokenInfoEmail(ctx context.Context, token string) (string, error) {
 		return "", err
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
-	client := &http.Client{Timeout: 10 * time.Second, Transport: http.DefaultTransport}
+	client := &http.Client{Timeout: 10 * time.Second, Transport: auth.TunedTransport()}
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", err
@@ -132,7 +143,7 @@ func defaultAccountLookupEmail(ctx context.Context, d *app.Deps, name string) (s
 	if err != nil {
 		return "", err
 	}
-	client, err := provider.HTTPClient(ctx, d.Config.Scopes.Scopes())
+	client, err := provider.HTTPClient(ctx, d.EffectiveScopeMode(name).Scopes())
 	if err != nil {
 		return "", err
 	}
@@ -147,7 +158,9 @@ func defaultAccountLookupEmail(ctx context.Context, d *app.Deps, name string) (s
 // persistent --auth flag / COLAB_AUTH value root resolved into
 // d.Config.AuthProvider (root.go), with the oauth2 default when unset
 // (injected test deps commonly leave it zero, which auth.New also treats
-// as oauth2).
+// as oauth2). It is the fallback for a profile that does not exist yet
+// (account add records it); per-profile resolution for existing profiles
+// lives in app.resolveEffectiveAuth.
 func effectiveAuthProvider(d *app.Deps) (auth.AuthProvider, error) {
 	if d == nil || strings.TrimSpace(string(d.Config.AuthProvider)) == "" {
 		return auth.DefaultAuthProvider, nil
@@ -161,12 +174,11 @@ func effectiveAuthProvider(d *app.Deps) (auth.AuthProvider, error) {
 // unparsable stored value cannot arise through account add validation;
 // fall back to the effective global so removal can still proceed.
 //
-// P2-1 boundary: the stored provider is authoritative at add time
-// (accountAddCommand refuses a conflicting explicit --provider and
-// records the effective provider) and at clear time (here). Later
-// invocations still resolve the invocation-global provider in app.New /
-// the factory's default path; making the profile authoritative there is
-// future work, deliberately out of scope for this increment.
+// The stored provider is authoritative at add time (accountAddCommand
+// refuses a conflicting explicit --provider and records the effective
+// provider), at clear time (here), and — since the P2-1 completion — for
+// later invocations too: app.New and the factories resolve it via
+// app.resolveEffectiveAuth unless --auth was explicitly changed.
 func profileAuthProvider(d *app.Deps, p account.Profile) auth.AuthProvider {
 	if strings.TrimSpace(p.Provider) == "" {
 		return auth.DefaultAuthProvider
@@ -366,25 +378,26 @@ func accountUseCommand() *cobra.Command {
 	}
 }
 
-// warnAccountLocalSessions lists the account's locally tracked sessions and
-// warns that their remote VMs were not stopped. Local-only: no control-plane
-// request is made (the account's credentials have just been cleared).
-func warnAccountLocalSessions(d *app.Deps, configDir, name string) {
+// accountLocalSessions lists the account's locally tracked sessions.
+// Local-only: no control-plane request is made. A read failure is returned
+// to the caller, never swallowed: removal must not silently delete a store
+// it could not even list, because the warning about possibly-orphaned
+// remote VMs depends on this read (P3-2).
+func accountLocalSessions(d *app.Deps, configDir, name string) ([]string, error) {
 	store, err := d.AccountSessionStore(configDir, name)
 	if err != nil {
-		return
+		return nil, err
 	}
 	sessions, err := store.List()
-	if err != nil || len(sessions) == 0 {
-		return
+	if err != nil {
+		return nil, err
 	}
 	names := make([]string, 0, len(sessions))
 	for n := range sessions {
 		names = append(names, n)
 	}
 	sort.Strings(names)
-	fmt.Fprintf(d.Stderr, "[colab] Warning: account '%s' still has %d local session(s) (%s); their remote VMs were not stopped and may be orphaned on the previous account.\n",
-		name, len(names), strings.Join(names, ", "))
+	return names, nil
 }
 
 // accountHistoryBase returns the shared history base directory for
@@ -433,19 +446,36 @@ func accountRemoveCommand() *cobra.Command {
 			if profiles, err := r.List(); err == nil && len(profiles) <= 1 {
 				return usagef("[colab] Refusing to remove the last account.")
 			}
-			// 1. Clear the token FIRST (H-07): if this fails the profile —
-			// the only pointer to the account's credentials — stays intact.
-			if err := accountClearToken(cmd.Context(), d, name, profileProvider); err != nil {
-				return exitf(1, "[colab] Account '%s' was not removed because its token could not be cleared: %s", name, logx.Redact(err.Error()))
-			}
 			dir, err := accountConfigDir(d)
 			if err != nil {
 				return err
 			}
-			// 2. Warn about still-tracked local sessions. Remote VMs are
-			// deliberately NOT stopped here (removal is a local credential
-			// operation); the warning makes the orphan risk explicit.
-			warnAccountLocalSessions(d, dir, name)
+			// 1. Inspect local sessions BEFORE clearing anything (P3-2):
+			// the orphan warning must precede credential destruction, and
+			// an unreadable store (e.g. corrupt sessions file) is a hard
+			// stop unless --force — proceeding would delete a store whose
+			// possible remote VMs were never disclosed, leaving the
+			// profile's only trace gone. With --force the failure is
+			// surfaced on stderr and removal proceeds.
+			sessionNames, sessErr := accountLocalSessions(d, dir, name)
+			if sessErr != nil && !force {
+				return exitf(1, "[colab] Account '%s' was not removed because its local session store could not be read (%s). The profile and token are intact; repair or delete the store, or re-run with --force to remove the account anyway.", name, logx.Redact(sessErr.Error()))
+			}
+			if sessErr != nil {
+				fmt.Fprintf(d.Stderr, "[colab] Warning: account '%s' local session store could not be read (%s); its remote VMs were not stopped and may be orphaned on the previous account. Proceeding because --force was given.\n",
+					name, logx.Redact(sessErr.Error()))
+			} else if len(sessionNames) > 0 {
+				// Remote VMs are deliberately NOT stopped here (removal is
+				// a local credential operation); the warning makes the
+				// orphan risk explicit before anything is destroyed.
+				fmt.Fprintf(d.Stderr, "[colab] Warning: account '%s' still has %d local session(s) (%s); their remote VMs were not stopped and may be orphaned on the previous account.\n",
+					name, len(sessionNames), strings.Join(sessionNames, ", "))
+			}
+			// 2. Clear the token (H-07): if this fails the profile —
+			// the only pointer to the account's credentials — stays intact.
+			if err := accountClearToken(cmd.Context(), d, name, profileProvider); err != nil {
+				return exitf(1, "[colab] Account '%s' was not removed because its token could not be cleared: %s", name, logx.Redact(err.Error()))
+			}
 			// 3. Remove the profile.
 			switch err := r.Remove(name, force); {
 			case errors.Is(err, account.ErrActive):
@@ -507,9 +537,17 @@ func accountShowCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			sessionsFile := filepath.Join(dir, account.SessionsFileName(p.Name))
+			// P3-4: for the active account, report the store this
+			// invocation actually opened — an explicit --config /
+			// COLAB_SESSIONS_FILE override (default account) would
+			// otherwise be misreported as the derived path.
+			if p.Name == currentAccountName(d) && d.Store != nil {
+				sessionsFile = d.Store.Path()
+			}
 			view := accountShowJSON{
 				Profile: p, Active: p.Name == active,
-				SessionsFile: filepath.Join(dir, account.SessionsFileName(p.Name)),
+				SessionsFile: sessionsFile,
 			}
 			if asJSON {
 				return json.NewEncoder(d.Stdout).Encode(view)

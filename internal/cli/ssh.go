@@ -235,6 +235,14 @@ func resolveSSHIdentityBeforeAllocation(d *app.Deps, identity string, mode sshx.
 // mapSSHRunError maps the typed errors returned by sshx.Runner to the CLI's
 // exit-code contract. Handshake explanations are produced by
 // sshx.ExplainHandshakeFailure (never by matching status strings here).
+//
+// Host-key trust failures (E7/P3-6) map to exit 2, matching the
+// documented promise in docs/USAGE.md ("a mismatch ... is a usage
+// error (exit 2)"): the remediation is local and user-side (verify the
+// runtime, fix or remove the pin, or correct --accept-host-key), like
+// the key errors above. This covers the TOFU mismatch, the explicit
+// expectation mismatch and a corrupt pin store, all of which may arrive
+// wrapped inside the handshake error.
 func mapSSHRunError(err error) error {
 	if err == nil {
 		return nil
@@ -247,7 +255,11 @@ func mapSSHRunError(err error) error {
 	if errors.As(err, &ke) {
 		return exitf(2, "%s", logx.Redact(ke.Error()))
 	}
-	if errors.Is(err, sshx.ErrNoSSHKey) || errors.Is(err, sshx.ErrUnsupportedKeyType) {
+	var mismatch *sshx.HostKeyMismatchError
+	var expectation *sshx.HostKeyExpectationError
+	if errors.As(err, &mismatch) || errors.As(err, &expectation) ||
+		errors.Is(err, sshx.ErrCorruptHostKeyStore) ||
+		errors.Is(err, sshx.ErrNoSSHKey) || errors.Is(err, sshx.ErrUnsupportedKeyType) {
 		return exitf(2, "[colab] %s", logx.Redact(err.Error()))
 	}
 	return exitf(1, "[colab] %s", logx.Redact(err.Error()))

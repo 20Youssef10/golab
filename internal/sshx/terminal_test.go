@@ -14,6 +14,9 @@ import (
 
 // Ports upstream tests/test_ssh_workdir.py::test_interactive_ssh_builds_args
 // and doc 04 §4 (PTY + resize). The fake sshd records pty-req/window-change/env.
+// P3-4: a PTY is now requested only when both stdio sides are terminals,
+// so this TTY-case contract forces both overrides true; the piped case
+// is pinned separately by TestInteractiveNoPTYWhenPipedStdio.
 func TestInteractiveRequestsPTYAndWorkingDir(t *testing.T) {
 	srv := newFakeServer(t, fakesshd.Options{
 		Banner:    []byte("SHELL-READY\n"),
@@ -23,6 +26,7 @@ func TestInteractiveRequestsPTYAndWorkingDir(t *testing.T) {
 	rc, err := newRunner(t, Config{
 		ProxyURL: srv.URL(), Token: logx.NewSecret("TOK"), Mode: ModeInteractive,
 		Identity: writeKey(t), Stdin: strings.NewReader(""), Stdout: &out, Stderr: &bytes.Buffer{},
+		StdinTTY: boolPtr(true), StdoutTTY: boolPtr(true),
 	}).Run(context.Background())
 	if err != nil {
 		t.Fatalf("Run: %v", err)
@@ -56,12 +60,56 @@ func TestInteractiveRequestsPTYAndWorkingDir(t *testing.T) {
 	}
 }
 
+// P3-4: interactive mode must not request a PTY when either stdio side
+// is piped (a PTY would merge remote stderr into stdout and apply
+// terminal output processing, breaking byte-exact piped output). The
+// shell still runs; only the pty-req is suppressed. Mirrors the cmd-mode
+// matrix in TestRunCommandPTYOnlyWhenBothTTY.
+func TestInteractiveNoPTYWhenPipedStdio(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		stdin  bool
+		stdout bool
+	}{
+		{"stdin-piped", false, true},
+		{"stdout-piped", true, false},
+		{"both-piped", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newFakeServer(t, fakesshd.Options{Banner: []byte("SHELL-READY\n")})
+			var out bytes.Buffer
+			rc, err := newRunner(t, Config{
+				ProxyURL: srv.URL(), Token: logx.NewSecret("TOK"), Mode: ModeInteractive,
+				Identity: writeKey(t), Stdin: strings.NewReader(""), Stdout: &out, Stderr: &bytes.Buffer{},
+				StdinTTY: boolPtr(tc.stdin), StdoutTTY: boolPtr(tc.stdout),
+			}).Run(context.Background())
+			if err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			if rc != 0 {
+				t.Fatalf("rc = %d; want 0", rc)
+			}
+			if out.String() != "SHELL-READY\n" {
+				t.Fatalf("stdout = %q; want banner byte-exactly", out.String())
+			}
+			for _, ev := range srv.Events() {
+				if ev.Type == "pty-req" {
+					t.Fatalf("pty-req requested with piped stdio (stdinTTY=%v stdoutTTY=%v): %+v", tc.stdin, tc.stdout, srv.Events())
+				}
+			}
+		})
+	}
+}
+
 // Ports doc 04 §4 and R-07: window changes are forwarded to the remote PTY.
+// A window-change only has a PTY to resize when both stdio sides are
+// terminals (P3-4), so force both overrides for this contract.
 func TestWindowChangeForwarded(t *testing.T) {
 	srv := newFakeServer(t, fakesshd.Options{Banner: []byte("x"), ShellHold: 50 * 1e6})
 	_, err := newRunner(t, Config{
 		ProxyURL: srv.URL(), Token: logx.NewSecret("TOK"), Mode: ModeInteractive,
 		Identity: writeKey(t), Stdin: strings.NewReader("exit\n"), Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{},
+		StdinTTY: boolPtr(true), StdoutTTY: boolPtr(true),
 	}).Run(context.Background())
 	if err != nil {
 		t.Fatalf("Run: %v", err)

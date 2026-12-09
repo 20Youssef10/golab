@@ -19,6 +19,7 @@ import (
 	"golang.org/x/oauth2"
 
 	"github.com/20Youssef10/golab/internal/app"
+	"github.com/20Youssef10/golab/internal/auth"
 	"github.com/20Youssef10/golab/internal/doctor"
 	"github.com/20Youssef10/golab/internal/logx"
 	"github.com/20Youssef10/golab/internal/state"
@@ -153,7 +154,7 @@ func printWhoami(ctx context.Context, d *app.Deps, provider, token, endpoint str
 		return exitf(1, "[colab] whoami: could not build request.")
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
-	client := &http.Client{Timeout: 10 * time.Second, Transport: http.DefaultTransport}
+	client := &http.Client{Timeout: 10 * time.Second, Transport: auth.TunedTransport()}
 	resp, err := client.Do(req)
 	if err != nil {
 		return exitf(1, "[colab] whoami: tokeninfo request failed: %s", logx.Redact(err.Error()))
@@ -213,7 +214,9 @@ func whoamiCommand() *cobra.Command {
 			if err != nil {
 				return exitf(1, "[colab] whoami: %s", logx.Redact(err.Error()))
 			}
-			return printWhoami(cmd.Context(), d, string(d.Config.AuthProvider), token, tokenInfoURL)
+			// Display the profile-effective provider (P2-1 completion):
+			// the stored profile wins unless --auth was explicitly changed.
+			return printWhoami(cmd.Context(), d, string(d.EffectiveAuthProvider(currentAccountName(d))), token, tokenInfoURL)
 		},
 	}
 }
@@ -237,10 +240,11 @@ var publicAPIGCloudRunner doctor.GCloudRunner
 // publicAPIPrerequisites reports only locally available indicators and never
 // provisions anything. Results stay on stdout; these notes are diagnostics.
 func publicAPIPrerequisites(ctx context.Context, d *app.Deps) doctor.Prerequisites {
+	active := currentAccountName(d)
 	return doctor.InspectPrerequisites(ctx, doctor.PrerequisiteConfig{
 		Getenv:       os.Getenv,
-		AuthProvider: string(d.Config.AuthProvider),
-		ScopeMode:    string(d.Config.Scopes),
+		AuthProvider: string(d.EffectiveAuthProvider(active)),
+		ScopeMode:    string(d.EffectiveScopeMode(active)),
 		RunGCloud:    publicAPIGCloudRunner, // nil -> doctor's bounded read-only default
 	})
 }

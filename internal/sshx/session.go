@@ -43,7 +43,16 @@ func runCommand(ctx context.Context, nc net.Conn, key KeyMaterial, cfg Config, p
 func (r *Runner) runInteractive(ctx context.Context, nc net.Conn, key KeyMaterial, cfg Config) (int, error) {
 	fd := uintptr(0)
 	rawOK := false
-	tty := cfg.StdinTTY == nil || *cfg.StdinTTY
+	// P3-4: a PTY is requested only when BOTH stdin and stdout are
+	// terminals (mirroring runCommand's piped definition). Interactive
+	// mode previously requested one unconditionally, so a piped stdin
+	// (`echo hi | golab ssh`) got terminal output processing (ONLCR)
+	// and merged remote stderr instead of byte-exact streams. TTY
+	// detection goes through the Runner helpers so a nil override
+	// auto-detects the process streams (and tests can force either
+	// side) instead of treating nil as "terminal".
+	tty := r.stdinTTY()
+	wantPTY := tty && r.stdoutTTY()
 	if f, ok := cfg.Stdin.(*os.File); ok && tty {
 		if candidate, ok := rawFD(f); ok {
 			fd, rawOK = candidate, true
@@ -75,8 +84,10 @@ func (r *Runner) runInteractive(ctx context.Context, nc net.Conn, key KeyMateria
 	}
 	// F-05: hasFD tracks "stdin is a raw-capable terminal" separately from the
 	// fd value — os.Stdin.Fd() is 0 on Unix, so fd != 0 must never gate the
-	// resize watcher.
-	return runSSH(ctx, nc, key, cfg, RemoteInteractiveCommand(), true, fd, rawOK)
+	// resize watcher. wantPTY is gated on both stdio sides being
+	// terminals (P3-4, above); rawOK still requires a raw-capable stdin
+	// file for the resize watcher.
+	return runSSH(ctx, nc, key, cfg, RemoteInteractiveCommand(), wantPTY, fd, rawOK)
 }
 
 func runSSH(ctx context.Context, nc net.Conn, key KeyMaterial, cfg Config,
@@ -90,7 +101,10 @@ func runSSH(ctx context.Context, nc net.Conn, key KeyMaterial, cfg Config,
 			return 255, fmt.Errorf("host-key store: %w", err)
 		}
 	}
-	host := hostIdentity(cfg.ProxyURL)
+	host, err := hostIdentity(cfg.ProxyURL)
+	if err != nil {
+		return 255, fmt.Errorf("host-key identity: %w", err)
+	}
 	cc, chans, reqs, err := ssh.NewClientConn(nc, host,
 		newSSHClientConfig(key.Signers, tofuHostKeyCallback(store, host)))
 	if err != nil {
@@ -120,6 +134,13 @@ func runSSH(ctx context.Context, nc net.Conn, key KeyMaterial, cfg Config,
 		case <-done:
 		}
 	}()
+
+	// E6: optional SSH-level keepalive. Off by default (mirroring
+	// OpenSSH); when enabled, repeated failure closes the client so
+	// the session unwinds via the same paths as a ctx cancellation.
+	if cfg.KeepAliveInterval > 0 {
+		go keepAliveLoop(client, cfg.KeepAliveInterval, done)
+	}
 
 	if wantPTY {
 		width, height := 80, 24
@@ -171,6 +192,42 @@ func runSSH(ctx context.Context, nc net.Conn, key KeyMaterial, cfg Config,
 		return 255, nil
 	}
 	return 255, err
+}
+
+// keepAliveName is the OpenSSH global-request keepalive name (E6).
+const keepAliveName = "keepalive@openssh.com"
+
+// maxKeepAliveFailures is the number of consecutive failed keepalive
+// requests (transport error or a false reply) after which the client is
+// closed: a single transient failure must not kill a healthy session,
+// but a wedged or half-open peer must not hang it until a keypress.
+const maxKeepAliveFailures = 2
+
+// keepAliveLoop sends keepalive@openssh.com global requests with
+// wantReply=true at interval cadence until done closes (runSSH exit) or
+// repeated failure closes the client. A successful reply resets the
+// failure count.
+func keepAliveLoop(client *ssh.Client, interval time.Duration, done <-chan struct{}) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	failures := 0
+	for {
+		select {
+		case <-done:
+			return
+		case <-ticker.C:
+		}
+		ok, _, err := client.SendRequest(keepAliveName, true, nil)
+		if err != nil || !ok {
+			failures++
+			if failures >= maxKeepAliveFailures {
+				_ = client.Close()
+				return
+			}
+			continue
+		}
+		failures = 0
+	}
 }
 
 // sendWindowChange emits the initial and subsequent window-change requests.

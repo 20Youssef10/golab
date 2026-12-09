@@ -19,7 +19,7 @@ func exitCodeOf(t *testing.T, err error) int {
 	}
 	var ee *exitError
 	if errors.As(err, &ee) {
-		return ee.code
+		return ee.Code
 	}
 	return -1
 }
