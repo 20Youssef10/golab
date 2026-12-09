@@ -1019,7 +1019,9 @@ func TestSSHReleaseBinaryNeverAcceptsChangedKeyImplicitly(t *testing.T) {
 // usage error (exit 2)"), including when wrapped inside the SSH
 // handshake error, as they arrive from a live run. Handshake (WS
 // upgrade) failures stay 1, key discovery failures stay 2, and anything
-// else stays 1.
+// else stays 1. Exit-1 branches now return bare errors (B-10 batch J2),
+// so the table maps through mapError before asserting; exit-2 branches
+// pass through unchanged. Assertions are the same codes as before.
 func TestMapSSHRunErrorExitCodes(t *testing.T) {
 	mismatch := &sshx.HostKeyMismatchError{
 		Host: "http://127.0.0.1:22", Expected: "SHA256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -1046,7 +1048,7 @@ func TestMapSSHRunErrorExitCodes(t *testing.T) {
 		{"generic", errors.New("boom"), 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			mapped := mapSSHRunError(tc.err)
+			mapped := mapError(mapSSHRunError(tc.err))
 			var ee *exitError
 			if !errors.As(mapped, &ee) {
 				t.Fatalf("mapped error %T is not an *exitError: %v", mapped, mapped)

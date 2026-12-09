@@ -1,12 +1,12 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/spf13/cobra"
 
-	"github.com/20Youssef10/golab/internal/logx"
 	"github.com/20Youssef10/golab/internal/state"
 )
 
@@ -39,12 +39,12 @@ func useCommand() *cobra.Command {
 			// P3-1: preliminary Load only for the distinct load-failure
 			// message; the mutation+save is atomic inside Update.
 			if _, err := d.SettingsStore.Load(); err != nil {
-				return exitf(1, "[colab] use: %s", logx.Redact(err.Error()))
+				return errors.New("use: " + err.Error())
 			}
 			if err := d.SettingsStore.Update(func(s *state.Settings) {
 				s.DefaultSession = name
 			}); err != nil {
-				return exitf(1, "[colab] use: could not save settings: %s", logx.Redact(err.Error()))
+				return errors.New("use: could not save settings: " + err.Error())
 			}
 			if clear {
 				fmt.Fprintln(d.Stderr, "[colab] Default session cleared.")

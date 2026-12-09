@@ -3,7 +3,7 @@
 Install golab (including `golab mcp`) on Windows from a verified signed release.
 .DESCRIPTION
 Downloads over HTTPS (curl.exe when present, pinned to HTTPS redirects;
-Invoke-WebRequest fallback), Get-FileHash for the checksum gate,
+HttpClient manual-redirect fallback), Get-FileHash for the checksum gate,
 Expand-Archive for the signed .zip release asset and a small .NET
 GZipStream tar reader for the flat skills bundle. No package manager;
 curl.exe (Windows 10 1803+) is preferred but not required. Downloads are
@@ -66,13 +66,14 @@ try { Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction Stop 
 # PowerShell 5.1 keeps working) — for every redirect too: `--proto-redir
 # =https`, mirroring install.sh, refuses any redirect downgrade to
 # plaintext while still following the legitimate github.com -> CDN hops.
-# RESIDUAL (F-07.2, fallback path only): without curl.exe, Invoke-WebRequest
-# follows redirects itself, so a downgrade is not refused there — integrity
-# still rests on the SHA-256 + cosign gate before anything is executed.
-# Manual redirect handling with per-hop scheme checks needs a PowerShell
-# 5.1/7-safe implementation verified under pwsh; deferred rather than faked
-# blind (a botched -MaximumRedirection 0 loop would break the legitimate
-# github.com -> CDN redirects every release download relies on).
+# The fallback (no curl.exe) pins redirects the same way: HttpClient with
+# AllowAutoRedirect=false and a manual loop (max 5 hops) where every
+# redirect Location must be an absolute HTTPS URI or the download is
+# refused. Integrity still rests on the SHA-256 + cosign gate before
+# anything is executed. GetAwaiter().GetResult() (not .Result) keeps task
+# faults unwrapped on both .NET Framework (PS 5.1) and .NET (PS 7);
+# handler, client, each response and the copy streams are disposed in
+# finally blocks.
 function Save-Url {
     param([string] $Uri, [string] $Path)
     if (-not $Uri.StartsWith('https://', [System.StringComparison]::Ordinal)) {
@@ -83,7 +84,53 @@ function Save-Url {
         & $curl.Source -fsSL --proto-redir '=https' -o $Path $Uri
         if ($LASTEXITCODE -ne 0) { throw "download failed: $Uri" }
     } else {
-        Invoke-WebRequest -Uri $Uri -OutFile $Path -UseBasicParsing -TimeoutSec 300
+        try { Add-Type -AssemblyName System.Net.Http -ErrorAction Stop } catch { }
+        $handler = [System.Net.Http.HttpClientHandler]::new()
+        $handler.AllowAutoRedirect = $false
+        $client = [System.Net.Http.HttpClient]::new($handler)
+        $client.Timeout = [System.TimeSpan]::FromSeconds(300)
+        try {
+            $current = $Uri
+            $redirects = 0
+            while ($true) {
+                $response = $null
+                $next = $null
+                try {
+                    $response = $client.GetAsync($current).GetAwaiter().GetResult()
+                    $status = [int]$response.StatusCode
+                    if ($status -in @(301, 302, 303, 307, 308)) {
+                        $location = $response.Headers.Location
+                        if ($null -eq $location -or -not $location.IsAbsoluteUri -or $location.Scheme -ne 'https') {
+                            throw "refusing non-HTTPS redirect for: $Uri"
+                        }
+                        $next = $location
+                    } elseif ($status -lt 200 -or $status -ge 300) {
+                        throw "download failed: $Uri"
+                    } else {
+                        $stream = $response.Content.ReadAsStreamAsync().GetAwaiter().GetResult()
+                        try {
+                            $fileStream = [System.IO.File]::Create($Path)
+                            try {
+                                $stream.CopyTo($fileStream)
+                            } finally {
+                                $fileStream.Dispose()
+                            }
+                        } finally {
+                            $stream.Dispose()
+                        }
+                    }
+                } finally {
+                    if ($null -ne $response) { $response.Dispose() }
+                }
+                if ($null -eq $next) { break }
+                $redirects++
+                if ($redirects -gt 5) { throw "too many redirects: $Uri" }
+                $current = $next
+            }
+        } finally {
+            $client.Dispose()
+            $handler.Dispose()
+        }
     }
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw "download failed: $Uri" }
 }

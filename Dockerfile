@@ -11,11 +11,19 @@
 # Version-tagged bases are digest-pinned (tag@sha256, F-09): refresh by
 # fetching the manifest digest for the tag from its registry and
 # re-verifying with the Docker build (CI docker job runs the verify
-# stage). The distroless runtime base is the exception: `:nonroot` is a
-# floating tag whose digests rotate and get garbage-collected upstream,
-# and buildx could not resolve the pinned index digest in CI
-# (2026-12-09, "not found" despite the registry serving it anonymously),
-# so it stays tag-pinned; revisit if distroless publishes versioned tags.
+# stage). The distroless runtime base is instead pinned by commit tag
+# (`nonroot-<commit>`: content is immutable per tag). A digest suffix is
+# omitted because buildx index-digest resolution failed in CI
+# (2026-12-09, "not found" despite the registry serving it), and the
+# floating `:nonroot` index digests rotate and get garbage-collected
+# upstream, so a pinned index digest does not survive (verified
+# 2026-12-09: the previously fetched digest no longer resolves; the tag
+# below carries that day's current `nonroot` index digest). Refresh:
+# re-fetch https://gcr.io/v2/distroless/static-debian12/tags/list, take
+# the `nonroot-<commit>` alias for the then-current `nonroot` digest (if
+# several aliases share a digest they carry identical content; the
+# lexicographically first alias is used here), bump the tag below, then
+# verify with `docker build` (CI docker job).
 FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS builder
 ARG TARGETOS=linux
 ARG TARGETARCH=amd64
@@ -39,7 +47,7 @@ RUN /usr/local/bin/golab --help >/dev/null \
  && test -f /usr/share/golab/skills/golab-operations/SKILL.md \
  && test -f /usr/share/golab/skills/colab-mcp/SKILL.md
 
-FROM gcr.io/distroless/static-debian12:nonroot AS runtime
+FROM gcr.io/distroless/static-debian12:nonroot-0170310d2620046d308a2b1cc1d2a4303fa71946 AS runtime
 COPY --from=builder /out/golab /golab
 COPY .agents/skills /usr/share/golab/skills
 ENV GOLAB_SKILLS_DIR=/usr/share/golab/skills

@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/spf13/cobra"
+
+	"github.com/20Youssef10/golab/internal/cli/auditcmd"
 )
 
 // runNewCommand executes a command family owned by this work package without
@@ -20,7 +22,7 @@ func runNewCommand(t *testing.T, h *testHarness, args ...string) int {
 	// Idempotent so the tests still work once the orchestrator registers the
 	// same commands in the shared register.go.
 	addIfMissing(root, "doctor", RegisterDoctorCommands)
-	addIfMissing(root, "audit", RegisterAuditCommands)
+	addIfMissing(root, "audit", auditcmd.RegisterAuditCommands)
 	addIfMissing(root, "budget", RegisterBudgetCommands)
 	addIfMissing(root, "bundle", RegisterBundleCommands)
 	addIfMissing(root, "agentout", RegisterAgentOutCommands)

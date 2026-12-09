@@ -1,4 +1,9 @@
-package cli
+// Package logoutcmd is the `logout` command family, extracted from
+// internal/cli (B-12 step 5, 2026-12-09). It depends only on the shared leaf
+// (internal/cli/shared) for the argument validator and deps accessor, and on
+// app.Deps.CurrentAccountName for the active account; package cli registers
+// it from register.go.
+package logoutcmd
 
 import (
 	"errors"
@@ -7,17 +12,17 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/20Youssef10/golab/internal/auth"
+	"github.com/20Youssef10/golab/internal/cli/shared"
 	"github.com/20Youssef10/golab/internal/logx"
 	"github.com/20Youssef10/golab/internal/state"
 )
 
-// RegisterLogoutCommands is the orchestrator hook: call it from
-// registerCommands (register.go is owned by another work package).
+// RegisterLogoutCommands adds `logout` to the root command tree.
 func RegisterLogoutCommands(root *cobra.Command) {
-	root.AddCommand(logoutCommand())
+	root.AddCommand(LogoutCommand())
 }
 
-// logoutCommand ports upstream PR #266. It clears local credentials only:
+// LogoutCommand ports upstream PR #266. It clears local credentials only:
 //
 //   - OAuth2: keyring (google-colab-cli / oauth_token), the 0600 fallback and
 //     Python's legacy token.json are removed via auth.TokenClearer.
@@ -29,14 +34,14 @@ func RegisterLogoutCommands(root *cobra.Command) {
 // client is shared with the Google Cloud SDK) and does NOT stop any VM. Under
 // --auth=adc it only prints gcloud's revocation guidance. No token is ever
 // printed. The command is idempotent.
-func logoutCommand() *cobra.Command {
+func LogoutCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:   "logout",
 		Short: "Clear local credentials to sign out or switch accounts",
-		Args:  noArgs,
+		Args:  shared.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			d := depsOf(cmd)
-			if d.EffectiveAuthProvider(currentAccountName(d)) == auth.AuthADC {
+			d := shared.DepsOf(cmd)
+			if d.EffectiveAuthProvider(d.CurrentAccountName()) == auth.AuthADC {
 				fmt.Fprintln(d.Stderr, "[colab] Using --auth=adc. Run 'gcloud auth application-default revoke' to sign out.")
 				return nil
 			}

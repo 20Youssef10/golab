@@ -90,7 +90,7 @@ func updateErrorSentinels(err error) []string {
 func runUpdate(ctx context.Context, d *app.Deps, cfg update.Config, doInstall bool) error {
 	rel, due, err := update.Check(ctx, cfg)
 	if err != nil {
-		return exitf(1, "[colab] Update check failed: %s", logx.Redact(err.Error()))
+		return errors.New("Update check failed: " + err.Error())
 	}
 	return applyUpdate(ctx, d, cfg, rel, due, doInstall)
 }

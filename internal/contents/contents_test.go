@@ -473,14 +473,17 @@ func TestReadStream(t *testing.T) {
 }
 
 // P3-7: on the dst path the JSON string content is unescaped incrementally
-// (jsonStringStreamReader) instead of being unmarshalled into a second
-// full-size string. Escaped payloads must decode byte-identically to the
-// retained path: base64 with a \u escape, plain text with quote/backslash
-// escapes, and a surrogate pair (U+1F600) in text.
+// (jsonStringStreamReader over the model scanner) instead of being
+// unmarshalled into a second full-size string. Escaped payloads must
+// decode byte-identically to the retained path: base64 with a \u escape,
+// plain text with quote/backslash escapes, and a surrogate pair (U+1F600)
+// in text. The P3-7 completion must also handle "content" BEFORE "format"
+// (the scanner spools until the format is known), on both the streaming
+// and retained paths.
 func TestDecodeModelStreamsEscapedStringContent(t *testing.T) {
 	b64Body := "{\"name\":\"f\",\"type\":\"file\",\"format\":\"base64\",\"content\":\"\\u0061Gk=\"}"
 	var b64Dst bytes.Buffer
-	m, err := decodeModel(newJSONDecoder(strings.NewReader(b64Body)), &b64Dst)
+	m, err := decodeModel(strings.NewReader(b64Body), &b64Dst)
 	if err != nil {
 		t.Fatalf("decodeModel base64-escaped: %v", err)
 	}
@@ -494,18 +497,89 @@ func TestDecodeModelStreamsEscapedStringContent(t *testing.T) {
 	// Text: ab"c\d plus U+1F600 (surrogate pair) written with escapes.
 	textBody := "{\"name\":\"f\",\"type\":\"file\",\"format\":\"text\",\"content\":\"ab\\\"c\\\\d\\uD83D\\uDE00e\"}"
 	var textDst bytes.Buffer
-	if _, err := decodeModel(newJSONDecoder(strings.NewReader(textBody)), &textDst); err != nil {
+	if _, err := decodeModel(strings.NewReader(textBody), &textDst); err != nil {
 		t.Fatalf("decodeModel text-escaped: %v", err)
 	}
 	if want := "ab\"c\\d\U0001F600e"; textDst.String() != want {
 		t.Errorf("text stream = %q, want %q", textDst.String(), want)
 	}
 
+	// Content before format (spool path): same escaped payloads, keys in
+	// the other order (Go map marshalling in the fakes emits this order).
+	b64FirstBody := "{\"name\":\"f\",\"content\":\"\\u0061Gk=\",\"format\":\"base64\",\"type\":\"file\"}"
+	var b64FirstDst bytes.Buffer
+	m2, err := decodeModel(strings.NewReader(b64FirstBody), &b64FirstDst)
+	if err != nil {
+		t.Fatalf("decodeModel base64 content-first: %v", err)
+	}
+	if b64FirstDst.String() != "hi" {
+		t.Errorf("base64 content-first stream = %q, want %q", b64FirstDst.String(), "hi")
+	}
+	if m2.Format != "base64" || !m2.ContentPresent() || len(m2.Content) != 0 {
+		t.Errorf("content-first model: format=%q present=%v retained=%d bytes", m2.Format, m2.ContentPresent(), len(m2.Content))
+	}
+
+	textFirstBody := "{\"content\":\"ab\\\"c\\\\d\\uD83D\\uDE00e\",\"format\":\"text\",\"name\":\"f\",\"type\":\"file\"}"
+	var textFirstDst bytes.Buffer
+	if _, err := decodeModel(strings.NewReader(textFirstBody), &textFirstDst); err != nil {
+		t.Fatalf("decodeModel text content-first: %v", err)
+	}
+	if want := "ab\"c\\d\U0001F600e"; textFirstDst.String() != want {
+		t.Errorf("text content-first stream = %q, want %q", textFirstDst.String(), want)
+	}
+
+	// Retained path with content before format: decoded bytes land in
+	// Model.Content (spool replay), as before the scanner.
+	m3, err := decodeModel(strings.NewReader(b64FirstBody), nil)
+	if err != nil {
+		t.Fatalf("decodeModel retained content-first: %v", err)
+	}
+	if string(m3.Content) != "hi" || !m3.ContentPresent() {
+		t.Errorf("retained content-first: content=%q present=%v, want %q present", m3.Content, m3.ContentPresent(), "hi")
+	}
+
 	// An invalid escape on the streaming path is an error, not silent data.
 	badBody := `{"name":"f","type":"file","format":"text","content":"a\xb"}`
 	var badDst bytes.Buffer
-	if _, err := decodeModel(newJSONDecoder(strings.NewReader(badBody)), &badDst); err == nil {
+	if _, err := decodeModel(strings.NewReader(badBody), &badDst); err == nil {
 		t.Errorf("invalid escape decoded without error (dst=%q)", badDst.String())
+	}
+	// And on the spool path (content before format).
+	badFirstBody := `{"content":"a\xb","format":"text","name":"f","type":"file"}`
+	var badFirstDst bytes.Buffer
+	if _, err := decodeModel(strings.NewReader(badFirstBody), &badFirstDst); err == nil {
+		t.Errorf("invalid escape (content-first) decoded without error (dst=%q)", badFirstDst.String())
+	}
+}
+
+// TestReadStreamLargeContentFirst covers a >1MiB base64 string-content
+// download with "content" before "format" on the wire: bytes must arrive
+// at dst exactly and nothing may be retained in the model (P3-7 spool
+// path at scale; the explicit wire order does not rely on map sorting).
+func TestReadStreamLargeContentFirst(t *testing.T) {
+	want := make([]byte, (1<<20)+12345)
+	for i := range want {
+		want[i] = byte(i % 251)
+	}
+	encoded := base64.StdEncoding.EncodeToString(want)
+	srv := newFakeContents(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprintf(w, `{"name":"big.bin","type":"file","content":%q,"format":"base64","size":%d}`, encoded, len(want))
+	})
+	c := mustClient(t, testConfig(srv.URL))
+
+	var dst bytes.Buffer
+	m, err := c.ReadStream(context.Background(), "content/big.bin", &dst)
+	if err != nil {
+		t.Fatalf("ReadStream large: %v", err)
+	}
+	if !bytes.Equal(dst.Bytes(), want) {
+		t.Fatalf("streamed %d bytes, want %d identical bytes", dst.Len(), len(want))
+	}
+	if len(m.Content) != 0 {
+		t.Errorf("model retained %d content bytes in streaming mode", len(m.Content))
+	}
+	if m.Size == nil || *m.Size != int64(len(want)) {
+		t.Errorf("model size = %v, want %d", m.Size, len(want))
 	}
 }
 

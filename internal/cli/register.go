@@ -3,7 +3,9 @@ package cli
 import (
 	"github.com/spf13/cobra"
 
+	"github.com/20Youssef10/golab/internal/cli/auditcmd"
 	"github.com/20Youssef10/golab/internal/cli/compatcmd"
+	"github.com/20Youssef10/golab/internal/cli/logoutcmd"
 )
 
 // registerCommands is the single registration point. Additional command
@@ -21,9 +23,9 @@ func registerCommands(root *cobra.Command) {
 	registerUpdateCommand(root)
 	registerMCPCommand(root)
 	registerExtraUtilityCommands(root)
-	RegisterLogoutCommands(root)
+	logoutcmd.RegisterLogoutCommands(root)
 	RegisterDoctorCommands(root)
-	RegisterAuditCommands(root)
+	auditcmd.RegisterAuditCommands(root)
 	RegisterBudgetCommands(root)
 	RegisterBundleCommands(root)
 	RegisterAgentOutCommands(root)

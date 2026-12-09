@@ -65,25 +65,14 @@ func ensuredAccountRegistry(d *app.Deps) (*account.Registry, account.File, error
 	return r, f, err
 }
 
-// currentAccountName is the profile this invocation is acting on. Injected
-// test deps often have no resolved Account, so the env and then the
-// registry's persisted active profile are the fallbacks — the same
-// precedence app.New uses (flag > GOLAB_ACCOUNT > registry active, P3-6).
-// A registry that cannot be read falls back to default rather than failing
-// a display-only lookup.
+// currentAccountName is the profile this invocation is acting on. It is a
+// thin wrapper delegating to app.Deps.CurrentAccountName (B-12 step 4): the
+// resolution logic (injected Account > GOLAB_ACCOUNT env via
+// app.ConfiguredAccountName > registry Active() > default) lives in the app
+// package so extracted command families can reach it without importing
+// package cli. Existing cli callers are unchanged.
 func currentAccountName(d *app.Deps) string {
-	if v := strings.TrimSpace(d.Account); v != "" {
-		return v
-	}
-	if v := app.ConfiguredAccountName(""); v != "" {
-		return v
-	}
-	if r, err := accountRegistry(d); err == nil {
-		if active, err := r.Active(); err == nil && strings.TrimSpace(active) != "" {
-			return active
-		}
-	}
-	return account.DefaultName
+	return d.CurrentAccountName()
 }
 
 func defaultAccountSignIn(ctx context.Context, d *app.Deps, name string) error {
@@ -270,7 +259,7 @@ func accountAddCommand() *cobra.Command {
 				Name: name, Email: strings.TrimSpace(email),
 				Provider: effective.String(), Scopes: d.Config.Scopes.Scopes(),
 			}); err != nil {
-				return exitf(1, "[colab] account add: %s", logx.Redact(err.Error()))
+				return errors.New("account add: " + err.Error())
 			}
 			if effective == auth.AuthADC {
 				fmt.Fprintf(d.Stderr, "[colab] Account '%s' added. Sign-in uses the machine's shared gcloud ADC identity; no per-account ADC token is stored.\n", name)
@@ -279,11 +268,9 @@ func accountAddCommand() *cobra.Command {
 			}
 			if err := accountSignIn(cmd.Context(), d, name); err != nil {
 				if effective == auth.AuthADC {
-					return exitf(1, "[colab] Account '%s' was added but sign-in did not complete (%s). Finish sign-in with the shared gcloud ADC identity in your own terminal, then run 'golab account use %s'.",
-						name, logx.Redact(err.Error()), name)
+					return errors.New("Account '" + name + "' was added but sign-in did not complete (" + err.Error() + "). Finish sign-in with the shared gcloud ADC identity in your own terminal, then run 'golab account use " + name + "'.")
 				}
-				return exitf(1, "[colab] Account '%s' was added but sign-in did not complete (%s). Finish the human-only OAuth consent in your own terminal, then run 'golab account use %s'.",
-					name, logx.Redact(err.Error()), name)
+				return errors.New("Account '" + name + "' was added but sign-in did not complete (" + err.Error() + "). Finish the human-only OAuth consent in your own terminal, then run 'golab account use " + name + "'.")
 			}
 			// Best-effort Profile.Email from tokeninfo (D14): only when the
 			// caller did not supply --email, and a lookup failure never
@@ -459,7 +446,7 @@ func accountRemoveCommand() *cobra.Command {
 			// surfaced on stderr and removal proceeds.
 			sessionNames, sessErr := accountLocalSessions(d, dir, name)
 			if sessErr != nil && !force {
-				return exitf(1, "[colab] Account '%s' was not removed because its local session store could not be read (%s). The profile and token are intact; repair or delete the store, or re-run with --force to remove the account anyway.", name, logx.Redact(sessErr.Error()))
+				return errors.New("Account '" + name + "' was not removed because its local session store could not be read (" + sessErr.Error() + "). The profile and token are intact; repair or delete the store, or re-run with --force to remove the account anyway.")
 			}
 			if sessErr != nil {
 				fmt.Fprintf(d.Stderr, "[colab] Warning: account '%s' local session store could not be read (%s); its remote VMs were not stopped and may be orphaned on the previous account. Proceeding because --force was given.\n",
@@ -474,7 +461,7 @@ func accountRemoveCommand() *cobra.Command {
 			// 2. Clear the token (H-07): if this fails the profile —
 			// the only pointer to the account's credentials — stays intact.
 			if err := accountClearToken(cmd.Context(), d, name, profileProvider); err != nil {
-				return exitf(1, "[colab] Account '%s' was not removed because its token could not be cleared: %s", name, logx.Redact(err.Error()))
+				return errors.New("Account '" + name + "' was not removed because its token could not be cleared: " + err.Error())
 			}
 			// 3. Remove the profile.
 			switch err := r.Remove(name, force); {
@@ -490,7 +477,7 @@ func accountRemoveCommand() *cobra.Command {
 			// 4. Clean isolated local leftovers (session store + .bak/.lock,
 			// settings, token file, per-account history).
 			if err := account.RemoveLocalState(dir, accountHistoryBase(dir), name); err != nil {
-				return exitf(1, "[colab] Account '%s' was removed but its local state could not be fully deleted: %s", name, logx.Redact(err.Error()))
+				return errors.New("Account '" + name + "' was removed but its local state could not be fully deleted: " + err.Error())
 			}
 			fmt.Fprintf(d.Stderr, "[colab] Account '%s' removed.\n", name)
 			return nil

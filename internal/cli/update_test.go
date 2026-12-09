@@ -18,7 +18,9 @@ func exitCodeOf(t *testing.T, err error) int {
 		return 0
 	}
 	var ee *exitError
-	if errors.As(err, &ee) {
+	// B-10 (batch J2): converted report sites return bare errors, so route
+	// through mapError first; pre-built *exitError values pass through.
+	if errors.As(mapError(err), &ee) {
 		return ee.Code
 	}
 	return -1

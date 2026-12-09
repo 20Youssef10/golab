@@ -16,6 +16,7 @@ import (
 
 	"github.com/20Youssef10/golab/internal/app"
 	"github.com/20Youssef10/golab/internal/auth"
+	"github.com/20Youssef10/golab/internal/cli/logoutcmd"
 	"github.com/20Youssef10/golab/internal/logx"
 	"github.com/20Youssef10/golab/internal/state"
 )
@@ -65,7 +66,7 @@ func runWithExtraCommands(t *testing.T, d *app.Deps, stdin string, extra []*cobr
 
 func runLogout(t *testing.T, d *app.Deps, args ...string) (int, string, string) {
 	t.Helper()
-	return runWithExtraCommands(t, d, "", []*cobra.Command{logoutCommand()}, args...)
+	return runWithExtraCommands(t, d, "", []*cobra.Command{logoutcmd.LogoutCommand()}, args...)
 }
 
 // writeRawSessions writes entries straight into sessions.json, bypassing

@@ -253,7 +253,7 @@ func jobsCommand() *cobra.Command {
 			d := depsOf(cmd)
 			m, _, err := manifestFor(d)
 			if err != nil {
-				return exitf(1, "[colab] jobs: %s", logx.Redact(err.Error()))
+				return errors.New("jobs: " + err.Error())
 			}
 			if len(m.Runs) == 0 {
 				if asJSON {
@@ -376,11 +376,11 @@ func logsCommand() *cobra.Command {
 			id := args[0]
 			m, _, err := manifestFor(d)
 			if err != nil {
-				return exitf(1, "[colab] logs: %s", logx.Redact(err.Error()))
+				return errors.New("logs: " + err.Error())
 			}
 			rec, ok := m.Runs[id]
 			if !ok {
-				return exitf(1, "[colab] Unknown run id %q.", id)
+				return fmt.Errorf("Unknown run id %q.", id)
 			}
 			s, err := d.Store.Get(rec.Session)
 			if err != nil {

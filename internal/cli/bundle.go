@@ -158,6 +158,7 @@ func mapBundleError(err error) error {
 	case errors.Is(err, bundle.ErrUnsafePath):
 		return usagef("[colab] bundle: %s", logx.Redact(err.Error()))
 	default:
-		return exitf(1, "[colab] bundle: %s", logx.Redact(err.Error()))
+		// B-10 (batch J2): bare error via mapError generic case.
+		return errors.New("bundle: " + err.Error())
 	}
 }

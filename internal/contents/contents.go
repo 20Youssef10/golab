@@ -1,6 +1,7 @@
 package contents
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/base64"
@@ -12,7 +13,9 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"path"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -285,7 +288,7 @@ func (c *client) getModel(ctx context.Context, remotePath string, withContent bo
 		return nil, err
 	}
 	defer resp.Body.Close()
-	return decodeModel(newJSONDecoder(resp.Body), nil)
+	return decodeModel(resp.Body, nil)
 }
 
 func (c *client) Read(ctx context.Context, remotePath string) (*Model, error) {
@@ -301,7 +304,7 @@ func (c *client) ReadStream(ctx context.Context, remotePath string, dst io.Write
 		return nil, err
 	}
 	defer resp.Body.Close()
-	m, err := decodeModel(newJSONDecoder(resp.Body), dst)
+	m, err := decodeModel(resp.Body, dst)
 	if err != nil {
 		return nil, fmt.Errorf("contents: decode %s: %w", logx.Redact(remotePath), err)
 	}
@@ -716,7 +719,7 @@ func (m Model) ContentPresent() bool { return m.contentPresent }
 // content field (string for files, array of models for directories, and a JSON
 // value for notebooks).
 func (m *Model) UnmarshalJSON(data []byte) error {
-	parsed, err := decodeModel(newJSONDecoder(bytes.NewReader(data)), nil)
+	parsed, err := decodeModel(bytes.NewReader(data), nil)
 	if err != nil {
 		return err
 	}
@@ -766,89 +769,849 @@ func newJSONDecoder(r io.Reader) *json.Decoder {
 	return d
 }
 
-// decodeModel consumes one JSON object from dec. When dst is non-nil, decoded
+// decodeModel consumes one JSON object from r. When dst is non-nil, decoded
 // content is written there instead of being retained in Model.Content.
 //
-// Memory profile on the dst path (P3-7): string content streams through a
-// JSON unescaper into the base64 decoder / dst without materialising the
-// decoded string a second time (see applyStringContentStream). Residual
-// retention, honestly: the stdlib decoder still retains the whole encoded
-// JSON string in rawContent (~4/3x the decoded size) until applyContent
-// runs, and directory/JSON content is still fully materialised. A true
-// zero-retention token stream would need a hand-written JSON scanner
-// (the content field may precede "format" in key order, so its encoding
-// is not known until the object closes); that refactor is disproportionate
-// to the remaining ~1.33x transient.
-func decodeModel(dec *json.Decoder, dst io.Writer) (*Model, error) {
-	tok, err := dec.Token()
+// Memory profile (P3-7 completion): a hand-written streaming scanner walks
+// the object key by key over r (the HTTP response body on the download
+// paths — send never reads the whole body into memory) without assuming key
+// order:
+//   - String content with "format" already seen streams through the JSON
+//     string unescaper (jsonStringStreamReader over the scanner) into the
+//     base64 decoder / dst with no full-size retention.
+//   - String content before "format" is spooled: its unescaped bytes go
+//     to a temp file on the dst path (memory only if temp creation fails)
+//     and are replayed through the base64 decoder / dst once the object
+//     closes and the format is known — zero retained payload bytes on the
+//     dst path unless temp creation failed. On the retained (dst == nil)
+//     path the spool is memory, because decoded content is retained in
+//     Model.Content by design.
+//   - Non-string content (directory arrays, JSON-object/notebook content,
+//     scalars) is still captured raw and retained until the object closes,
+//     because entry decoding and JSON re-marshal with indentation need the
+//     whole value (pre-existing behaviour, unchanged).
+//
+// A duplicate "content" key is consumed and discarded: the first value
+// wins (the previous decoder applied the last). Jupyter's Contents API
+// never emits duplicate keys.
+func decodeModel(r io.Reader, dst io.Writer) (*Model, error) {
+	s := &modelScanner{r: bufio.NewReaderSize(r, 32<<10)}
+	m := &Model{}
+	if err := s.skipWS(); err != nil {
+		return nil, err
+	}
+	b, err := s.peekByte()
 	if err != nil {
 		return nil, err
 	}
-	if delim, ok := tok.(json.Delim); !ok || delim != '{' {
+	if b != '{' {
 		return nil, errors.New("contents: expected a JSON object")
 	}
-	m := &Model{}
-	var rawContent json.RawMessage
-	for dec.More() {
-		keyTok, err := dec.Token()
+	_, _ = s.nextByte()
+	var formatSeen, contentHandled bool
+	var pendingRaw json.RawMessage
+	spool := &contentSpool{}
+	defer spool.close()
+
+	if err := s.skipWS(); err != nil {
+		return nil, err
+	}
+	if b, err := s.peekByte(); err != nil {
+		return nil, err
+	} else if b == '}' {
+		_, _ = s.nextByte()
+		return m, nil
+	}
+objectLoop:
+	for {
+		if err := s.skipWS(); err != nil {
+			return nil, err
+		}
+		key, err := s.readKey()
 		if err != nil {
 			return nil, err
 		}
-		key, ok := keyTok.(string)
-		if !ok {
-			return nil, errors.New("contents: bad model key")
+		if err := s.expectByte(':'); err != nil {
+			return nil, err
+		}
+		if err := s.skipWS(); err != nil {
+			return nil, err
 		}
 		switch key {
 		case "name":
-			err = dec.Decode(&m.Name)
+			err = s.readStringField(&m.Name)
 		case "path":
-			err = dec.Decode(&m.Path)
+			err = s.readStringField(&m.Path)
 		case "type":
-			err = dec.Decode(&m.Type)
+			err = s.readStringField(&m.Type)
 		case "format":
-			err = dec.Decode(&m.Format)
+			err = s.readStringField(&m.Format)
+			if err == nil {
+				formatSeen = true
+			}
 		case "mimetype":
-			err = dec.Decode(&m.MimeType)
+			err = s.readStringField(&m.MimeType)
 		case "writable":
-			err = dec.Decode(&m.Writable)
+			err = s.readBoolField(&m.Writable)
 		case "created":
-			err = decodeTime(dec, &m.Created)
+			err = s.readTimeField(&m.Created)
 		case "last_modified":
-			err = decodeTime(dec, &m.LastModified)
+			err = s.readTimeField(&m.LastModified)
 		case "size":
-			err = dec.Decode(&m.Size)
+			err = s.readSizeField(&m.Size)
 		case "content":
-			err = dec.Decode(&rawContent)
+			err = s.readContentField(m, dst, formatSeen, spool, &contentHandled, &pendingRaw)
 		default:
-			var ignore json.RawMessage
-			err = dec.Decode(&ignore)
+			err = s.skipValue(0)
 		}
 		if err != nil {
 			return nil, err
 		}
+		if err := s.skipWS(); err != nil {
+			return nil, err
+		}
+		b, err := s.peekByte()
+		if err != nil {
+			return nil, err
+		}
+		switch b {
+		case ',':
+			_, _ = s.nextByte()
+		case '}':
+			_, _ = s.nextByte()
+			break objectLoop
+		default:
+			return nil, errors.New("contents: expected ',' or '}' in model object")
+		}
 	}
-	if _, err := dec.Token(); err != nil { // closing '}'
-		return nil, err
+	if spool.active {
+		var src io.Reader
+		if spool.file != nil {
+			if _, err := spool.file.Seek(0, io.SeekStart); err != nil {
+				return nil, err
+			}
+			src = spool.file
+		} else {
+			src = bytes.NewReader(spool.buf.Bytes())
+		}
+		if m.Format == "base64" {
+			src = base64.NewDecoder(base64.StdEncoding, src)
+		}
+		if dst != nil {
+			if _, err := io.Copy(dst, src); err != nil {
+				return nil, err
+			}
+		} else {
+			decoded, err := io.ReadAll(src)
+			if err != nil {
+				return nil, err
+			}
+			m.Content = decoded
+		}
 	}
-	if err := m.applyContent(rawContent, dst); err != nil {
-		return nil, err
+	if pendingRaw != nil {
+		if err := m.applyContent(pendingRaw, dst); err != nil {
+			return nil, err
+		}
 	}
 	return m, nil
 }
 
-func decodeTime(dec *json.Decoder, dst **time.Time) error {
-	var s string
-	if err := dec.Decode(&s); err != nil {
+// streamStringContent writes unescaped string content (r positioned just
+// after the opening quote) to dst, base64-decoding first when Format is
+// "base64". With dst == nil the decoded bytes are retained in
+// Model.Content, matching applyStringContent.
+func (m *Model) streamStringContent(r io.Reader, dst io.Writer) error {
+	if m.Format == "base64" {
+		r = base64.NewDecoder(base64.StdEncoding, r)
+	}
+	if dst != nil {
+		_, err := io.Copy(dst, r)
 		return err
 	}
-	if s == "" {
+	b, err := io.ReadAll(r)
+	if err != nil {
+		return err
+	}
+	m.Content = b
+	return nil
+}
+
+// readContentField consumes one "content" value. String values stream (or
+// spool, when format is not yet known); "null" leaves the model untouched;
+// every other value is captured raw into pending for applyContent at
+// object close. Only the first content value is kept (see decodeModel).
+func (s *modelScanner) readContentField(m *Model, dst io.Writer, formatSeen bool, spool *contentSpool, handled *bool, pending *json.RawMessage) error {
+	b, err := s.peekByte()
+	if err != nil {
+		return err
+	}
+	switch {
+	case b == '"':
+		if _, err := s.nextByte(); err != nil {
+			return err
+		}
+		r := &jsonStringStreamReader{s: s}
+		if *handled {
+			_, err := io.Copy(io.Discard, r)
+			return err
+		}
+		*handled = true
+		m.contentPresent = true
+		if formatSeen {
+			return m.streamStringContent(r, dst)
+		}
+		spool.init(dst != nil)
+		_, err := io.Copy(spool.writer(), r)
+		return err
+	case b == 'n':
+		tok, err := s.readLiteral()
+		if err != nil {
+			return err
+		}
+		if tok != "null" {
+			return errors.New("contents: invalid content value")
+		}
+		return nil
+	default:
+		raw, err := s.captureRawValue()
+		if err != nil {
+			return err
+		}
+		if !*handled {
+			*handled = true
+			*pending = raw
+		}
 		return nil
 	}
-	t, err := time.Parse(time.RFC3339Nano, s)
+}
+
+// contentSpool holds decoded string-content bytes whose consumer cannot be
+// chosen until the enclosing object's "format" field has been seen (JSON
+// object key order is not guaranteed, and the map-marshalling test fakes
+// emit "content" before "format"). On the streaming (dst) path it is a
+// temp file (os.CreateTemp: 0600 in the OS temp dir), so no payload bytes
+// are retained in memory; if temp creation fails it falls back to memory.
+// On the retained (dst == nil) path it is always memory, because the
+// decoded content is retained in Model.Content by design.
+type contentSpool struct {
+	file   *os.File
+	name   string
+	buf    bytes.Buffer
+	active bool
+}
+
+func (sp *contentSpool) init(onDisk bool) {
+	sp.active = true
+	if !onDisk {
+		return
+	}
+	f, err := os.CreateTemp("", "golab-contents-*")
+	if err != nil {
+		return // memory fallback; see type comment
+	}
+	sp.file = f
+	sp.name = f.Name()
+}
+
+func (sp *contentSpool) writer() io.Writer {
+	if sp.file != nil {
+		return sp.file
+	}
+	return &sp.buf
+}
+
+func (sp *contentSpool) close() {
+	if sp.file != nil {
+		_ = sp.file.Close()
+		_ = os.Remove(sp.name)
+		sp.file = nil
+	}
+}
+
+// modelScanner is a minimal streaming JSON scanner for one contents-model
+// object: whitespace skipping, keys, small scalar fields, streamed string
+// values, skipped unknown values and raw capture of non-string content
+// values. It reads through a buffered reader so large string values are
+// consumed in chunks, never whole.
+type modelScanner struct {
+	r *bufio.Reader
+}
+
+func (s *modelScanner) skipWS() error {
+	for {
+		b, err := s.r.ReadByte()
+		if err != nil {
+			return err
+		}
+		switch b {
+		case ' ', '\t', '\n', '\r':
+			continue
+		}
+		return s.r.UnreadByte()
+	}
+}
+
+func (s *modelScanner) peekByte() (byte, error) {
+	b, err := s.r.Peek(1)
+	if err != nil {
+		return 0, err
+	}
+	return b[0], nil
+}
+
+func (s *modelScanner) nextByte() (byte, error) { return s.r.ReadByte() }
+
+// peekChunk returns the bytes currently buffered, filling the buffer first
+// if it is empty. The slice is only valid until the next read/discard.
+func (s *modelScanner) peekChunk() ([]byte, error) {
+	if s.r.Buffered() == 0 {
+		if _, err := s.r.Peek(1); err != nil {
+			return nil, err
+		}
+	}
+	return s.r.Peek(s.r.Buffered())
+}
+
+func (s *modelScanner) expectByte(want byte) error {
+	if err := s.skipWS(); err != nil {
+		return err
+	}
+	b, err := s.r.ReadByte()
+	if err != nil {
+		return err
+	}
+	if b != want {
+		return fmt.Errorf("contents: expected %q in model object", rune(want))
+	}
+	return nil
+}
+
+func (s *modelScanner) readKey() (string, error) {
+	b, err := s.peekByte()
+	if err != nil {
+		return "", err
+	}
+	if b != '"' {
+		return "", errors.New("contents: bad model key")
+	}
+	return s.readString()
+}
+
+// newStringReader returns a reader over a string value whose opening quote
+// is at the current position (peeked, not yet consumed).
+func (s *modelScanner) newStringReader() (*jsonStringStreamReader, error) {
+	if _, err := s.nextByte(); err != nil {
+		return nil, err
+	}
+	return &jsonStringStreamReader{s: s}, nil
+}
+
+// readString reads a whole (small) string value. Large content strings
+// never go through here; they stream via newStringReader.
+func (s *modelScanner) readString() (string, error) {
+	r, err := s.newStringReader()
+	if err != nil {
+		return "", err
+	}
+	b, err := io.ReadAll(r)
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}
+
+// readLiteral reads a bare token (number/true/false/null) up to the next
+// whitespace or structural delimiter, which is left unread.
+func (s *modelScanner) readLiteral() (string, error) {
+	var tok []byte
+	for {
+		b, err := s.r.Peek(1)
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			return "", err
+		}
+		switch b[0] {
+		case ' ', '\t', '\n', '\r', ',', '}', ']':
+			return string(tok), nil
+		}
+		c, err := s.r.ReadByte()
+		if err != nil {
+			return "", err
+		}
+		tok = append(tok, c)
+	}
+	return string(tok), nil
+}
+
+func (s *modelScanner) readStringField(dst *string) error {
+	b, err := s.peekByte()
+	if err != nil {
+		return err
+	}
+	if b == 'n' {
+		tok, err := s.readLiteral()
+		if err != nil {
+			return err
+		}
+		if tok != "null" {
+			return errors.New("contents: expected string value")
+		}
+		return nil // null leaves dst unchanged, matching encoding/json
+	}
+	if b != '"' {
+		return errors.New("contents: expected string value")
+	}
+	v, err := s.readString()
+	if err != nil {
+		return err
+	}
+	*dst = v
+	return nil
+}
+
+func (s *modelScanner) readBoolField(dst **bool) error {
+	b, err := s.peekByte()
+	if err != nil {
+		return err
+	}
+	if b == 'n' {
+		tok, err := s.readLiteral()
+		if err != nil {
+			return err
+		}
+		if tok != "null" {
+			return errors.New("contents: expected boolean value")
+		}
+		*dst = nil
+		return nil
+	}
+	tok, err := s.readLiteral()
+	if err != nil {
+		return err
+	}
+	switch tok {
+	case "true":
+		v := true
+		*dst = &v
+	case "false":
+		v := false
+		*dst = &v
+	default:
+		return errors.New("contents: expected boolean value")
+	}
+	return nil
+}
+
+func (s *modelScanner) readSizeField(dst **int64) error {
+	b, err := s.peekByte()
+	if err != nil {
+		return err
+	}
+	if b == 'n' {
+		tok, err := s.readLiteral()
+		if err != nil {
+			return err
+		}
+		if tok != "null" {
+			return errors.New("contents: expected number value")
+		}
+		*dst = nil
+		return nil
+	}
+	tok, err := s.readLiteral()
+	if err != nil {
+		return err
+	}
+	n, err := strconv.ParseInt(tok, 10, 64)
+	if err != nil {
+		return errors.New("contents: invalid size value")
+	}
+	*dst = &n
+	return nil
+}
+
+func (s *modelScanner) readTimeField(dst **time.Time) error {
+	b, err := s.peekByte()
+	if err != nil {
+		return err
+	}
+	if b == 'n' {
+		tok, err := s.readLiteral()
+		if err != nil {
+			return err
+		}
+		if tok != "null" {
+			return errors.New("contents: expected string value")
+		}
+		return nil
+	}
+	if b != '"' {
+		return errors.New("contents: expected string value")
+	}
+	v, err := s.readString()
+	if err != nil {
+		return err
+	}
+	if v == "" {
+		return nil
+	}
+	t, err := time.Parse(time.RFC3339Nano, v)
 	if err != nil {
 		return nil // tolerate unexpected server formats
 	}
 	*dst = &t
+	return nil
+}
+
+// skipValue consumes one arbitrary JSON value without retaining it.
+func (s *modelScanner) skipValue(depth int) error {
+	if depth > 1000 {
+		return errors.New("contents: JSON value nested too deeply")
+	}
+	if err := s.skipWS(); err != nil {
+		return err
+	}
+	b, err := s.peekByte()
+	if err != nil {
+		return err
+	}
+	switch b {
+	case '"':
+		r, err := s.newStringReader()
+		if err != nil {
+			return err
+		}
+		_, err = io.Copy(io.Discard, r)
+		return err
+	case '{':
+		_, _ = s.nextByte()
+		if err := s.skipWS(); err != nil {
+			return err
+		}
+		if b, err := s.peekByte(); err != nil {
+			return err
+		} else if b == '}' {
+			_, _ = s.nextByte()
+			return nil
+		}
+		for {
+			if err := s.skipWS(); err != nil {
+				return err
+			}
+			if _, err := s.readKey(); err != nil {
+				return err
+			}
+			if err := s.expectByte(':'); err != nil {
+				return err
+			}
+			if err := s.skipValue(depth + 1); err != nil {
+				return err
+			}
+			if err := s.skipWS(); err != nil {
+				return err
+			}
+			c, err := s.peekByte()
+			if err != nil {
+				return err
+			}
+			switch c {
+			case ',':
+				_, _ = s.nextByte()
+			case '}':
+				_, _ = s.nextByte()
+				return nil
+			default:
+				return errors.New("contents: expected ',' or '}' in JSON object")
+			}
+		}
+	case '[':
+		_, _ = s.nextByte()
+		if err := s.skipWS(); err != nil {
+			return err
+		}
+		if b, err := s.peekByte(); err != nil {
+			return err
+		} else if b == ']' {
+			_, _ = s.nextByte()
+			return nil
+		}
+		for {
+			if err := s.skipValue(depth + 1); err != nil {
+				return err
+			}
+			if err := s.skipWS(); err != nil {
+				return err
+			}
+			c, err := s.peekByte()
+			if err != nil {
+				return err
+			}
+			switch c {
+			case ',':
+				_, _ = s.nextByte()
+			case ']':
+				_, _ = s.nextByte()
+				return nil
+			default:
+				return errors.New("contents: expected ',' or ']' in JSON array")
+			}
+		}
+	default:
+		_, err := s.readLiteral()
+		return err
+	}
+}
+
+// captureRawValue reads one JSON value verbatim (retained) for the
+// non-string content path. String escapes are honoured only far enough to
+// find the closing quote; validation happens when the captured value is
+// decoded by applyContent.
+func (s *modelScanner) captureRawValue() ([]byte, error) {
+	if err := s.skipWS(); err != nil {
+		return nil, err
+	}
+	b, err := s.peekByte()
+	if err != nil {
+		return nil, err
+	}
+	var buf bytes.Buffer
+	switch b {
+	case '"':
+		if _, err := s.nextByte(); err != nil {
+			return nil, err
+		}
+		buf.WriteByte('"')
+		escaped := false
+		for {
+			c, err := s.nextByte()
+			if err != nil {
+				return nil, errors.New("contents: truncated JSON string")
+			}
+			buf.WriteByte(c)
+			switch {
+			case escaped:
+				escaped = false
+			case c == '\\':
+				escaped = true
+			case c == '"':
+				return buf.Bytes(), nil
+			}
+		}
+	case '{', '[':
+		depth := 0
+		inString, escaped := false, false
+		for {
+			c, err := s.nextByte()
+			if err != nil {
+				return nil, errors.New("contents: truncated JSON value")
+			}
+			buf.WriteByte(c)
+			if inString {
+				switch {
+				case escaped:
+					escaped = false
+				case c == '\\':
+					escaped = true
+				case c == '"':
+					inString = false
+				}
+				continue
+			}
+			switch c {
+			case '"':
+				inString = true
+			case '{', '[':
+				depth++
+			case '}', ']':
+				depth--
+				if depth == 0 {
+					return buf.Bytes(), nil
+				}
+				if depth < 0 {
+					return nil, errors.New("contents: malformed JSON value")
+				}
+			}
+		}
+	default:
+		tok, err := s.readLiteral()
+		if err != nil {
+			return nil, err
+		}
+		if tok == "" {
+			return nil, errors.New("contents: missing JSON value")
+		}
+		buf.WriteString(tok)
+		return buf.Bytes(), nil
+	}
+}
+
+// readHex4 consumes the four hex digits of a \u escape.
+func (s *modelScanner) readHex4() (uint32, error) {
+	var raw [4]byte
+	for i := range raw {
+		c, err := s.r.ReadByte()
+		if err != nil {
+			return 0, errors.New("contents: truncated \\u escape in JSON string content")
+		}
+		raw[i] = c
+	}
+	cp, ok := hex4Value(raw[:])
+	if !ok {
+		return 0, errors.New("contents: invalid \\u escape in JSON string content")
+	}
+	return cp, nil
+}
+
+func hex4Value(b []byte) (uint32, bool) {
+	var cp uint32
+	for _, c := range b {
+		v, ok := hexDigit(c)
+		if !ok {
+			return 0, false
+		}
+		cp = cp<<4 | uint32(v)
+	}
+	return cp, true
+}
+
+func hexDigit(c byte) (byte, bool) {
+	switch {
+	case '0' <= c && c <= '9':
+		return c - '0', true
+	case 'a' <= c && c <= 'f':
+		return c - 'a' + 10, true
+	case 'A' <= c && c <= 'F':
+		return c - 'A' + 10, true
+	default:
+		return 0, false
+	}
+}
+
+// jsonStringStreamReader unescapes a JSON string value (opening quote
+// already consumed) incrementally from a modelScanner, so a large string
+// can be consumed without first unmarshalling it into a separate full-size
+// string. Literal runs are copied out of the scanner buffer in chunks;
+// escapes are decoded one at a time, with \uXXXX surrogate pairs combined
+// and lone surrogates replaced by U+FFFD, matching encoding/json. Reading
+// stops at the closing quote, which is consumed. Literal bytes pass
+// through unvalidated as UTF-8 (reassembly at the destination restores any
+// sequence split across buffer chunks; invalid sequences are preserved
+// verbatim, unlike encoding/json's U+FFFD coercion on the retained path).
+type jsonStringStreamReader struct {
+	s       *modelScanner
+	pending []byte
+	off     int
+	runs    []byte
+	escBuf  [utf8.UTFMax]byte
+	done    bool
+}
+
+func (r *jsonStringStreamReader) Read(p []byte) (int, error) {
+	for r.off >= len(r.pending) {
+		if err := r.next(); err != nil {
+			return 0, err
+		}
+	}
+	n := copy(p, r.pending[r.off:])
+	r.off += n
+	return n, nil
+}
+
+// next loads the next literal run or decoded escape into pending. It
+// returns io.EOF once the closing quote has been consumed.
+func (r *jsonStringStreamReader) next() error {
+	r.off = 0
+	r.pending = nil
+	if r.done {
+		return io.EOF
+	}
+	chunk, err := r.s.peekChunk()
+	if err != nil {
+		return errors.New("contents: truncated JSON string")
+	}
+	idx := bytes.IndexAny(chunk, "\"\\")
+	end := len(chunk)
+	if idx > 0 {
+		end = idx
+	}
+	if end > 0 {
+		run := chunk[:end]
+		for _, c := range run {
+			if c < 0x20 {
+				return errors.New("contents: invalid control character in JSON string")
+			}
+		}
+		r.runs = append(r.runs[:0], run...)
+		if _, err := r.s.r.Discard(len(run)); err != nil {
+			return err
+		}
+		r.pending = r.runs
+		return nil
+	}
+	special := chunk[0]
+	if special == '"' {
+		_, _ = r.s.r.ReadByte()
+		r.done = true
+		return io.EOF
+	}
+	_, _ = r.s.r.ReadByte() // consume the backslash peeked above
+	return r.nextEscape()
+}
+
+func (r *jsonStringStreamReader) nextEscape() error {
+	esc, err := r.s.r.ReadByte()
+	if err != nil {
+		return errors.New("contents: truncated escape in JSON string content")
+	}
+	switch esc {
+	case '"', '\\', '/':
+		r.escBuf[0] = esc
+		r.pending = r.escBuf[:1]
+	case 'b':
+		r.escBuf[0] = '\b'
+		r.pending = r.escBuf[:1]
+	case 'f':
+		r.escBuf[0] = '\f'
+		r.pending = r.escBuf[:1]
+	case 'n':
+		r.escBuf[0] = '\n'
+		r.pending = r.escBuf[:1]
+	case 'r':
+		r.escBuf[0] = '\r'
+		r.pending = r.escBuf[:1]
+	case 't':
+		r.escBuf[0] = '\t'
+		r.pending = r.escBuf[:1]
+	case 'u':
+		cp, err := r.s.readHex4()
+		if err != nil {
+			return err
+		}
+		// Combine a surrogate pair when the next escape supplies the
+		// low half; lone surrogates become U+FFFD (encoding/json parity).
+		if cp >= 0xD800 && cp <= 0xDBFF {
+			combined := false
+			if peek, perr := r.s.r.Peek(6); perr == nil && peek[0] == '\\' && peek[1] == 'u' {
+				if lo, ok := hex4Value(peek[2:6]); ok && lo >= 0xDC00 && lo <= 0xDFFF {
+					_, _ = r.s.r.Discard(6)
+					cp = 0x10000 + (cp-0xD800)<<10 + (lo - 0xDC00)
+					combined = true
+				}
+			}
+			if !combined {
+				cp = utf8.RuneError
+			}
+		} else if cp >= 0xDC00 && cp <= 0xDFFF {
+			cp = utf8.RuneError
+		}
+		n := utf8.EncodeRune(r.escBuf[:], rune(cp))
+		r.pending = r.escBuf[:n]
+	default:
+		return fmt.Errorf("contents: invalid escape \\%c in JSON string content", esc)
+	}
 	return nil
 }
 
@@ -867,12 +1630,10 @@ func (m *Model) applyContent(raw json.RawMessage, dst io.Writer) error {
 		m.Entries = entries
 		return nil
 	case '"':
-		if dst != nil {
-			// Stream without a second full string copy (P3-7): raw still
-			// references the decoder-retained encoded bytes, which are
-			// unescaped incrementally straight into dst.
-			return m.applyStringContentStream(raw, dst)
-		}
+		// decodeModel's scanner streams string content itself; this
+		// branch is the retained fallback for a raw string value handed
+		// to applyContent directly (no streaming reader is available
+		// here, so the string is unmarshalled whole).
 		var s string
 		if err := json.Unmarshal(raw, &s); err != nil {
 			return err
@@ -884,153 +1645,10 @@ func (m *Model) applyContent(raw json.RawMessage, dst io.Writer) error {
 	}
 }
 
-// applyStringContentStream handles a JSON string content value on the
-// dst != nil path: the bytes between the quotes are unescaped
-// incrementally (see jsonStringStreamReader) and fed to dst — through the
-// base64 decoder when Format is "base64" — so the decoded string is never
-// materialised as a second full-size copy (P3-7). Output bytes are
-// identical to applyStringContent for every valid JSON string. A malformed
-// escape surfaces as an error part-way through the copy; callers on this
-// path write to a temp file they discard on error (DownloadDir) or stream
-// to a caller writer that receives the same error (ReadStream).
-func (m *Model) applyStringContentStream(raw json.RawMessage, dst io.Writer) error {
-	if len(raw) < 2 || raw[0] != '"' {
-		return errors.New("contents: malformed string content")
-	}
-	r := &jsonStringStreamReader{in: raw[1 : len(raw)-1]}
-	if m.Format == "base64" {
-		_, err := io.Copy(dst, base64.NewDecoder(base64.StdEncoding, r))
-		return err
-	}
-	_, err := io.Copy(dst, r)
-	return err
-}
-
-// jsonStringStreamReader unescapes the inner bytes of a JSON string
-// (quotes already stripped) incrementally, so a large string value can be
-// consumed without first unmarshalling it into a separate full-size
-// string. Runs of literal bytes are handed out zero-copy (they reference
-// the decoder-retained raw bytes, which outlive the copy); escapes are
-// decoded one at a time, with \uXXXX surrogate pairs combined and lone
-// surrogates replaced by U+FFFD, matching encoding/json.
-type jsonStringStreamReader struct {
-	in      []byte
-	i       int
-	pending []byte
-	off     int
-	buf     [utf8.UTFMax]byte
-}
-
-func (r *jsonStringStreamReader) Read(p []byte) (int, error) {
-	for r.off >= len(r.pending) {
-		if err := r.next(); err != nil {
-			return 0, err
-		}
-	}
-	n := copy(p, r.pending[r.off:])
-	r.off += n
-	return n, nil
-}
-
-// next loads the next literal run or decoded escape into pending. It
-// returns io.EOF at end of input.
-func (r *jsonStringStreamReader) next() error {
-	r.off = 0
-	r.pending = nil
-	if r.i >= len(r.in) {
-		return io.EOF
-	}
-	if r.in[r.i] != '\\' {
-		if j := bytes.IndexByte(r.in[r.i:], '\\'); j >= 0 {
-			r.pending = r.in[r.i : r.i+j]
-			r.i += j
-		} else {
-			r.pending = r.in[r.i:]
-			r.i = len(r.in)
-		}
-		return nil
-	}
-	if r.i+1 >= len(r.in) {
-		return errors.New("contents: truncated escape in JSON string content")
-	}
-	switch esc := r.in[r.i+1]; esc {
-	case '"', '\\', '/':
-		r.buf[0] = esc
-		r.pending = r.buf[:1]
-		r.i += 2
-	case 'b':
-		r.buf[0] = '\b'
-		r.pending = r.buf[:1]
-		r.i += 2
-	case 'f':
-		r.buf[0] = '\f'
-		r.pending = r.buf[:1]
-		r.i += 2
-	case 'n':
-		r.buf[0] = '\n'
-		r.pending = r.buf[:1]
-		r.i += 2
-	case 'r':
-		r.buf[0] = '\r'
-		r.pending = r.buf[:1]
-		r.i += 2
-	case 't':
-		r.buf[0] = '\t'
-		r.pending = r.buf[:1]
-		r.i += 2
-	case 'u':
-		cp, n, err := r.decodeUnicodeEscape(r.i)
-		if err != nil {
-			return err
-		}
-		r.i += n
-		// Combine a surrogate pair when the next escape supplies the
-		// low half; lone surrogates become U+FFFD (encoding/json parity).
-		if cp >= 0xD800 && cp <= 0xDBFF {
-			if lo, n2, err2 := r.decodeUnicodeEscape(r.i); err2 == nil && lo >= 0xDC00 && lo <= 0xDFFF {
-				r.i += n2
-				cp = 0x10000 + (cp-0xD800)<<10 + (lo - 0xDC00)
-			} else {
-				cp = utf8.RuneError
-			}
-		} else if cp >= 0xDC00 && cp <= 0xDFFF {
-			cp = utf8.RuneError
-		}
-		bn := utf8.EncodeRune(r.buf[:], rune(cp))
-		r.pending = r.buf[:bn]
-	default:
-		return fmt.Errorf("contents: invalid escape \\%c in JSON string content", esc)
-	}
-	return nil
-}
-
-// decodeUnicodeEscape decodes the \uXXXX escape starting at r.in[pos]
-// (which must point at the backslash). It returns the code point and the
-// number of input bytes consumed (6).
-func (r *jsonStringStreamReader) decodeUnicodeEscape(pos int) (uint32, int, error) {
-	if pos+6 > len(r.in) || r.in[pos] != '\\' || r.in[pos+1] != 'u' {
-		return 0, 0, errors.New("contents: truncated \\u escape in JSON string content")
-	}
-	var cp uint32
-	for _, c := range r.in[pos+2 : pos+6] {
-		cp <<= 4
-		switch {
-		case '0' <= c && c <= '9':
-			cp |= uint32(c - '0')
-		case 'a' <= c && c <= 'f':
-			cp |= uint32(c-'a') + 10
-		case 'A' <= c && c <= 'F':
-			cp |= uint32(c-'A') + 10
-		default:
-			return 0, 0, fmt.Errorf("contents: invalid \\u escape in JSON string content")
-		}
-	}
-	return cp, 6, nil
-}
-
-// applyStringContent is the retained-content path (dst == nil): s is
-// already the fully unmarshalled string. The dst != nil path goes through
-// applyStringContentStream instead (P3-7).
+// applyStringContent handles an already-unmarshalled string content value
+// (the applyContent fallback branch). decodeModel's scanner streams string
+// content via streamStringContent instead (P3-7 completion); dst == nil
+// retains the decoded bytes in Model.Content either way.
 func (m *Model) applyStringContent(s string, dst io.Writer) error {
 	if m.Format == "base64" {
 		decoder := base64.NewDecoder(base64.StdEncoding, strings.NewReader(s))

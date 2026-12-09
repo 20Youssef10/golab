@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -12,7 +13,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/20Youssef10/golab/internal/doctor"
-	"github.com/20Youssef10/golab/internal/logx"
 )
 
 // initGCPGCloudRunner is the test seam for every gcloud invocation this
@@ -101,7 +101,7 @@ func initGCPProjectCommand() *cobra.Command {
 				runner := gcpRunner()
 				for _, argv := range plan {
 					if _, err := runner(ctx, argv...); err != nil {
-						return exitf(1, "[colab] init-gcp-project: gcloud %s failed: %s", strings.Join(argv[:2], " "), logx.Redact(err.Error()))
+						return errors.New("init-gcp-project: gcloud " + strings.Join(argv[:2], " ") + " failed: " + err.Error())
 					}
 				}
 				fmt.Fprintf(d.Stderr, "[colab] GCP project setup applied for %s.\n", project)

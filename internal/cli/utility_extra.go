@@ -21,7 +21,6 @@ import (
 	"github.com/20Youssef10/golab/internal/app"
 	"github.com/20Youssef10/golab/internal/auth"
 	"github.com/20Youssef10/golab/internal/doctor"
-	"github.com/20Youssef10/golab/internal/logx"
 	"github.com/20Youssef10/golab/internal/state"
 )
 
@@ -141,7 +140,7 @@ func formatExpiry(raw json.RawMessage) string {
 func printWhoami(ctx context.Context, d *app.Deps, provider, token, endpoint string) error {
 	target, err := url.Parse(endpoint)
 	if err != nil {
-		return exitf(1, "[colab] whoami: invalid tokeninfo endpoint.")
+		return errors.New("whoami: invalid tokeninfo endpoint.")
 	}
 	// Defence in depth: never let a caller-supplied endpoint smuggle the
 	// token (or any other) access_token query parameter through.
@@ -151,17 +150,17 @@ func printWhoami(ctx context.Context, d *app.Deps, provider, token, endpoint str
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
 	if err != nil {
-		return exitf(1, "[colab] whoami: could not build request.")
+		return errors.New("whoami: could not build request.")
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	client := &http.Client{Timeout: 10 * time.Second, Transport: auth.TunedTransport()}
 	resp, err := client.Do(req)
 	if err != nil {
-		return exitf(1, "[colab] whoami: tokeninfo request failed: %s", logx.Redact(err.Error()))
+		return errors.New("whoami: tokeninfo request failed: " + err.Error())
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return exitf(1, "[colab] whoami: tokeninfo returned HTTP %d.", resp.StatusCode)
+		return fmt.Errorf("whoami: tokeninfo returned HTTP %d.", resp.StatusCode)
 	}
 	var info struct {
 		Email     string          `json:"email"`
@@ -171,7 +170,7 @@ func printWhoami(ctx context.Context, d *app.Deps, provider, token, endpoint str
 		Scope     string          `json:"scope"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&info); err != nil {
-		return exitf(1, "[colab] whoami: could not parse tokeninfo response.")
+		return errors.New("whoami: could not parse tokeninfo response.")
 	}
 	email := info.Email
 	if email == "" {
@@ -212,7 +211,7 @@ func whoamiCommand() *cobra.Command {
 			d := depsOf(cmd)
 			token, err := accessTokenFromAuth(cmd.Context(), d)
 			if err != nil {
-				return exitf(1, "[colab] whoami: %s", logx.Redact(err.Error()))
+				return errors.New("whoami: " + err.Error())
 			}
 			// Display the profile-effective provider (P2-1 completion):
 			// the stored profile wins unless --auth was explicitly changed.

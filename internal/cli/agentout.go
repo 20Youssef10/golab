@@ -54,5 +54,6 @@ func mapAgentOutError(err error) error {
 	if errors.Is(err, agentout.ErrUnsupportedFormat) || errors.Is(err, agentout.ErrInvalidType) {
 		return usagef("[colab] agentout: %s", logx.Redact(err.Error()))
 	}
-	return exitf(1, "[colab] agentout: %s", logx.Redact(err.Error()))
+	// B-10 (batch J2): bare error; mapError generic case adds [colab]/redacts.
+	return errors.New("agentout: " + err.Error())
 }

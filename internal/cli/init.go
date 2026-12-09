@@ -1,12 +1,12 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"os"
 
 	"github.com/spf13/cobra"
 
-	"github.com/20Youssef10/golab/internal/logx"
 	"github.com/20Youssef10/golab/internal/platform"
 )
 
@@ -82,15 +82,15 @@ func initCommand() *cobra.Command {
 			for _, f := range files {
 				if _, err := os.Lstat(f.name); err == nil {
 					if !force {
-						return exitf(1, "[colab] init: %s already exists. Use --force to overwrite.", f.name)
+						return fmt.Errorf("init: %s already exists. Use --force to overwrite.", f.name)
 					}
 				} else if !os.IsNotExist(err) {
-					return exitf(1, "[colab] init: cannot inspect %s: %s", f.name, logx.Redact(err.Error()))
+					return errors.New("init: cannot inspect " + f.name + ": " + err.Error())
 				}
 			}
 			for _, f := range files {
 				if err := writeScaffoldFile(f.name, f.content); err != nil {
-					return exitf(1, "[colab] init: could not write %s: %s", f.name, logx.Redact(err.Error()))
+					return errors.New("init: could not write " + f.name + ": " + err.Error())
 				}
 				fmt.Fprintf(d.Stderr, "[colab] Created %s.\n", f.name)
 			}

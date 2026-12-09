@@ -212,6 +212,9 @@ func (s *FileHostKeyStore) locked(ctx context.Context, fn func() error) error {
 	lock := flock.New(s.path + ".lock")
 	ok, err := lock.TryLockContext(ctx, 50*time.Millisecond)
 	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return fmt.Errorf("timed out acquiring host-key store lock for %s: %w", s.path, err)
+		}
 		return err
 	}
 	if !ok {

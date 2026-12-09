@@ -1,4 +1,9 @@
-package cli
+// Package auditcmd is the `audit` command family, extracted from
+// internal/cli (B-12 step 4, 2026-12-09). It depends only on the shared leaf
+// (internal/cli/shared) for the annotation, validators, deps accessor and
+// exit primitives, and on app.Deps.CurrentAccountName for the active
+// account; package cli registers it from register.go.
+package auditcmd
 
 import (
 	"encoding/json"
@@ -11,6 +16,7 @@ import (
 	"github.com/20Youssef10/golab/internal/account"
 	"github.com/20Youssef10/golab/internal/auditsec"
 	"github.com/20Youssef10/golab/internal/auth"
+	"github.com/20Youssef10/golab/internal/cli/shared"
 	"github.com/20Youssef10/golab/internal/platform"
 )
 
@@ -20,11 +26,11 @@ func NewAuditCommand() *cobra.Command {
 	var asJSON bool
 	cmd := &cobra.Command{
 		Use:         "audit",
-		Annotations: map[string]string{noTTLEnforcementAnnotation: "true"},
+		Annotations: map[string]string{shared.NoTTLEnforcementAnnotation: "true"},
 		Short:       "Report credential storage, file modes and cached security state",
-		Args:        noArgs,
+		Args:        shared.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			d := depsOf(cmd)
+			d := shared.DepsOf(cmd)
 			// Isolation (H-07): audit the injected deps paths — the resolved
 			// config dir, this invocation's settings store and the active
 			// account's token file — never the platform defaults, which
@@ -41,7 +47,7 @@ func NewAuditCommand() *cobra.Command {
 			if d.SettingsStore != nil {
 				settingsPath = d.SettingsStore.Path()
 			}
-			active := currentAccountName(d)
+			active := d.CurrentAccountName()
 			legacyPath := ""
 			if active == account.DefaultName {
 				legacyPath = filepath.Join(configDir, auth.LegacyTokenFileName)
@@ -94,7 +100,7 @@ func NewAuditCommand() *cobra.Command {
 			}
 			code := auditExitCode(rep.Findings)
 			if code != 0 {
-				return exitf(code, "")
+				return shared.Exitf(code, "")
 			}
 			return nil
 		},

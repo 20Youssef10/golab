@@ -171,7 +171,7 @@ func installCommand() *cobra.Command {
 			pkgs := make([]string, 0, len(args)+2)
 			if requirement != "" {
 				if info, err := os.Stat(requirement); err != nil || info.IsDir() {
-					return exitf(1, "[colab] Requirements file '%s' not found locally.", requirement)
+					return fmt.Errorf("Requirements file '%s' not found locally.", requirement)
 				}
 				remote := "content/" + filepath.Base(requirement)
 				client, err := d.ContentsFor(s)

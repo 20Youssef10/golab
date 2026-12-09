@@ -43,7 +43,7 @@
 
 | Layer | Requirement (docs/07 §1) | Status | Evidence / gap |
 |---|---|---|---|
-| **L1 Unit** | every PR, 6 OSes, `-race` | ✅ | 1,195 `Test*` + 3 `Fuzz*` functions (1,198 in total, excluding 7 `TestMain`) in 198 `_test.go` files across 35 packages with tests (40 total); `ci.yml` runs `go vet` + `go test -race -count=1` on 6 runners. (Counts recomputed 2026-12-09 after Waves A–D, scoped-review fixes and remaining-items batches; +2 packages from the B-12 `shared`/`compatcmd` extraction.) |
+| **L1 Unit** | every PR, 6 OSes, `-race` | ✅ | 1,204 `Test*` + 3 `Fuzz*` functions (1,207 in total, excluding 7 `TestMain`) in 199 `_test.go` files across 35 packages with tests (42 total); `ci.yml` runs `go vet` + `go test -race -count=1` on 6 runners. (Counts recomputed 2026-12-09 after remaining-items round 2; +2 packages from B-12 steps 4–5 `audit`/`logout` extraction.) |
 | **L2 Component (fakes)** | fakecolab / fakekernel / fakesshd scenario | 🟡 | All three fakes exist with fault injection; the full `new→exec→upload→download→ls→rm→stop` scenario is split across package tests, not one entry point. |
 | **L3 Golden** | fixtures + normalisation + `--update` | 🟡 | **Eight scenarios** (32 byte-exact fixture files, `{cmd,stdout,stderr,exit}` each) checked in: `version`, `help-version`, `readme`, `skill`, `compat-report`, `audit-local`, `state-report`, `doctor-config`. `make golden` runs them in CI; `--scenario wire` still needs human-supplied redacted captures. |
 | **L4 Differential** | Python ↔ Go via intercepting proxy, ≥40 scenarios | 🔴 → 🟡 | `scripts/differential.sh` skeleton (help/version + normalisation + diff; run locally 2026-12-08 against Python CLI 0.8.1.dev — `version` diffs intentionally on binary name/version); proxy/CA bootstrap and the remaining scenarios are TODO (external tooling + human account). |
@@ -57,10 +57,10 @@ Counting (recomputed 2026-12-09 on the post-audit working tree, HEAD
 `3d9b024` plus the Wave A–C fixes): upstream
 `tests/test_*.py` = 36 files / 373 top-level `def test_` (figure retained
 from 2026-12-02; the upstream corpus is not vendored in this repo, so it
-cannot be recomputed here); our tree = 198 `*_test.go` files with 1,195
-top-level `Test*` + 3 `Fuzz*` functions (1,198 in total, excluding 7
-`TestMain`) across 35 packages with tests (40 total). Counts recomputed
-2026-12-09 after all remaining-items batches.
+cannot be recomputed here); our tree = 199 `*_test.go` files with 1,204
+top-level `Test*` + 3 `Fuzz*` functions (1,207 in total, excluding 7
+`TestMain`) across 35 packages with tests (42 total). Counts recomputed
+2026-12-09 after remaining-items round 2.
 Many Go tests are Go-specific (sigstore, sanitiser, frame decoder) and do
 not map 1:1.
 **Estimate ≈ 200–240 of 373 (~55–65%) intent-level ported — as of
@@ -68,7 +68,7 @@ not map 1:1.
 
 > **2026-12-09 note (estimate superseded pending re-derivation).** The
 > table below is the 2026-12-02 estimate and was not re-derived against
-> the recomputed 1,198 tests: with the Go test count nearly doubled
+> the recomputed 1,207 tests: with the Go test count nearly doubled
 > since then, the denominator reasoning must be redone per test before
 > the percentage is cited again as a current figure.
 
@@ -350,6 +350,19 @@ not to the whole layer.
    item 5); the duty recurs per future tag.
 
 ## Change log
+
+- 2026-12-09 — **Remaining-items round 2 landed.** Recount: 1,204 `Test*` +
+  3 `Fuzz*` in 199 files across 35/42 packages. B-12 steps 4–5 extracted
+  (`auditcmd`, `logoutcmd`; step 6 budget cluster assessed blocked with
+  evidence in docs/03 §2.1 — cycle/cobra/seam analysis, no forced move).
+  B-10: 76 `return exitf(1,…)` sites converted to returned errors (4
+  inventoried remain by class). Streaming decode is now reader-based with
+  zero retained payload on the dst path (bounded spool for
+  content-before-format; non-string content still retained by design).
+  install.ps1 fallback redirects pinned via HttpClient manual loop;
+  distroless pinned by immutable commit tag. Lock-timeout errors now name
+  the lock at every `locked()` site (state fix + house-wide sweep).
+  Profile-authoritative provider/scopes completed for later invocations.
 
 - 2026-12-09 — **Remaining/deferred items landed; human-only checks closed
   by requester attestation.** Recount: 1,195 `Test*` + 3 `Fuzz*` in 198

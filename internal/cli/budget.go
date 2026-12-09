@@ -84,7 +84,7 @@ func NewBudgetCommand() *cobra.Command {
 				}
 			}
 			if !decision.Allowed {
-				return exitf(1, "[colab] budget: allocation denied by --enforce")
+				return errors.New("budget: allocation denied by --enforce")
 			}
 			return nil
 		},
@@ -190,14 +190,14 @@ func guardBudgetWithPolicy(ctx context.Context, d *app.Deps, policy budget.Polic
 	}
 	decision, err := budgetCheckFn(ctx, usage, &policy)
 	if err != nil {
-		return exitf(1, "[colab] budget check: %s", logx.Redact(err.Error()))
+		return errors.New("budget check: " + err.Error())
 	}
 	if decision.Allowed {
 		return nil
 	}
 	msg := strings.Join(decision.Reasons, "; ")
 	if policy.Enforce {
-		return exitf(1, "[colab] budget guard: %s", msg)
+		return fmt.Errorf("budget guard: %s", msg)
 	}
 	fmt.Fprintf(d.Stderr, "[colab] budget advisory: %s\n", msg)
 	return nil
@@ -210,5 +210,5 @@ func budgetUsageUnavailable(policy budget.Policy, err error) error {
 	if !policy.Enforce {
 		return nil
 	}
-	return exitf(1, "[colab] budget guard: usage unavailable: %s", logx.Redact(err.Error()))
+	return errors.New("budget guard: usage unavailable: " + err.Error())
 }

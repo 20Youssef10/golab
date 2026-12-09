@@ -2,8 +2,11 @@ package app
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 
+	"github.com/20Youssef10/golab/internal/account"
+	"github.com/20Youssef10/golab/internal/platform"
 	"github.com/20Youssef10/golab/internal/state"
 )
 
@@ -22,6 +25,49 @@ func ConfiguredAccountName(explicit string) string {
 		return v
 	}
 	return strings.TrimSpace(os.Getenv(AccountEnvVar))
+}
+
+// CurrentAccountName is the profile this invocation is acting on. Injected
+// test deps often have no resolved Account, so the env and then the
+// registry's persisted active profile are the fallbacks — the same
+// precedence New uses (flag > GOLAB_ACCOUNT > registry active, P3-6).
+// A registry that cannot be read falls back to default rather than failing
+// a display-only lookup. This is the app-level accessor moved here from
+// cli's currentAccountName (B-12 step 4) so extracted command families can
+// resolve the active account without importing package cli; cli's
+// currentAccountName is now a thin wrapper delegating to this method.
+func (d *Deps) CurrentAccountName() string {
+	if d != nil {
+		if v := strings.TrimSpace(d.Account); v != "" {
+			return v
+		}
+	}
+	if v := ConfiguredAccountName(""); v != "" {
+		return v
+	}
+	if d == nil {
+		return account.DefaultName
+	}
+	r := d.Accounts
+	if r == nil {
+		dir := d.ConfigDir
+		if dir == "" {
+			var err error
+			dir, err = platform.ConfigDir()
+			if err != nil {
+				return account.DefaultName
+			}
+		}
+		var err error
+		r, err = account.New(filepath.Join(dir, account.FileName))
+		if err != nil {
+			return account.DefaultName
+		}
+	}
+	if active, err := r.Active(); err == nil && strings.TrimSpace(active) != "" {
+		return active
+	}
+	return account.DefaultName
 }
 
 // ConfiguredSessionName resolves a session name from, in order: an explicit

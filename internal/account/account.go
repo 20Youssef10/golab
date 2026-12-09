@@ -106,6 +106,9 @@ func (r *Registry) locked(fn func() error) error {
 	lock := flock.New(r.path + ".lock")
 	ok, err := lock.TryLockContext(ctx, 50*time.Millisecond)
 	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return fmt.Errorf("timed out acquiring accounts lock for %s: %w", r.path, err)
+		}
 		return err
 	}
 	if !ok {

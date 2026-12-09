@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -130,7 +131,7 @@ func logCommand() *cobra.Command {
 				}
 				data, err := history.ExportWithSession(shown, format, name)
 				if err != nil {
-					return exitf(1, "[colab] %s", err)
+					return errors.New(err.Error())
 				}
 				// Shared atomic write (SEC-07): overwriting an existing
 				// export works on Windows (no pre-delete window).

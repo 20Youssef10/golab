@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"sync"
@@ -187,14 +188,14 @@ func precheckRunCU(ctx context.Context, d *app.Deps, cmd *cobra.Command, maxCU f
 	detail := fmt.Sprintf("balance %.2f compute units <= %.2f compute units (account-level pre-check)", usage.PaidComputeUnitsBalance, maxCU)
 	fmt.Fprintf(d.Stderr, "[colab] compute unit ceiling exceeded before allocation: %s.\n", detail)
 	if enforce {
-		return exitf(1, "[colab] compute unit ceiling exceeded before allocation: %s; allocation refused because --enforce was supplied.", detail)
+		return fmt.Errorf("compute unit ceiling exceeded before allocation: %s; allocation refused because --enforce was supplied.", detail)
 	}
 	return nil
 }
 
 func cuPrecheckUnavailable(d *app.Deps, enforce bool, err error) error {
 	if enforce {
-		return exitf(1, "[colab] compute unit pre-check unavailable: %s; allocation refused because --enforce was supplied.", logx.Redact(err.Error()))
+		return errors.New("compute unit pre-check unavailable: " + err.Error() + "; allocation refused because --enforce was supplied.")
 	}
 	fmt.Fprintf(d.Stderr, "[colab] compute unit pre-check unavailable (%s); continuing without a pre-check.\n", logx.Redact(err.Error()))
 	return nil

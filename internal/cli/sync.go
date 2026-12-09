@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash"
 	"io"
@@ -655,11 +656,11 @@ func runSync(ctx context.Context, d *app.Deps, client contents.Client,
 	}
 	manifest, err := loadSyncManifest(ctx, manifestPath)
 	if err != nil {
-		return exitf(1, "[colab] sync: %s", logx.Redact(err.Error()))
+		return errors.New("sync: " + err.Error())
 	}
 	ign, err := loadGolabIgnore(localRoot)
 	if err != nil {
-		return exitf(1, "[colab] sync: %s", logx.Redact(err.Error()))
+		return errors.New("sync: " + err.Error())
 	}
 	localFiles, err := collectLocal(ctx, localRoot, ign)
 	if err != nil {
@@ -678,7 +679,7 @@ func runSync(ctx context.Context, d *app.Deps, client contents.Client,
 		}
 	}
 	if conflict {
-		return exitf(1, "[colab] sync: conflicts detected; nothing was changed")
+		return errors.New("sync: conflicts detected; nothing was changed")
 	}
 	if opts.dryRun {
 		return nil

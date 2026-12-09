@@ -195,12 +195,12 @@ func reapCommand() *cobra.Command {
 			}
 			switch {
 			case len(report.Failed) > 0 && failedLocal > 0:
-				return exitf(1, "[colab] Failed to unassign %d orphan(s) and prune %d local record(s).",
+				return fmt.Errorf("Failed to unassign %d orphan(s) and prune %d local record(s).",
 					len(report.Failed)-failedLocal, failedLocal)
 			case failedLocal > 0:
-				return exitf(1, "[colab] Failed to prune %d local record(s).", failedLocal)
+				return fmt.Errorf("Failed to prune %d local record(s).", failedLocal)
 			case len(report.Failed) > 0:
-				return exitf(1, "[colab] Failed to unassign %d orphan(s).", len(report.Failed))
+				return fmt.Errorf("Failed to unassign %d orphan(s).", len(report.Failed))
 			}
 			return nil
 		},

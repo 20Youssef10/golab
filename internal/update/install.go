@@ -67,6 +67,9 @@ func acquireUpdateLock(target string, timeout time.Duration) (*flock.Flock, erro
 	defer cancel()
 	ok, err := lock.TryLockContext(ctx, 50*time.Millisecond)
 	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return nil, fmt.Errorf("timed out acquiring update lock for %s: %w", target, err)
+		}
 		return nil, fmt.Errorf("acquire update lock for %s: %w", target, err)
 	}
 	if !ok {

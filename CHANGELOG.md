@@ -141,6 +141,28 @@ on-disk schema or persisted token format (per AGENTS.md).
 - **Large downloads retain less memory.** The contents download path
   stream-decodes string content instead of materialising a second
   full-size copy (the decoder's own retained buffer remains, documented).
+- **Account profiles now drive provider and scopes on later
+  invocations.** Explicit `--auth`/`--scopes` flags still win, but a
+  stored profile's provider/scope set now beats the invocation-global
+  defaults instead of being display-only. Removal warns before clearing
+  and refuses on unreadable session stores, removing `default` cleans
+  its local state, sessions-file overrides are refused for named
+  accounts, and case-folded account collisions are rejected.
+- **Lock timeouts name the lock they waited on.** Every flock helper
+  (`state`, settings, accounts, token file, history, host-key, cost,
+  update) now reports `timed out acquiring <which> lock for <path>`
+  instead of a bare context-deadline error.
+- **SSH host-key mismatches exit 2 as documented**, an empty `{}` host-key
+  store is corrupt rather than a silent TOFU reset, and the agent
+  signers cache is bounded and closable (see `CloseAgentSigners`).
+- **`install.ps1` fallback downloads pin redirects too.** Without
+  `curl.exe`, downloads now use a manual HttpClient redirect loop that
+  requires HTTPS on every hop (the checksum + cosign gate is unchanged).
+- **Internal:** `compat`, `audit` and `logout` commands extracted to
+  leaf subpackages (`compatcmd`/`auditcmd`/`logoutcmd` behind the shared
+  `cli/shared` leaf); 76 command error sites now route through the
+  central error table instead of direct `exitf` reports (messages and
+  exit codes unchanged).
 
 ## [0.6.0] - 2026-12-08
 

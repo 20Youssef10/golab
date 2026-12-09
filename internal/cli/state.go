@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -33,7 +34,7 @@ func NewStateCommand() *cobra.Command {
 			// session record verbatim.
 			report, err := d.Store.Migrate(!apply)
 			if err != nil {
-				return exitf(1, "[colab] state migrate: %s", strings.ReplaceAll(err.Error(), "\n", " "))
+				return errors.New("state migrate: " + strings.ReplaceAll(err.Error(), "\n", " "))
 			}
 			if asJSON {
 				b, err := json.MarshalIndent(report, "", "  ")

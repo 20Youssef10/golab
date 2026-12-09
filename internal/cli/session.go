@@ -168,12 +168,14 @@ func createSession(ctx context.Context, d *app.Deps, name string, opts runtimeOp
 func mapAssignFailure(err error, opts runtimeOptions) error {
 	switch {
 	case errors.Is(err, colabapi.ErrTooManyAssignments):
-		return exitf(1, "[colab] Allocation refused (precondition failed). This can mean "+
-			"too many active sessions, or a temporary usage or capacity limit for "+
-			"the requested runtime. Run `golab stop` to free up a session, wait "+
+		// B-10 (batch J2): exit-1 branches return bare errors; mapError's
+		// generic case adds the [colab] prefix and redacts (identical text).
+		return errors.New("Allocation refused (precondition failed). This can mean " +
+			"too many active sessions, or a temporary usage or capacity limit for " +
+			"the requested runtime. Run `golab stop` to free up a session, wait " +
 			"and retry, or try a different accelerator.")
 	case errors.Is(err, colabapi.ErrNoQuota):
-		return exitf(1, "[colab] Backend rejected accelerator '%s'. You may not have "+
+		return fmt.Errorf("Backend rejected accelerator '%s'. You may not have "+
 			"quota or entitlement for this accelerator on your account. Try a "+
 			"different one (e.g. --gpu T4) or omit --gpu/--tpu for a CPU runtime.",
 			opts.accelerator)
@@ -508,7 +510,7 @@ func statusAllAccounts(cmd *cobra.Command, d *app.Deps, asJSON bool) error {
 		}
 		sessions, err := store.List()
 		if err != nil {
-			return exitf(1, "[colab] status --all-accounts: %s: %s", p.Name, logx.Redact(err.Error()))
+			return errors.New("status --all-accounts: " + p.Name + ": " + err.Error())
 		}
 		names := make([]string, 0, len(sessions))
 		for n := range sessions {
@@ -724,7 +726,7 @@ func verifyStopped(ctx context.Context, d *app.Deps, stopped []state.Session) er
 	for _, a := range assignments {
 		for _, s := range stopped {
 			if state.MatchAssignment(s, a.Endpoint, a.RuntimeName) {
-				return exitf(1, "[colab] Session '%s' still assigned at %s.", s.Name, a.Endpoint)
+				return fmt.Errorf("Session '%s' still assigned at %s.", s.Name, a.Endpoint)
 			}
 		}
 	}
@@ -804,7 +806,7 @@ func stopCommand() *cobra.Command {
 				}
 				fmt.Fprintf(d.Stderr, "[colab] Stopped %d session(s).\n", stoppedCount)
 				if len(failed) > 0 {
-					return exitf(1, "[colab] Failed to stop session(s): %s.", strings.Join(failed, ", "))
+					return fmt.Errorf("Failed to stop session(s): %s.", strings.Join(failed, ", "))
 				}
 				if verify {
 					stopped := make([]state.Session, 0, len(local))

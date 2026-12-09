@@ -50,7 +50,7 @@ func psCommand() *cobra.Command {
 			}
 			snap, err := vmstat.ParseSnapshot(out)
 			if err != nil {
-				return exitf(1, "[colab] ps: %s", logx.Redact(err.Error()))
+				return errors.New("ps: " + err.Error())
 			}
 			writeEvent(d, r.s.Name, "vm_inspect", map[string]any{"op": "ps"})
 			if jsonOutput {
@@ -106,11 +106,11 @@ func catCommand() *cobra.Command {
 			if err != nil {
 				switch {
 				case errors.Is(err, contents.ErrNotFound):
-					return exitf(1, "[colab] cat: %s: not found", args[0])
+					return fmt.Errorf("cat: %s: not found", args[0])
 				case errors.Is(err, contents.ErrIsDirectory):
-					return exitf(1, "[colab] cat: %s is a directory", args[0])
+					return fmt.Errorf("cat: %s is a directory", args[0])
 				default:
-					return exitf(1, "[colab] cat: %s", logx.Redact(err.Error()))
+					return errors.New("cat: " + err.Error())
 				}
 			}
 			writeEvent(d, session, "file_operation", map[string]any{"op": "cat", "path": logx.Redact(args[0])})
@@ -254,7 +254,7 @@ func grepCommand() *cobra.Command {
 			}
 			res, err := vmstat.ParseMatches(out)
 			if err != nil {
-				return exitf(1, "[colab] grep: %s", logx.Redact(err.Error()))
+				return errors.New("grep: " + err.Error())
 			}
 			fmt.Fprint(d.Stdout, res.Matches)
 			writeEvent(d, r.s.Name, "vm_inspect", map[string]any{"op": "grep", "path": logx.Redact(args[1])})
@@ -294,7 +294,7 @@ func duCommand() *cobra.Command {
 			}
 			res, err := vmstat.ParseLines(out)
 			if err != nil {
-				return exitf(1, "[colab] du: %s", logx.Redact(err.Error()))
+				return errors.New("du: " + err.Error())
 			}
 			for _, line := range strings.Split(strings.TrimSuffix(res.Lines, "\n"), "\n") {
 				if line != "" {
@@ -336,7 +336,7 @@ func findCommand() *cobra.Command {
 			}
 			res, err := vmstat.ParseLines(out)
 			if err != nil {
-				return exitf(1, "[colab] find: %s", logx.Redact(err.Error()))
+				return errors.New("find: " + err.Error())
 			}
 			fmt.Fprint(d.Stdout, res.Lines)
 			writeEvent(d, r.s.Name, "vm_inspect", map[string]any{"op": "find", "name": logx.Redact(args[0])})
@@ -413,10 +413,10 @@ func fetchCommand() *cobra.Command {
 			}
 			res, err := vmstat.ParseFetch(out)
 			if err != nil {
-				return exitf(1, "[colab] fetch: %s", logx.Redact(err.Error()))
+				return errors.New("fetch: " + err.Error())
 			}
 			if !res.OK {
-				return exitf(1, "[colab] fetch failed: %s", logx.Redact(res.Error))
+				return fmt.Errorf("fetch failed: %s", res.Error)
 			}
 			fmt.Fprintln(d.Stdout, res.Dest)
 			if res.SHA256 != "" {

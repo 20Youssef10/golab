@@ -406,10 +406,11 @@ func (c *client) downloadDir(ctx context.Context, remotePath, localPath string, 
 	}
 	// Stream decoded content into a temp file on the destination
 	// filesystem (mirroring ReadStream) instead of retaining whole decoded
-	// files in RAM. Residual (P3-7): the encoded JSON payload itself is
-	// briefly retained by the decoder until decodeModel returns — see the
-	// memory note on decodeModel. A directory model ignores the writer and
-	// only carries entries; its empty temp file is removed below.
+	// files in RAM. decodeModel's scanner streams the response body
+	// without retaining the encoded payload (P3-7 completion; see the
+	// memory note on decodeModel for the narrow non-string residuals).
+	// A directory model ignores the writer and only carries entries; its
+	// empty temp file is removed below.
 	parent := filepath.Dir(localPath)
 	if err := os.MkdirAll(parent, 0o700); err != nil {
 		_ = resp.Body.Close()
@@ -423,7 +424,7 @@ func (c *client) downloadDir(ctx context.Context, remotePath, localPath string, 
 		return 0, err
 	}
 	tmpName := tmp.Name()
-	m, decErr := decodeModel(newJSONDecoder(resp.Body), tmp)
+	m, decErr := decodeModel(resp.Body, tmp)
 	_ = resp.Body.Close()
 	cancel()
 	if decErr != nil {

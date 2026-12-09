@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
@@ -142,7 +143,7 @@ func configGet(d *app.Deps, rawName string) error {
 	}
 	settings, err := d.SettingsStore.Load()
 	if err != nil {
-		return exitf(1, "[colab] config: %s", logx.Redact(err.Error()))
+		return errors.New("config: " + err.Error())
 	}
 	fmt.Fprintln(d.Stdout, logx.Redact(k.get(settings)))
 	return nil
@@ -159,7 +160,7 @@ func configSet(d *app.Deps, rawName, value string) error {
 	// load-before-set ordering (a set validation error is reported only
 	// after a successful load, and nothing is written when it fails).
 	if _, err := d.SettingsStore.Load(); err != nil {
-		return exitf(1, "[colab] config: %s", logx.Redact(err.Error()))
+		return errors.New("config: " + err.Error())
 	}
 	probe := state.DefaultSettings()
 	if err := k.set(&probe, value); err != nil {
@@ -168,7 +169,7 @@ func configSet(d *app.Deps, rawName, value string) error {
 	if err := d.SettingsStore.Update(func(s *state.Settings) {
 		_ = k.set(s, value)
 	}); err != nil {
-		return exitf(1, "[colab] config: could not save settings: %s", logx.Redact(err.Error()))
+		return errors.New("config: could not save settings: " + err.Error())
 	}
 	// The value is deliberately not echoed: it may be a secret-bearing URL.
 	fmt.Fprintf(d.Stderr, "[colab] config: set %s\n", k.name)
@@ -183,12 +184,12 @@ func configUnset(d *app.Deps, rawName string) error {
 	// P3-1: preliminary Load only for the distinct load-failure message;
 	// the unset+save is atomic inside Update (see configSet).
 	if _, err := d.SettingsStore.Load(); err != nil {
-		return exitf(1, "[colab] config: %s", logx.Redact(err.Error()))
+		return errors.New("config: " + err.Error())
 	}
 	if err := d.SettingsStore.Update(func(s *state.Settings) {
 		k.unset(s)
 	}); err != nil {
-		return exitf(1, "[colab] config: could not save settings: %s", logx.Redact(err.Error()))
+		return errors.New("config: could not save settings: " + err.Error())
 	}
 	fmt.Fprintf(d.Stderr, "[colab] config: unset %s\n", k.name)
 	return nil
@@ -197,7 +198,7 @@ func configUnset(d *app.Deps, rawName string) error {
 func configList(d *app.Deps) error {
 	settings, err := d.SettingsStore.Load()
 	if err != nil {
-		return exitf(1, "[colab] config: %s", logx.Redact(err.Error()))
+		return errors.New("config: " + err.Error())
 	}
 	keys := configKeys()
 	sort.Slice(keys, func(i, j int) bool { return keys[i].name < keys[j].name })

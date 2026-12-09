@@ -242,14 +242,16 @@ func resolveSSHIdentityBeforeAllocation(d *app.Deps, identity string, mode sshx.
 // runtime, fix or remove the pin, or correct --accept-host-key), like
 // the key errors above. This covers the TOFU mismatch, the explicit
 // expectation mismatch and a corrupt pin store, all of which may arrive
-// wrapped inside the handshake error.
+// wrapped inside the handshake error. The exit-1 branches return bare
+// errors routed through mapError's generic case (B-10 batch J2); the
+// exit-2 branches stay exitf because mapError would flatten them to 1.
 func mapSSHRunError(err error) error {
 	if err == nil {
 		return nil
 	}
 	var he *sshx.HandshakeError
 	if errors.As(err, &he) {
-		return exitf(1, "[colab] %s", logx.Redact(he.Message))
+		return errors.New(he.Message)
 	}
 	var ke *sshx.KeyError
 	if errors.As(err, &ke) {
@@ -262,7 +264,7 @@ func mapSSHRunError(err error) error {
 		errors.Is(err, sshx.ErrNoSSHKey) || errors.Is(err, sshx.ErrUnsupportedKeyType) {
 		return exitf(2, "[colab] %s", logx.Redact(err.Error()))
 	}
-	return exitf(1, "[colab] %s", logx.Redact(err.Error()))
+	return errors.New(err.Error())
 }
 
 func sshCommand() *cobra.Command {

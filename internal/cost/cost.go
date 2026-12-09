@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -135,6 +136,9 @@ func (l *Ledger) locked(ctx context.Context, fn func() error) error {
 	lock := flock.New(l.path + ".lock")
 	ok, err := lock.TryLockContext(ctx, 50*time.Millisecond)
 	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return fmt.Errorf("timed out acquiring cost ledger lock for %s: %w", l.path, err)
+		}
 		return err
 	}
 	if !ok {

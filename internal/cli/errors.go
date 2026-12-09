@@ -88,11 +88,24 @@ func (e *sessionLostError) Is(target error) bool { return target == runtime.ErrS
 //     direct exitf(2, ...) ×11. Exit 2 is an invocation error, so it is
 //     decided where the invalid flag/value is known, before any
 //     allocation; flagError below does the same for cobra parse errors.
-//   - direct exitf(1, "[colab] ...") reports ×80 (×83 at the start of
-//     batch I4 by this grep): most carry a command-specific prefix the
-//     generic table cannot reproduce. Because they already build an
-//     *exitError, the passthrough above keeps their exact code and
-//     message.
+//   - direct return-exitf(1, ...) reports: recounted 2026-12-09 (batch
+//     J2) by grep -rn "return exitf(1" over internal/cli/*.go excluding
+//     *_test.go and this file (the shared leaf is a subpackage this glob
+//     does not reach; its internal constructions are definitions, not
+//     overrides). Before J2 the grep found ×82 hits: ×80 exitf(1) direct
+//     reports (×83 at the start of batch I4) plus the ×2 exitf(130, "")
+//     cancellation sites below. J2 converted ×76 of the exitf(1) sites to
+//     bare returned errors (former message minus the "[colab] " prefix;
+//     the generic case above re-adds the prefix and redacts, exit 1), so
+//     ×4 return-exitf(1) sites remain, by class: (i) ×3 silent-code
+//     empty-message sites (install with no packages, doctor and
+//     init-gcp-project check reports — the diagnostic is already printed
+//     and a bare empty error would print a stray "[colab] " via the
+//     generic case); (ii) ×1 redactedExecError fallback (execution.go),
+//     which is already mapError-routed and must keep the mapped code
+//     without a re-added prefix. Multi-value tuple returns carrying
+//     exitf(1) (env.go ×3, execution.go ×1, vm_commands.go ×1) are not
+//     matched by this grep and are unchanged.
 //   - variable-code exitf(code|exitCode|rc|exit|ee.Code, ...) ×10 plus
 //     exitf(130, ...) ×2: script and remote exit-code mirroring (sys.exit,
 //     audit-severity, ssh remote code, cancellation), where the code is data
@@ -105,7 +118,11 @@ func (e *sessionLostError) Is(target error) bool { return target == runtime.ErrS
 // converted logout.go's three former direct exit-1 reports to bare
 // returned errors (fmt.Errorf/errors.New without the [colab] prefix),
 // which mapError's generic case maps to the identical text and exit 1;
-// that conversion is the ×83 → ×80 delta above. Remaining sites are
+// that conversion is the ×83 → ×80 delta above. Batch J2 (2026-12-09)
+// converted a further ×76 direct exit-1 reports the same way (×80 → ×4
+// above), including the exit-1 branches of the mapAgentOutError,
+// mapBundleError, mapAssignFailure and mapSSHRunError mappers, whose
+// callers all return the error unwrapped to a RunE. Remaining sites are
 // catalogued here so new commands route new error classes through this
 // table instead of adding another override. Current mapError call sites
 // in production code (2026-12-09): root.go ×2 (deps construction in

@@ -142,6 +142,14 @@ func (s *Store) locked(ctx context.Context, fn func() error) error {
 	lock := flock.New(s.path + ".lock")
 	ok, err := lock.TryLockContext(ctx, 50*time.Millisecond)
 	if err != nil {
+		// TryLockContext reports an expired context as (false, ctx.Err()),
+		// so the !ok branch below is otherwise unreachable and the caller
+		// would see a bare "context deadline exceeded" with no indication
+		// of which lock timed out. Wrap it with the lock's identity while
+		// keeping DeadlineExceeded matchable via errors.Is.
+		if errors.Is(err, context.DeadlineExceeded) {
+			return fmt.Errorf("timed out acquiring state lock for %s: %w", s.path, err)
+		}
 		return err
 	}
 	if !ok {
@@ -251,6 +259,11 @@ func (s *SettingsStore) locked(ctx context.Context, fn func() error) error {
 	lock := flock.New(s.path + ".lock")
 	ok, err := lock.TryLockContext(ctx, 50*time.Millisecond)
 	if err != nil {
+		// As in Store.locked: wrap an expired context so the timeout
+		// names this lock, while keeping DeadlineExceeded matchable.
+		if errors.Is(err, context.DeadlineExceeded) {
+			return fmt.Errorf("timed out acquiring settings lock for %s: %w", s.path, err)
+		}
 		return err
 	}
 	if !ok {

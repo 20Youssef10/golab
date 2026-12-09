@@ -252,6 +252,9 @@ func (f *fileStore) locked(ctx context.Context, fn func() error) error {
 	lock := flock.New(f.path + ".lock")
 	ok, err := lock.TryLockContext(ctx, 50*time.Millisecond)
 	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return fmt.Errorf("timed out acquiring token file lock for %s: %w", f.path, err)
+		}
 		return err
 	}
 	if !ok {

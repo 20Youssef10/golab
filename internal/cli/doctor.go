@@ -16,7 +16,6 @@ import (
 	"github.com/20Youssef10/golab/internal/auth"
 	"github.com/20Youssef10/golab/internal/doctor"
 	"github.com/20Youssef10/golab/internal/doctorfix"
-	"github.com/20Youssef10/golab/internal/logx"
 	"github.com/20Youssef10/golab/internal/platform"
 )
 
@@ -66,7 +65,7 @@ func NewDoctorCommand() *cobra.Command {
 				if errors.Is(err, doctor.ErrLiveDisabled) {
 					return usagef("[colab] doctor: kill switch: %v", err)
 				}
-				return exitf(1, "[colab] doctor: %s", logx.Redact(err.Error()))
+				return errors.New("doctor: " + err.Error())
 			}
 			rep.Checks = filterDoctorChecks(rep.Checks, section)
 			if asJSON {
@@ -135,7 +134,7 @@ func runDoctorFix(cmd *cobra.Command, d *app.Deps, apply bool) error {
 	}
 	fixes, err := doctorfix.Inspect(cmd.Context(), cfg, doctorfix.DefaultFS())
 	if err != nil {
-		return exitf(1, "[colab] doctor --fix: %s", logx.Redact(err.Error()))
+		return errors.New("doctor --fix: " + err.Error())
 	}
 	if len(fixes) == 0 {
 		fmt.Fprintln(d.Stdout, "[doctor] no local remediations needed")
@@ -159,7 +158,7 @@ func runDoctorFix(cmd *cobra.Command, d *app.Deps, apply bool) error {
 		}
 	}
 	if err != nil {
-		return exitf(1, "[colab] doctor --fix: %s", logx.Redact(err.Error()))
+		return errors.New("doctor --fix: " + err.Error())
 	}
 	return nil
 }
