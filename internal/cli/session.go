@@ -185,6 +185,7 @@ func mapAssignFailure(err error, opts runtimeOptions) error {
 func newSessionCommand() *cobra.Command {
 	var name, gpu, tpu string
 	var highMem bool
+	var mountDriveRequested bool
 	// Tier 1 items 2 and 5: TTL and bounded capacity wait.
 	var ttl, waitCapacity time.Duration
 	var ttlAction string
@@ -240,10 +241,20 @@ func newSessionCommand() *cobra.Command {
 				return mapAssignFailure(err, opts)
 			}
 			fmt.Fprintln(d.Stderr, "[colab] Session READY.")
+			// Opt-in creation-time mount: the session already exists and is
+			// persisted, so a mount failure only warns (redacted) and never
+			// fails the creation. Polling replaces the Enter prompt; the
+			// --explain path above returns before any of this.
+			if mountDriveRequested {
+				if err := mountDrive(cmd.Context(), d, cmd, name, "/content/drive", true); err != nil {
+					fmt.Fprintf(d.Stderr, "[colab] --mount-drive: %s\n", logx.Redact(err.Error()))
+				}
+			}
 			return nil
 		},
 	}
 	cmd.Flags().StringVarP(&name, "session", "s", "", "Session name")
+	cmd.Flags().BoolVar(&mountDriveRequested, "mount-drive", false, "Mount Google Drive at /content/drive after creating the session (browser consent still required; failures only warn)")
 	cmd.Flags().StringVar(&gpu, "gpu", "", "GPU accelerator variant (T4, L4, G4, H100, A100)")
 	cmd.Flags().StringVar(&tpu, "tpu", "", "TPU accelerator variant (V5E1, V6E1)")
 	cmd.Flags().BoolVar(&highMem, "high-mem", false, "Request a high-RAM machine shape")

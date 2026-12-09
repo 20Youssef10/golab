@@ -518,6 +518,120 @@ func reportDriveFailure(d *app.Deps, name string, err error) {
 	})
 }
 
+// mountDrive is the reusable core of `drivemount`: resolve the session for
+// the progress line, execute drive.mount(path) via runAutomation (which
+// re-resolves by name, attaches its own kernel handle and closes it), and
+// answer a dfs_ephemeral colab_request through the credentials-propagation
+// hook. The consent goroutine derives from ctx (callers pass cmd.Context())
+// and is joined via driveDone before returning, so cancellation cannot
+// leave it polling/writing/closing stdin after the caller has moved on.
+// waitForConsent selects bounded polling over the Enter prompt; the global
+// --yes (assumeYes(cmd)) is still honoured when polling is off. Callers
+// validate the session name before calling. Creation-time callers
+// (`new --mount-drive`, `run --mount-drive`) pass waitForConsent=true and
+// treat any returned error as warn-only.
+func mountDrive(ctx context.Context, d *app.Deps, cmd *cobra.Command, name, path string, waitForConsent bool) error {
+	s, err := d.ResolveSession(ctx, name)
+	if err != nil {
+		return sessionErr(name, err)
+	}
+	fmt.Fprintf(d.Stderr, "[colab] Mounting Google Drive to '%s' on %s...\n", path, s.Name)
+	// pyRepr keeps a hostile mount path from becoming Python source.
+	code := "from google.colab import drive\ndrive.mount(" + pyRepr(path) + ")"
+
+	// H-05: the consent goroutine derives from the caller's context (not
+	// Background) and is joined before returning, so cancellation cannot
+	// leave it polling/writing/closing stdin after the caller has exited.
+	// done is closed by the goroutine itself; driveDone (buffered) lets the
+	// join below wait for it after runAutomation returns.
+	driveDone := make(chan struct{}, 1)
+	var driveFired atomic.Bool
+	hook := func(req runtime.Request, kernel runtime.Kernel) bool {
+		if req.AuthType != "dfs_ephemeral" {
+			return false
+		}
+		driveFired.Store(true)
+		writeEvent(d, s.Name, history.EventColabRequest, map[string]any{
+			"type": "dfs_ephemeral", "colab_msg_id": req.ColabMsgID,
+		})
+		fmt.Fprintln(d.Stderr, "\n[colab] Intercepted Drive Auth Request. Connecting...")
+		// The runtime already calls hooks off its WS reader; a second
+		// goroutine keeps the reply send fully decoupled from Execute.
+		go func() {
+			defer func() { driveDone <- struct{}{} }()
+			ctx, cancel := context.WithTimeout(ctx, interactiveAutomationTimeout)
+			defer cancel()
+			defer func() {
+				if e := kernel.SendColabReply(ctx, req, nil); e != nil {
+					d.Log.Debug("drive mount: colab_reply failed", "error", e)
+				}
+			}()
+			client, err := d.ColabClient(ctx)
+			if err != nil {
+				reportDriveFailure(d, s.Name, err)
+				return
+			}
+			cp, err := client.CredentialsPropagation(ctx, s.Endpoint)
+			if err != nil {
+				reportDriveFailure(d, s.Name, err)
+				return
+			}
+			if !cp.Success {
+				if cp.UnauthorizedRedirectURI == "" {
+					reportDriveFailure(d, s.Name, nil)
+					return
+				}
+				safeURI := showDriveAuthURL(d, cp.UnauthorizedRedirectURI)
+				writeEvent(d, s.Name, history.EventDriveAuthNeeded, map[string]any{"uri": safeURI})
+				// The browser consent itself stays human-only. --wait-for-consent
+				// replaces the Enter prompt with a bounded poll of the control
+				// plane; --yes skips the prompt too (and goes straight to Confirm).
+				switch {
+				case waitForConsent:
+					cp, err = pollForConsent(ctx, consentPollTimeout, consentPollInterval,
+						func(c context.Context) (*colabapi.CredProp, error) {
+							return client.CredentialsPropagation(c, s.Endpoint)
+						})
+					if err != nil {
+						reportDriveFailure(d, s.Name, err)
+						return
+					}
+				case assumeYes(cmd):
+					// Non-interactive confirmation already granted.
+				default:
+					waitForEnter(ctx, d)
+				}
+			}
+			final, err := cp.Confirm(ctx)
+			if err != nil {
+				reportDriveFailure(d, s.Name, err)
+				return
+			}
+			if final.Success {
+				fmt.Fprintln(d.Stderr, "[colab] Credentials propagated. Resuming mount...")
+				writeEvent(d, s.Name, history.EventDriveAuthSuccess, map[string]any{})
+			} else {
+				reportDriveFailure(d, s.Name, nil)
+			}
+		}()
+		return true
+	}
+
+	err = runAutomation(ctx, d, automationSpec{
+		name: s.Name, op: "drivemount", path: path, code: code,
+		allowStdin: true, timeout: interactiveAutomationTimeout, hook: hook,
+	})
+	// Join the consent goroutine (if the hook fired) so no write to
+	// stderr/stdin can race the caller after we return. Its context
+	// derives from ctx, so it exits promptly once the parent is done;
+	// while the parent is live this blocks until the goroutine signals
+	// completion exactly once.
+	if driveFired.Load() {
+		<-driveDone
+	}
+	return err
+}
+
 func driveCommand() *cobra.Command {
 	var name string
 	var waitForConsent bool
@@ -534,106 +648,7 @@ func driveCommand() *cobra.Command {
 			if len(args) > 0 {
 				path = args[0]
 			}
-			s, err := d.ResolveSession(cmd.Context(), name)
-			if err != nil {
-				return sessionErr(name, err)
-			}
-			fmt.Fprintf(d.Stderr, "[colab] Mounting Google Drive to '%s' on %s...\n", path, s.Name)
-			// pyRepr keeps a hostile mount path from becoming Python source.
-			code := "from google.colab import drive\ndrive.mount(" + pyRepr(path) + ")"
-
-			// H-05: the consent goroutine derives from the COMMAND context
-			// (not Background) and is joined before drivemount returns, so
-			// cancellation cannot leave it polling/writing/closing stdin
-			// after the command has exited. done is closed by the goroutine
-			// itself; driveDone (buffered) lets the join below wait for it
-			// after runAutomation returns.
-			driveDone := make(chan struct{}, 1)
-			var driveFired atomic.Bool
-			hook := func(req runtime.Request, kernel runtime.Kernel) bool {
-				if req.AuthType != "dfs_ephemeral" {
-					return false
-				}
-				driveFired.Store(true)
-				writeEvent(d, s.Name, history.EventColabRequest, map[string]any{
-					"type": "dfs_ephemeral", "colab_msg_id": req.ColabMsgID,
-				})
-				fmt.Fprintln(d.Stderr, "\n[colab] Intercepted Drive Auth Request. Connecting...")
-				// The runtime already calls hooks off its WS reader; a second
-				// goroutine keeps the reply send fully decoupled from Execute.
-				go func() {
-					defer func() { driveDone <- struct{}{} }()
-					ctx, cancel := context.WithTimeout(cmd.Context(), interactiveAutomationTimeout)
-					defer cancel()
-					defer func() {
-						if e := kernel.SendColabReply(ctx, req, nil); e != nil {
-							d.Log.Debug("drive mount: colab_reply failed", "error", e)
-						}
-					}()
-					client, err := d.ColabClient(ctx)
-					if err != nil {
-						reportDriveFailure(d, s.Name, err)
-						return
-					}
-					cp, err := client.CredentialsPropagation(ctx, s.Endpoint)
-					if err != nil {
-						reportDriveFailure(d, s.Name, err)
-						return
-					}
-					if !cp.Success {
-						if cp.UnauthorizedRedirectURI == "" {
-							reportDriveFailure(d, s.Name, nil)
-							return
-						}
-						safeURI := showDriveAuthURL(d, cp.UnauthorizedRedirectURI)
-						writeEvent(d, s.Name, history.EventDriveAuthNeeded, map[string]any{"uri": safeURI})
-						// The browser consent itself stays human-only. --wait-for-consent
-						// replaces the Enter prompt with a bounded poll of the control
-						// plane; --yes skips the prompt too (and goes straight to Confirm).
-						switch {
-						case waitForConsent:
-							cp, err = pollForConsent(ctx, consentPollTimeout, consentPollInterval,
-								func(c context.Context) (*colabapi.CredProp, error) {
-									return client.CredentialsPropagation(c, s.Endpoint)
-								})
-							if err != nil {
-								reportDriveFailure(d, s.Name, err)
-								return
-							}
-						case assumeYes(cmd):
-							// Non-interactive confirmation already granted.
-						default:
-							waitForEnter(ctx, d)
-						}
-					}
-					final, err := cp.Confirm(ctx)
-					if err != nil {
-						reportDriveFailure(d, s.Name, err)
-						return
-					}
-					if final.Success {
-						fmt.Fprintln(d.Stderr, "[colab] Credentials propagated. Resuming mount...")
-						writeEvent(d, s.Name, history.EventDriveAuthSuccess, map[string]any{})
-					} else {
-						reportDriveFailure(d, s.Name, nil)
-					}
-				}()
-				return true
-			}
-
-			err = runAutomation(cmd.Context(), d, automationSpec{
-				name: s.Name, op: "drivemount", path: path, code: code,
-				allowStdin: true, timeout: interactiveAutomationTimeout, hook: hook,
-			})
-			// Join the consent goroutine (if the hook fired) so no write to
-			// stderr/stdin can race the caller after we return. Its context
-			// derives from cmd.Context(), so it exits promptly once the
-			// parent is done; while the parent is live this blocks until
-			// the goroutine signals completion exactly once.
-			if driveFired.Load() {
-				<-driveDone
-			}
-			return err
+			return mountDrive(cmd.Context(), d, cmd, name, path, waitForConsent)
 		},
 	}
 	cmd.Flags().StringVarP(&name, "session", "s", "", "Session name")

@@ -20,6 +20,15 @@ on-disk schema or persisted token format (per AGENTS.md).
   `--allow-interfaces` plus a token. Migrate by setting
   `GOLAB_MCP_AUTH_TOKEN` in the environment instead of passing the flag.
 
+### Added
+
+- **Opt-in `--mount-drive` for `new` and foreground `run`.** After the
+  session is created (`new`, once READY) or before the script runs
+  (`run`, before the run's own kernel attaches), Drive is mounted at
+  `/content/drive` with bounded consent polling instead of an Enter
+  prompt (browser consent itself remains human-only). Failures warn
+  only, redacted: creation still succeeds and the script still runs.
+
 ### Fixed
 
 - **Budget guard fails closed for an explicitly requested profile.** If a

@@ -23,6 +23,7 @@ golab new -s tpu --tpu v5e1
 golab new -s batch --ttl 2h                 # local expiry warning after 2h
 golab new -s batch --ttl 2h --ttl-action stop
 golab new -s train --wait-capacity 5m       # retry 503 capacity refusals for up to 5m
+golab new -s drive --mount-drive            # also mount Drive at /content/drive
 ```
 
 | Flag | Meaning |
@@ -34,6 +35,7 @@ golab new -s train --wait-capacity 5m       # retry 503 capacity refusals for up
 | `--ttl DURATION` | Positive local lifetime (e.g. `2h`) stored on the session. **No daemon or timer is installed**: the check is a local `sessions.json` read on every invocation. It does not extend or shorten the server-side assignment. |
 | `--ttl-action warn\|stop` | On expiry, `warn` (default) prints to stderr; `stop` additionally makes a best-effort unassign and removes the local record. An expired credential is not a reason to fail an unrelated command. |
 | `--wait-capacity DURATION` | Retry capacity refusals for at most this duration before failing. |
+| `--mount-drive` | After the session is READY, mount Google Drive at `/content/drive` (consent is polled, not prompted; the browser approval itself is still human-only). Opt-in: a mount failure only warns on stderr (redacted) and never fails creation. |
 
 Allocation failures get friendly messages: a `412` becomes advice to stop a session or try another accelerator; an accelerator your account is not entitled to becomes advice to try `--gpu T4` or omit the flag.
 
@@ -235,6 +237,7 @@ golab run analysis.ipynb --gpu t4      # code cells only; outputs saved to analy
 | `--env KEY=VALUE` | Repeatable; also accepted after the script name. |
 | `--timeout SECONDS` | Idle timeout, default `30`; `0` means no limit. |
 | `--keep` | Leave the session running after the script finishes. |
+| `--mount-drive` | Mount Google Drive at `/content/drive` before the script runs (foreground and `--detach` alike; consent is polled, not prompted). A mount failure only warns on stderr (redacted); the script still runs/launches. |
 | `--max-cu FLOAT` | Minimum compute-unit balance to maintain during the run (`0` disables). Samples `GET /tun/m/ccu-info`, which is **account-level, not per-session**; no prices are computed. |
 | `--enforce` | Interrupt and stop the run when `--max-cu` is breached. Without it a breach is only reported. |
 | `--detach`, `--ttl DURATION` | Start the script remotely detached; `--ttl` (strictly positive) is **required** with `--detach` and is now **enforced** by a remote watchdog. `--max-cu` / `--enforce` cannot be combined with `--detach` (exit 2). See "Detached runs" below and [ADR-001](adr-001-detached-runs.md). |
@@ -387,6 +390,7 @@ golab drivemount -s train /content/mydrive
 - `auth` (hidden) runs `google.colab.auth.authenticate_user()` with `USE_AUTH_EPHEM=0`. It is interactive and bounded to a 10-minute idle timeout.
 - `drivemount` runs `drive.mount(PATH)` and intercepts Colab's `dfs_ephemeral` request. It prints and tries to open the consent URL, then waits for you to press Enter before confirming propagation. Failures are reported as a short status plus a sanitised detail string — raw HTML from the server is never echoed. Approving Drive access with a **different** Google account than the one `golab whoami` reports is a common cause of propagation failure.
 - `--wait-for-consent` replaces the Enter prompt with bounded polling of the propagation endpoint (2 s interval, 5 min limit); global `--yes` also skips the prompt. The browser approval itself is still human-only — this only automates the wait.
+- `new --mount-drive` and foreground `run --mount-drive` run this same flow at creation/startup, always with polling; failures there warn only and never fail creation or block the script (see §1).
 
 Both `auth` and `drivemount` are interactive flows that still need a human live verification; see [REMEDIATION.md](REMEDIATION.md).
 

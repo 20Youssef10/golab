@@ -14,6 +14,7 @@ import (
 	"github.com/20Youssef10/golab/internal/history"
 	"github.com/20Youssef10/golab/internal/state"
 	"github.com/20Youssef10/golab/internal/testutil/fakecolab"
+	"github.com/20Youssef10/golab/internal/testutil/fakekernel"
 )
 
 // Ports upstream tests/test_cli.py::test_cli_new_tpu and
@@ -833,5 +834,96 @@ func TestCreateSessionCompensatingUnassignUsesFreshContext(t *testing.T) {
 	}
 	if len(sessions) != 0 {
 		t.Fatalf("session left in store: %v", sessions)
+	}
+}
+
+// Opt-in --mount-drive for `new`: after the session is created and READY is
+// printed, the drivemount core runs with consent polling (no Enter prompt,
+// no stdin reads), and the persisted session is unaffected. Mirrors
+// TestDriveMountWaitForConsentSkipsStdin's fake propagation script.
+func TestNewMountDriveSuccess(t *testing.T) {
+	t.Setenv("COLAB_ASSUME_YES", "")
+	t.Setenv("COLAB_TEST_STDIN_TTY", "0")
+	h := newHarness(t)
+	installScriptedPropagation(h, &propagationScript{responses: []propResponse{
+		{success: false, uri: "https://consent.example/auth"}, // initial dry run
+		{success: true}, // first poll flips it
+	}})
+	driveKernelScript(h, "cm-newmount")
+
+	stdin := &countingStdin{}
+	if code := runWithStdin(h, stdin, "new", "-s", "drive", "--mount-drive"); code != 0 {
+		t.Fatalf("exit = %d; stderr=%q", code, h.stderr.String())
+	}
+	if _, err := h.deps.Store.Get("drive"); err != nil {
+		t.Fatalf("session not persisted: %v", err)
+	}
+	execs := h.kernel.Executions()
+	if len(execs) != 1 || !strings.Contains(execs[0].Code, `drive.mount("/content/drive")`) {
+		t.Fatalf("mount execution = %+v", execs)
+	}
+	errOut := h.stderr.String()
+	for _, want := range []string{"[colab] Session READY.", "[colab] Mounting Google Drive to '/content/drive' on drive...", "Credentials propagated"} {
+		if !strings.Contains(errOut, want) {
+			t.Fatalf("stderr missing %q: %q", want, errOut)
+		}
+	}
+	if strings.Index(errOut, "Session READY.") > strings.Index(errOut, "Mounting Google Drive") {
+		t.Fatalf("mount ran before creation completed: %q", errOut)
+	}
+	if strings.Contains(errOut, "Press Enter after you have granted access") {
+		t.Fatalf("creation-time mount must poll, not prompt: %q", errOut)
+	}
+	if got := stdin.count(); got != 0 {
+		t.Fatalf("stdin reads = %d; want 0 (polling must not wait for Enter)", got)
+	}
+}
+
+// A failed creation-time mount warns only: `new` still exits 0 and the
+// session stays persisted. The fake kernel answers the mount cell with a
+// dead status, so Execute itself fails (not a consent timeout). The
+// warning must be redacted.
+func TestNewMountDriveFailureWarnsOnly(t *testing.T) {
+	h := newHarness(t)
+	h.kernel.Script(fakekernel.Status("dead"))
+
+	if code := h.run(t, "", "new", "-s", "drive", "--mount-drive"); code != 0 {
+		t.Fatalf("exit = %d; stderr=%q", code, h.stderr.String())
+	}
+	if _, err := h.deps.Store.Get("drive"); err != nil {
+		t.Fatalf("session not persisted after mount failure: %v", err)
+	}
+	execs := h.kernel.Executions()
+	if len(execs) != 1 || !strings.Contains(execs[0].Code, `drive.mount("/content/drive")`) {
+		t.Fatalf("mount execution = %+v", execs)
+	}
+	errOut := h.stderr.String()
+	if !strings.Contains(errOut, "[colab] --mount-drive:") {
+		t.Fatalf("stderr lacks the --mount-drive warning: %q", errOut)
+	}
+	if !strings.Contains(errOut, "[colab] Session READY.") {
+		t.Fatalf("stderr lacks READY: %q", errOut)
+	}
+	for _, leak := range []string{h.kernel.Token(), "fake-proxy-token"} {
+		if strings.Contains(errOut, leak) {
+			t.Fatalf("warning leaked credential %q: %q", leak, errOut)
+		}
+	}
+}
+
+// Without the flag, `new` attaches no kernel and executes nothing.
+func TestNewWithoutMountDriveDoesNotMount(t *testing.T) {
+	h := newHarness(t)
+	if code := h.run(t, "", "new", "-s", "plain"); code != 0 {
+		t.Fatalf("exit = %d; stderr=%q", code, h.stderr.String())
+	}
+	if _, err := h.deps.Store.Get("plain"); err != nil {
+		t.Fatalf("session not persisted: %v", err)
+	}
+	if execs := h.kernel.Executions(); len(execs) != 0 {
+		t.Fatalf("executions without --mount-drive = %+v, want none", execs)
+	}
+	if strings.Contains(h.stderr.String(), "Mounting Google Drive") {
+		t.Fatalf("mount chatter without --mount-drive: %q", h.stderr.String())
 	}
 }

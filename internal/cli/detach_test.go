@@ -80,6 +80,37 @@ func TestRunDetachWritesManifestAndNoLocalProcess(t *testing.T) {
 	}
 }
 
+// --mount-drive on the detach path mounts after creation and BEFORE the
+// launcher cell, so the detached job sees /content/drive.
+func TestRunDetachMountDriveBeforeLauncher(t *testing.T) {
+	t.Setenv("COLAB_ASSUME_YES", "")
+	t.Setenv("COLAB_TEST_STDIN_TTY", "0")
+	h := newHarness(t)
+	fixDetachSeams(t, h, "run-detmount")
+	installScriptedPropagation(h, &propagationScript{responses: []propResponse{
+		{success: false, uri: "https://consent.example/auth"},
+		{success: true},
+	}})
+	driveKernelScript(h, "cm-detmount")                                     // mount cell (consent round-trip)
+	h.kernel.Script(fakekernel.Status("idle"), fakekernel.Reply("ok", nil)) // launcher cell
+	script := writeRunScript(t, "print('hello')\n")
+
+	code := h.run(t, "", "run", "--detach", "--ttl", "1h", "--mount-drive", "-s", "detmount", script)
+	if code != 0 {
+		t.Fatalf("run --detach --mount-drive exit = %d; stderr=%s", code, h.stderr.String())
+	}
+	execs := h.kernel.Executions()
+	if len(execs) != 2 {
+		t.Fatalf("kernel executions = %d, want mount + launcher (%+v)", len(execs), execs)
+	}
+	if !strings.Contains(execs[0].Code, `drive.mount("/content/drive")`) {
+		t.Fatalf("first execution is not the mount: %q", execs[0].Code)
+	}
+	if !strings.Contains(execs[1].Code, "start_new_session=True") {
+		t.Fatalf("second execution is not the launcher: %q", execs[1].Code)
+	}
+}
+
 func TestRunDetachRequiresPositiveTTL(t *testing.T) {
 	h := newHarness(t)
 	fixDetachSeams(t, h, "run-ttl")

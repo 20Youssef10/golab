@@ -244,6 +244,7 @@ func teardown(ctx context.Context, d *app.Deps, name string, s state.Session, re
 func runCommand() *cobra.Command {
 	var name, gpu, tpu string
 	var highMem, keep bool
+	var mountDriveRequested bool
 	var timeout float64
 	var env []string
 	// TIER4 additions: notebook params, lockfile verification, run provenance.
@@ -438,6 +439,23 @@ func runCommand() *cobra.Command {
 				defer cuMon.Stop()
 			}
 			fmt.Fprintf(d.Stderr, "[colab] Session READY (%s). Executing %s...\n", name, script)
+
+			// Opt-in creation-time mount, placed before this run attaches
+			// its own kernel: mountDrive's runAutomation attaches and
+			// closes its own handle first, so the two attaches never
+			// overlap, and the mount precedes the /content prelude,
+			// lockfile probe, user cells and --bundle recording — scripts
+			// (and notebooks, and the bundle provenance check) already see
+			// /content/drive. Failures warn only (redacted) and execution
+			// continues. Detached runs never pass through this RunE: the
+			// tier-3 wrapper calls runDetached instead, which mounts at
+			// the equivalent point (after createSession, before the
+			// launcher cell) in detach.go.
+			if mountDriveRequested {
+				if err := mountDrive(ctx, d, cmd, name, "/content/drive", true); err != nil {
+					fmt.Fprintf(d.Stderr, "[colab] --mount-drive: %s\n", logx.Redact(err.Error()))
+				}
+			}
 
 			kernel, err := d.RuntimeFor(ctx, &s)
 			if err != nil {
@@ -700,6 +718,7 @@ func runCommand() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVarP(&name, "session", "s", "", "Ephemeral session name")
+	cmd.Flags().BoolVar(&mountDriveRequested, "mount-drive", false, "Mount Google Drive at /content/drive before running (browser consent still required; failures only warn)")
 	cmd.Flags().StringVar(&gpu, "gpu", "", "GPU accelerator variant")
 	cmd.Flags().StringVar(&tpu, "tpu", "", "TPU accelerator variant")
 	cmd.Flags().BoolVar(&highMem, "high-mem", false, "Request a high-RAM machine shape")

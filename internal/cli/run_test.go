@@ -434,3 +434,86 @@ func TestRunNotebookNoOutputWhenLockfileFailsBeforeCells(t *testing.T) {
 		t.Fatalf("executions = %d, want 2 (prelude + probe, no user cell): %+v", len(got), got)
 	}
 }
+
+// Opt-in --mount-drive for foreground `run`: the mount cell executes on the
+// freshly created session before the run attaches its own kernel — i.e.
+// before the /content prelude and before the script payload — with consent
+// polling instead of an Enter prompt. Mirrors
+// TestDriveMountWaitForConsentSkipsStdin's fake propagation script.
+func TestRunMountDriveBeforeScript(t *testing.T) {
+	t.Setenv("COLAB_ASSUME_YES", "")
+	t.Setenv("COLAB_TEST_STDIN_TTY", "0")
+	h := newHarness(t)
+	installScriptedPropagation(h, &propagationScript{responses: []propResponse{
+		{success: false, uri: "https://consent.example/auth"}, // initial dry run
+		{success: true}, // first poll flips it
+	}})
+	driveKernelScript(h, "cm-runmount")                                                                                   // mount cell (its own attach)
+	h.kernel.Script(fakekernel.Status("idle"), fakekernel.Reply("ok", nil))                                               // /content prelude
+	h.kernel.Script(fakekernel.Stream("stdout", "hello-drive\n"), fakekernel.Status("idle"), fakekernel.Reply("ok", nil)) // script payload
+	script := writeRunScript(t, "print('hello-drive')\n")
+
+	if code := h.run(t, "", "run", "--mount-drive", "-s", "runmount", script); code != 0 {
+		t.Fatalf("exit = %d; stderr=%q", code, h.stderr.String())
+	}
+	execs := h.kernel.Executions()
+	if len(execs) != 3 {
+		t.Fatalf("executions = %d (%+v); want mount + prelude + payload", len(execs), execs)
+	}
+	if !strings.Contains(execs[0].Code, `drive.mount("/content/drive")`) {
+		t.Fatalf("first execution is not the mount: %q", execs[0].Code)
+	}
+	if !strings.Contains(execs[1].Code, "os.makedirs('/content'") {
+		t.Fatalf("second execution is not the /content prelude: %q", execs[1].Code)
+	}
+	if !strings.Contains(execs[2].Code, "hello-drive") {
+		t.Fatalf("third execution is not the script payload: %q", execs[2].Code)
+	}
+	if !strings.Contains(h.stdout.String(), "hello-drive") {
+		t.Fatalf("script output lost: stdout=%q stderr=%q", h.stdout.String(), h.stderr.String())
+	}
+	if !strings.Contains(h.stderr.String(), "Credentials propagated") {
+		t.Fatalf("mount success not reported: %q", h.stderr.String())
+	}
+	if strings.Contains(h.stderr.String(), "Press Enter after you have granted access") {
+		t.Fatalf("creation-time mount must poll, not prompt: %q", h.stderr.String())
+	}
+}
+
+// A failed creation-time mount warns only on `run`: the script still
+// executes (mount cell first, then prelude, then payload) and the run
+// exits 0. The fake kernel answers the mount cell with a dead status, so
+// Execute itself fails (not a consent timeout); the warning is redacted.
+func TestRunMountDriveFailureStillExecutesScript(t *testing.T) {
+	h := newHarness(t)
+	h.kernel.Script(fakekernel.Status("dead"))                                                                            // mount cell: Execute fails
+	h.kernel.Script(fakekernel.Status("idle"), fakekernel.Reply("ok", nil))                                               // /content prelude
+	h.kernel.Script(fakekernel.Stream("stdout", "hello-drive\n"), fakekernel.Status("idle"), fakekernel.Reply("ok", nil)) // script payload
+	script := writeRunScript(t, "print('hello-drive')\n")
+
+	if code := h.run(t, "", "run", "--mount-drive", "-s", "runmountfail", script); code != 0 {
+		t.Fatalf("exit = %d; stderr=%q", code, h.stderr.String())
+	}
+	execs := h.kernel.Executions()
+	if len(execs) != 3 {
+		t.Fatalf("executions = %d (%+v); want mount + prelude + payload", len(execs), execs)
+	}
+	if !strings.Contains(execs[0].Code, `drive.mount("/content/drive")`) {
+		t.Fatalf("first execution is not the mount: %q", execs[0].Code)
+	}
+	if !strings.Contains(execs[2].Code, "hello-drive") {
+		t.Fatalf("script payload did not run after mount failure: %q", execs[2].Code)
+	}
+	if !strings.Contains(h.stdout.String(), "hello-drive") {
+		t.Fatalf("script output lost: stdout=%q stderr=%q", h.stdout.String(), h.stderr.String())
+	}
+	errOut := h.stderr.String()
+	if !strings.Contains(errOut, "[colab] --mount-drive:") {
+		t.Fatalf("stderr lacks the --mount-drive warning: %q", errOut)
+	}
+	for _, leak := range []string{h.kernel.Token(), "fake-proxy-token"} {
+		if strings.Contains(errOut, leak) {
+			t.Fatalf("warning leaked credential %q: %q", leak, errOut)
+		}
+	}
+}

@@ -120,6 +120,19 @@ func runDetached(cmd *cobra.Command, args []string, ttl time.Duration) error {
 	if err != nil {
 		return mapAssignFailure(err, opts)
 	}
+	// --mount-drive: honour it on the detach path too, mounted after
+	// creation and BEFORE the launcher cell starts the detached child, so
+	// the job sees /content/drive. mountDrive attaches and closes its own
+	// kernel handle first, so attach never overlaps the launcher attach
+	// below. Failure only warns (redacted); the job was asked for and
+	// still launches, mirroring foreground run.
+	if f := cmd.Flags().Lookup("mount-drive"); f != nil && f.Changed {
+		if v, verr := cmd.Flags().GetBool("mount-drive"); verr == nil && v {
+			if err := mountDrive(ctx, d, cmd, name, "/content/drive", true); err != nil {
+				fmt.Fprintf(d.Stderr, "[colab] --mount-drive: %s\n", logx.Redact(err.Error()))
+			}
+		}
+	}
 	kernel, err := d.RuntimeFor(ctx, &s)
 	if err != nil {
 		teardown(context.Background(), d, name, s, "detach_failed")
