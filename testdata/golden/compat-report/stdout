@@ -92,6 +92,7 @@
       "yes"
     ],
     "golab new": [
+      "mount-drive",
       "ttl",
       "ttl-action",
       "wait-capacity"
