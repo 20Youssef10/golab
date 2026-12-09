@@ -22,10 +22,15 @@ import (
 func proxyCommandForHelper(t *testing.T, helper string) string {
 	t.Helper()
 	if runtime.GOOS == "windows" {
-		if strings.ContainsAny(helper, "\"\r\n") || strings.HasSuffix(helper, `\`) {
-			t.Skipf("helper path %q cannot be quoted safely for a Windows ProxyCommand", helper)
+		// Windows OpenSSH rejects a double-quoted ProxyCommand passed via
+		// -o ("invalid quotes", observed on windows CI): the quoting
+		// layers (CreateProcess + ssh's own parser) compose badly. A bare
+		// path with no spaces or quotes needs no quoting at all; anything
+		// else is skipped rather than guessed at blind.
+		if strings.ContainsAny(helper, "\"\r\n \t") || strings.HasSuffix(helper, `\`) {
+			t.Skipf("helper path %q cannot be passed safely as a Windows ProxyCommand", helper)
 		}
-		return `"` + helper + `"`
+		return helper
 	}
 	if strings.Contains(helper, "'") {
 		t.Skipf("helper path %q cannot be single-quoted safely for a ProxyCommand", helper)

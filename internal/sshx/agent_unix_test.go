@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"net"
+	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -20,7 +21,14 @@ import (
 // connections are tracked so cleanup can force handler goroutines out.
 func startFakeAgentListener(t *testing.T, handle func(net.Conn)) (string, *atomic.Int32) {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "agent.sock")
+	// Short socket dir: t.TempDir() paths exceed the 104-byte sun_path
+	// limit on macOS once the long test name is included (bind EINVAL).
+	dir, err := os.MkdirTemp("", "gsa")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	path := filepath.Join(dir, "s")
 	ln, err := net.Listen("unix", path)
 	if err != nil {
 		t.Fatal(err)
