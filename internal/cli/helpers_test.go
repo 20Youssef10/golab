@@ -269,6 +269,53 @@ func (fc *fakeContents) serve(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "bad body", http.StatusBadRequest)
 			return
 		}
+		if body.Type == "directory" {
+			// Register the directory (and its parent listing entry) so a
+			// later GET lists it. The live server answers 500 for a file
+			// PUT whose parent directory does not exist; model that too
+			// so missing-parent bugs are catchable in tests.
+			parent := p[:len(p)-len(filepath.Base(p))]
+			parent = strings.TrimSuffix(parent, "/")
+			if _, ok := fc.dirs[p]; !ok {
+				fc.dirs[p] = []string{}
+			}
+			base := filepath.Base(p) + "/"
+			found := false
+			for _, c := range fc.dirs[parent] {
+				if c == base {
+					found = true
+				}
+			}
+			if !found {
+				fc.dirs[parent] = append(fc.dirs[parent], base)
+			}
+			fc.puts = append(fc.puts, p)
+			writeJSONResp(w, map[string]any{"path": p, "type": "directory"})
+			return
+		}
+		// Live fidelity: the real Contents server returns HTTP 500 when the
+		// parent directory of a file PUT does not exist. The VM root
+		// ("content" and anything above down to "") always exists, as does
+		// any ancestor chain that resolves to a registered directory.
+		if parent := strings.TrimSuffix(p[:len(p)-len(filepath.Base(p))], "/"); parent != "" && parent != "content" {
+			exists := false
+			for anc := parent; anc != "" && anc != "."; anc = strings.TrimSuffix(anc[:len(anc)-len(filepath.Base(anc))], "/") {
+				if _, ok := fc.dirs[anc]; ok {
+					exists = true
+					break
+				}
+				if anc == "content" {
+					exists = true
+					break
+				}
+			}
+			if !exists {
+				if _, isFile := fc.files[parent]; !isFile {
+					http.Error(w, "no such directory", http.StatusInternalServerError)
+					return
+				}
+			}
+		}
 		fc.puts = append(fc.puts, p)
 		if body.Chunk >= 1 {
 			data, err := base64.StdEncoding.DecodeString(body.Content)

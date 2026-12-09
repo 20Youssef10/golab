@@ -803,6 +803,33 @@ func applySync(ctx context.Context, client contents.Client, localRoot, remote st
 // invoked after each successfully applied action (used by runSync to persist
 // the manifest incrementally), and an optional metadata map kept in step
 // with newHashes for the collectRemote pre-check.
+// ensureSyncRemoteParent creates every missing ancestor directory of
+// remote/<rel> (below remote itself, which the caller guarantees exists),
+// top-down, mirroring contents.ensureRemoteDir semantics: an existing
+// directory is success, only a genuine creation failure aborts the upload.
+func ensureSyncRemoteParent(ctx context.Context, client contents.Client, remote, rel string) error {
+	parent := path.Dir(path.Join(remote, rel))
+	// Collect ancestors below remote, then create shallowest-first.
+	var chain []string
+	for p := parent; p != remote && p != "." && p != "/" && len(p) > len(remote); p = path.Dir(p) {
+		chain = append(chain, p)
+	}
+	for i := len(chain) - 1; i >= 0; i-- {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := client.Mkdir(ctx, chain[i]); err != nil {
+			// Already exists (the Contents server tolerates re-PUTting a
+			// directory model in our fake; the live server may 405/409):
+			// verify by listing — a listable directory is success.
+			if _, listErr := client.List(ctx, chain[i]); listErr != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func applySyncWithCheckpoint(ctx context.Context, client contents.Client, localRoot, remote string,
 	actions []syncAction, localFiles, remoteFiles map[string]syncFile,
 	newHashes map[string]string, newMeta map[string]syncMeta, checkpoint func() error) error {
@@ -817,6 +844,14 @@ func applySyncWithCheckpoint(ctx context.Context, client contents.Client, localR
 			// have been swapped for a symlink out of the root since planning.
 			localPath, err := syncCanonicalTarget(localRoot, a.Path)
 			if err != nil {
+				return err
+			}
+			// Ensure the remote parent directory exists (top-down):
+			// the Contents server answers HTTP 500 for a file PUT whose
+			// parent is missing, so a first sync of a nested path must
+			// create intermediate directories first (live-e2e finding:
+			// sub/b.txt failed while top-level files succeeded).
+			if err := ensureSyncRemoteParent(ctx, client, remote, a.Path); err != nil {
 				return err
 			}
 			// #nosec G122 -- localPath already passed syncCanonicalTarget's
