@@ -255,6 +255,15 @@ func TestUploadDirJobsErrorStopsNewWork(t *testing.T) {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"message": "boom"})
 			return
 		}
+		// Hold good PUTs briefly so the bad file's error deterministically
+		// propagates (recordErr cancels the job context) before any worker
+		// can start a queued file beyond the in-flight batch. Without this
+		// gate the assertion below races goroutine scheduling: on a fast
+		// loopback server the other workers can drain all 12 tiny files
+		// before the failing worker is scheduled to report its error
+		// (observed flake on macos-latest CI, 2026-12-09). With the gate,
+		// attempted is bounded by bad + in-flight jobs (1 + 3).
+		time.Sleep(50 * time.Millisecond)
 		writeJSON(w, http.StatusOK, map[string]any{"type": "file"})
 	})
 	c := mustClient(t, testConfig(srv.URL))
