@@ -132,15 +132,13 @@ func tty(fd uintptr, env string) bool {
 	return isatty.IsTerminal(fd) || isatty.IsCygwinTerminal(fd)
 }
 
-// MakePrivate restricts a file to its owner. Unix applies 0600
-// (makePrivateUnix); Windows replaces the DACL with a single owner ACE
-// (makePrivateWindows, F-06) and returns an error rather than ever
-// silently leaving the file unprotected.
+// MakePrivate restricts a file to its owner. Unix applies 0600;
+// Windows replaces the DACL with a single owner ACE (F-06) and returns
+// an error rather than ever silently leaving the file unprotected. The
+// per-platform implementations share one name (makePrivateImpl) defined
+// in platform_unix.go / platform_windows.go, mirroring atomicwrite.
 func MakePrivate(p string) error {
-	if runtime.GOOS == "windows" {
-		return makePrivateWindows(p)
-	}
-	return makePrivateUnix(p)
+	return makePrivateImpl(p)
 }
 
 // RemotePath joins VM-side path components with Linux semantics on every host.

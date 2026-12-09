@@ -9,7 +9,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// makePrivateWindows restricts p to its owner by replacing the DACL with a
+// makePrivateImpl restricts p to its owner by replacing the DACL with a
 // protected DACL containing a single GENERIC_ALL allow ACE for the file's
 // owner SID (F-06: MakePrivate was previously a no-op on Windows, leaving
 // the 0600 invariant to whatever the %APPDATA% profile ACL happened to be).
@@ -28,7 +28,7 @@ import (
 //
 // Any failure returns an error: callers must never believe the file is
 // private when it is not.
-func makePrivateWindows(p string) error {
+func makePrivateImpl(p string) error {
 	sd, err := windows.GetNamedSecurityInfo(p, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
 	if err != nil {
 		return fmt.Errorf("platform: read owner of %s: %w", p, err)
