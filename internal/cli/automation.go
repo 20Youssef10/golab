@@ -47,6 +47,13 @@ type automationSpec struct {
 	// hook handles a colab_request. It receives the kernel so it can answer via
 	// SendColabReply; returning true marks the request intercepted.
 	hook func(runtime.Request, runtime.Kernel) bool
+	// joinBeforeClose, when set, runs before runAutomation's deferred
+	// kernel Close (deferred after it, so LIFO order runs it first). Hook
+	// goroutines that still owe the kernel a reply (drivemount's consent
+	// goroutine sends its colab_reply from a deferred call) must be joined
+	// here: joining after runAutomation returns races kernel.Close and
+	// silently loses the reply on a closed connection.
+	joinBeforeClose func()
 }
 
 // buildInstallCode encodes packages as a JSON literal decoded remotely. User
@@ -94,6 +101,9 @@ func runAutomation(ctx context.Context, d *app.Deps, spec automationSpec) error 
 		setRunning(d, s, nil)
 		_ = kernel.Close()
 	}()
+	if spec.joinBeforeClose != nil {
+		defer spec.joinBeforeClose()
+	}
 	setRunning(d, s, running("automation("+spec.op+")"))
 	setLastExecution(d, s, "automation:"+spec.op, nil)
 
@@ -617,18 +627,22 @@ func mountDrive(ctx context.Context, d *app.Deps, cmd *cobra.Command, name, path
 		return true
 	}
 
+	// Join the consent goroutine (if the hook fired) from INSIDE
+	// runAutomation, before its deferred kernel Close: joining after
+	// runAutomation returns races Close and can lose the goroutine's
+	// deferred colab_reply on the closed connection (observed on slow
+	// macos-intel CI runners, 2026-12-09). The goroutine's context
+	// derives from ctx, so while the parent is live the join blocks
+	// until it signals completion exactly once.
 	err = runAutomation(ctx, d, automationSpec{
 		name: s.Name, op: "drivemount", path: path, code: code,
 		allowStdin: true, timeout: interactiveAutomationTimeout, hook: hook,
+		joinBeforeClose: func() {
+			if driveFired.Load() {
+				<-driveDone
+			}
+		},
 	})
-	// Join the consent goroutine (if the hook fired) so no write to
-	// stderr/stdin can race the caller after we return. Its context
-	// derives from ctx, so it exits promptly once the parent is done;
-	// while the parent is live this blocks until the goroutine signals
-	// completion exactly once.
-	if driveFired.Load() {
-		<-driveDone
-	}
 	return err
 }
 
