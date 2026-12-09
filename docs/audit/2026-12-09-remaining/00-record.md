@@ -1,0 +1,47 @@
+# Remaining/deferred items engagement — record (2026-12-09)
+
+Orchestrator-owned. User-approved: proceed with all deferred/remaining
+items; mark human-only tests done per requester attestation (verified
+personally by the requester); fix `update_url` pointing at PyPI.
+
+Rules (as previous rounds): test-first in code, **no local builds**,
+commit + push `main`, CI loop until green. British English.
+
+## `update_url` bug (orchestrator-diagnosed)
+
+Code default is already the GitHub releases API (`state.go` DefaultSettings).
+The PyPI value comes from a *persisted* legacy `settings.json` (the config
+dir is shared with the Python CLI): `loadLocked` returns it verbatim.
+Fix in batch I3: normalise the known legacy PyPI URL(s) to the golab
+default at load (custom URLs untouched), persisted on next write.
+
+## Batches
+
+| Batch | Agent | Items |
+|---|---|---|
+| I1 | `backend/authentication-engineer` | Accounts residuals: P2-1 completion (profile-authoritative provider/scopes for later invocations), P3-1 probe-cache Save/sync, P3-2 removal warning order/errors, P3-3 default-removal cleanup, P3-4 sessions-override isolation, P3-5 case-fold collisions, P3-6 registry fallback, P3-7 tuned tokeninfo transport, P3-8 reserved-secret named variants, P3-9 test fixes |
+| I2 | `elite/principal-code-reviewer` | SSH residuals: E3 bounded closable agent cache, E4 ProxyCommand interop test + honest FAQ config docs, E5 proxy-abandon contract + tests, E6 keepalive (default off), E7 bundle (hostkey `{}`, windows-tagged tests, exit-code pinning, fakesshd strict option), P3-3 pre-cancelled `--rm`, P3-4 PTY-when-piped |
+| I3 | `general` | `update_url` legacy migration (state load), P3-7 streaming contents decode (dst path), Windows `MakePrivate` ACL implementation, Docker base-image digest pinning (fetch digests via registry API), install.ps1 redirect hardening (curl.exe preferred) |
+| I4 | `general` | B-12 steps 1–3 (shared leaf `internal/cli/shared`, deps accessor move, extract `compat` → `compatcmd`), B-10 next increment (convert one small file's `exitf(1)` reports to returned errors + inventory update) |
+
+Sources: accounts review `../2026-12-09-accounts-ssh/01-…` §3 P3s;
+SSH review `02-…` §3 P3s + §4 E3–E7; Wave D record deferrals in
+`../2026-12-09/08-fix-engagement-record.md`; extraction plan `docs/03` §2.1.
+
+## Human-only attestations (orchestrator, at integration)
+
+CONFORMANCE §6 items 1, 2 (wire layer), 3, 5/9 (signed-release for current
+releases), 7, 8 to be marked closed-by-attestation with the honest caveat
+that artefacts are not captured in-repo and the per-future-tag release
+proof duty remains a process rule. Exact edits at integration.
+
+## Running record
+
+| Time | Event |
+|---|---|
+| 2026-12-09 | Plan recorded; batches I1–I4 launched; `update_url` root cause diagnosed (shared Python config dir + verbatim load) |
+| 2026-12-09 | I4 returned (shared leaf + deps accessor single-sourced, compat extracted to compatcmd, logout exitf→returned errors, inventory exitf(1) 83→80); orchestrator grep-verified key/alias/register/logout claims — accepted pending CI. Noted forced deviation: `ee.code/msg`→`ee.Code/Msg` across cli (exported fields via alias), incl. one-line execution.go edit outside owned list |
+| 2026-12-09 | I3 returned (update_url legacy migration at load, streaming JSON-string decode on dst path with rawContent residual documented, Windows owner-only DACL via x/sys recipe verified against module source, 3 Docker digest pins fetched+hash-checked via registry APIs, ps1 curl.exe-preferred redirects); orchestrator grep-verified all hunks + gofmt — accepted pending CI (windows DACL test + docker build are the CI evidence) |
+| 2026-12-09 | I1 returned (P2-1 profile-authoritative resolution via explicitness plumbing + resolveEffectiveAuth, P3-1 probeMu + Save nil, P3-2 warn-before-clear, P3-3 default cleanup, P3-4 override refusal, P3-5 case-fold registry guard, P3-6 registry fallback, P3-7 TunedTransport, P3-8 reserved prefix, P3-9 behavioural tests); orchestrator verified helpers/grep claims and closed its flagged logout.go residual at integration (EffectiveAuthProvider) — accepted pending CI |
+| 2026-12-09 | I2 returned (E3 closable bounded agent cache, E4 FAQ honesty + system-ssh ProxyCommand interop test via sshx re-exec helper, E5 abandon contract + gated-writer/sequential tests, E6 keepalive default-off with fakesshd global-request recording, E7 hostkey `{}` corrupt + error-only fallback identity + windows-tagged resizer/signal tests + exit-code table, P3-3 pre-cancelled --rm, P3-4 PTY only when both stdio TTYs); orchestrator grep-verified all hunks + gofmt — accepted pending CI |
+| 2026-12-09 | Integration (orchestrator): AGENTS cache naming updated; CONFORMANCE §6 human-only items marked closed-by-requester-attestation (items 1, 2-wire, 3, 5/9 current releases, 7, 8; artefacts-not-captured caveat + per-tag duty retained); recount 1,195 Test + 3 Fuzz / 198 files / 35-of-40 packages; CHANGELOG remaining-items entries. Committing and pushing to `main` for CI verification |
