@@ -1534,7 +1534,7 @@ func (r *jsonStringStreamReader) next() error {
 	}
 	idx := bytes.IndexAny(chunk, "\"\\")
 	end := len(chunk)
-	if idx > 0 {
+	if idx >= 0 {
 		end = idx
 	}
 	if end > 0 {

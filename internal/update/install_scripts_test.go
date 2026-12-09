@@ -941,7 +941,11 @@ func TestPowerShellInstallScriptPolicy(t *testing.T) {
 		"golab.exe mcp --help", "-NoSkills", "$SkillsDir", "LOCALAPPDATA",
 		"golab-skills.tar.gz", "SKILL.md", "--help",
 		// PowerShell built-ins only: no curl.exe/tar.exe package requirement.
-		"Invoke-WebRequest", "Invoke-RestMethod", "Expand-Archive", "New-Item",
+		// Downloads prefer curl.exe when present (feature-detected, never
+		// required) and otherwise use the built-in HttpClient with manual
+		// HTTPS-pinned redirects — Invoke-WebRequest is gone by design
+		// (its automatic redirects could downgrade to plaintext).
+		"System.Net.Http.HttpClientHandler", "Invoke-RestMethod", "Expand-Archive", "New-Item",
 		"Expand-TarGz", "GZipStream", "ZipFile", "GetFullPath",
 		"unexpected member in skills bundle", "unsafe member in skills bundle",
 		// cosign >= v2.6.5 is required before verification. This is a static
