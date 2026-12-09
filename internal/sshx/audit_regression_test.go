@@ -246,16 +246,28 @@ func TestResolveKeyEncryptedPromptsOnTTY(t *testing.T) {
 
 // P2: the termination handler must cancel the run context BEFORE running the
 // (potentially slow) --rm teardown, so the session unblocks immediately.
+// E1/P2-2 runs that teardown on its own goroutine so a second signal can
+// be observed during it; the ordering guarantee is preserved because
+// cancel() executes synchronously before the goroutine is spawned — the
+// test therefore waits for the teardown to actually run, then asserts
+// what it observed.
 func TestTerminationHandlerCancelsBeforeTeardown(t *testing.T) {
 	var cancelled, interrupted atomic.Bool
-	var teardownSawCancelled bool
+	var teardownSawCancelled atomic.Bool
+	teardownDone := make(chan struct{}, 1)
 	td := NewTeardown(func(context.Context) error {
-		teardownSawCancelled = cancelled.Load()
+		teardownSawCancelled.Store(cancelled.Load())
+		teardownDone <- struct{}{}
 		return nil
 	}, &bytes.Buffer{})
-	h := terminationHandler(func() { cancelled.Store(true) }, td, &interrupted)
+	h := terminationHandler(func() { cancelled.Store(true) }, td, &interrupted, nil)
 	h(nil) // handler ignores the signal value
-	if !teardownSawCancelled {
+	select {
+	case <-teardownDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("teardown did not run after first signal")
+	}
+	if !teardownSawCancelled.Load() {
 		t.Fatal("teardown ran before cancellation; want cancel() first")
 	}
 	if !interrupted.Load() {

@@ -1,6 +1,7 @@
 package sshx
 
 import (
+	"bytes"
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/binary"
@@ -26,6 +27,30 @@ type KeyMaterial struct {
 	PublicLine string
 	Source     string
 	Signers    []ssh.Signer
+}
+
+// HasMatchingSigner reports whether any signer in Signers signs for the
+// resolved PublicLine: the signer's public key must marshal to the same
+// blob as the parsed PublicLine (comments in the line are ignored). This
+// is stronger than len(Signers) > 0 — it catches a .pub identity paired
+// with an unrelated agent signer, which can never authenticate the
+// embedded client against the advertised public key. An unparsable
+// PublicLine matches nothing.
+func (km KeyMaterial) HasMatchingSigner() bool {
+	pub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(km.PublicLine))
+	if err != nil {
+		return false
+	}
+	want := pub.Marshal()
+	for _, signer := range km.Signers {
+		if signer == nil || signer.PublicKey() == nil {
+			continue
+		}
+		if bytes.Equal(signer.PublicKey().Marshal(), want) {
+			return true
+		}
+	}
+	return false
 }
 
 const unsupportedKeyHint = "RSA keys (ssh-rsa) are not accepted by Colab; " +

@@ -169,7 +169,17 @@ func TestSSHMissingIdentityFailsBeforeAllocation(t *testing.T) {
 // passphrase-protected private key with no usable signer in a
 // non-interactive run must also fail before allocation, with a clear
 // diagnostic instead of a post-allocation handshake failure.
+//
+// E2/P2-1 mode-aware adaptation: this exercises the EMBEDDED strictness
+// (bare interactive ssh, which would auto-create) — byte-compatible in
+// effect with the pre-E2 check. Proxy mode deliberately relaxes the
+// signer requirement (the external OpenSSH client signs; only a valid
+// PublicLine is needed), pinned separately in
+// TestSSHProxySignerlessIdentityAllocatesAndDials.
 func TestSSHSignerlessEncryptedIdentityFailsBeforeAllocation(t *testing.T) {
+	t.Setenv("COLAB_TEST_AGENT", "0")
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", t.Getenv("HOME"))
 	h := newHarness(t)
 	srv := newFakeSSH(t, fakesshd.Options{Output: []byte("SHELL-OK\n")})
 	overrideAssignResponse(h, srv.URL())
@@ -187,7 +197,7 @@ func TestSSHSignerlessEncryptedIdentityFailsBeforeAllocation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	code := h.run(t, "", "ssh", "--proxy-mode", "-s", "brandnew", "-i", encKey)
+	code := h.run(t, "", "ssh", "-i", encKey)
 	if code != 2 {
 		t.Fatalf("exit = %d; want 2; stderr=%q stdout=%q", code, h.stderr.String(), h.stdout.String())
 	}
@@ -199,9 +209,253 @@ func TestSSHSignerlessEncryptedIdentityFailsBeforeAllocation(t *testing.T) {
 			t.Fatalf("allocated a runtime despite a signer-less --identity: %+v", h.ctrl.Requests())
 		}
 	}
-	if _, err := h.deps.Store.Get("brandnew"); err == nil {
-		t.Fatal("session persisted despite a signer-less --identity")
+	local, err := h.deps.Store.List()
+	if err != nil {
+		t.Fatal(err)
 	}
+	if len(local) != 0 {
+		t.Fatalf("session persisted despite a signer-less --identity: %+v", local)
+	}
+}
+
+// isolateSSHDiscoveryHome points HOME at an empty directory and suppresses
+// the ssh-agent so default key discovery is deterministic (the test-only
+// COLAB_TEST_AGENT gate in sshx).
+func isolateSSHDiscoveryHome(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("COLAB_TEST_AGENT", "0")
+	return home
+}
+
+func assertNoSSHAssign(t *testing.T, h *testHarness) {
+	t.Helper()
+	for _, r := range h.ctrl.Requests() {
+		if r.Method == http.MethodPost && r.Path == "/tun/m/assign" {
+			t.Fatalf("allocated a runtime: %+v", h.ctrl.Requests())
+		}
+	}
+}
+
+func writeEncryptedSSHKeyFile(t *testing.T, path string) {
+	t.Helper()
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, err := ssh.MarshalPrivateKeyWithPassphrase(priv, "test", []byte("test-passphrase"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, pem.EncodeToMemory(block), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// writePubOnlyDefaultKey installs a real public-key line as
+// ~/.ssh/id_ed25519.pub (no private half, no agent) under home.
+func writePubOnlyDefaultKey(t *testing.T, home string) {
+	t.Helper()
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, err := ssh.NewPublicKey(priv.Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	line := ssh.MarshalAuthorizedKey(pub)
+	if err := os.WriteFile(filepath.Join(sshDir, "id_ed25519.pub"), line, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// E2/P2-1: an empty --identity discovers the key BEFORE any allocation.
+// With no agent and an empty HOME, bare interactive ssh and proxy-mode
+// auto-create must both fail with zero /tun/m/assign POSTs and no
+// persisted session (previously discovery ran inside the runner, after
+// the runtime had been allocated and billed).
+func TestSSHEmptyIdentityFailsBeforeAllocation(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"proxy-unknown-name", []string{"ssh", "--proxy-mode", "-s", "brandnew"}},
+		{"bare-interactive", []string{"ssh"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolateSSHDiscoveryHome(t)
+			h := newHarness(t)
+
+			code := h.run(t, "", tc.args...)
+			if code != 2 {
+				t.Fatalf("exit = %d; want 2; stderr=%q stdout=%q", code, h.stderr.String(), h.stdout.String())
+			}
+			if !strings.Contains(h.stderr.String(), "no SSH key found") {
+				t.Fatalf("no discovery diagnostic: %q", h.stderr.String())
+			}
+			assertNoSSHAssign(t, h)
+			local, err := h.deps.Store.List()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(local) != 0 {
+				t.Fatalf("session persisted despite no discoverable key: %+v", local)
+			}
+		})
+	}
+}
+
+// E2/P2-1: an encrypted DEFAULT key with no TTY and no agent likewise
+// fails before allocation (discovery continues past the unusable key and
+// finds nothing), instead of allocating first and erroring in the runner.
+func TestSSHEncryptedDefaultKeyFailsBeforeAllocation(t *testing.T) {
+	home := isolateSSHDiscoveryHome(t)
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeEncryptedSSHKeyFile(t, filepath.Join(sshDir, "id_ed25519"))
+
+	h := newHarness(t)
+	code := h.run(t, "", "ssh", "--proxy-mode", "-s", "brandnew-enc")
+	if code != 2 {
+		t.Fatalf("exit = %d; want 2; stderr=%q stdout=%q", code, h.stderr.String(), h.stdout.String())
+	}
+	if !strings.Contains(h.stderr.String(), "no SSH key found") {
+		t.Fatalf("no discovery diagnostic: %q", h.stderr.String())
+	}
+	assertNoSSHAssign(t, h)
+	if _, err := h.deps.Store.Get("brandnew-enc"); err == nil {
+		t.Fatal("session persisted despite an unusable encrypted default key")
+	}
+}
+
+// E2/P2-1 mode-aware signer check on a .pub-only DEFAULT identity (no
+// private half, no agent): embedded modes (interactive/cmd) fail before
+// allocation/dial because no signer matches the advertised line; proxy
+// mode needs only the valid PublicLine (the external client signs) and
+// reaches the dial against fakesshd.
+func TestSSHPubOnlyDefaultModeAware(t *testing.T) {
+	t.Run("embedded-interactive-fails-before-allocation", func(t *testing.T) {
+		home := isolateSSHDiscoveryHome(t)
+		writePubOnlyDefaultKey(t, home)
+		h := newHarness(t)
+
+		code := h.run(t, "", "ssh")
+		if code != 2 {
+			t.Fatalf("exit = %d; want 2; stderr=%q stdout=%q", code, h.stderr.String(), h.stdout.String())
+		}
+		if !strings.Contains(h.stderr.String(), "signer") {
+			t.Fatalf("no signer diagnostic: %q", h.stderr.String())
+		}
+		assertNoSSHAssign(t, h)
+		local, err := h.deps.Store.List()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(local) != 0 {
+			t.Fatalf("session persisted despite signer-less embedded identity: %+v", local)
+		}
+	})
+
+	t.Run("embedded-cmd-fails-before-dial", func(t *testing.T) {
+		home := isolateSSHDiscoveryHome(t)
+		writePubOnlyDefaultKey(t, home)
+		h := newHarness(t)
+		srv := newFakeSSH(t, fakesshd.Options{Output: []byte("OK\n")})
+		putSSHSession(t, h, "s1", srv.URL(), "proxy-ssh-token")
+
+		code := h.run(t, "", "ssh", "-s", "s1", "--", "true")
+		if code != 2 {
+			t.Fatalf("exit = %d; want 2; stderr=%q stdout=%q", code, h.stderr.String(), h.stdout.String())
+		}
+		if !strings.Contains(h.stderr.String(), "signer") {
+			t.Fatalf("no signer diagnostic: %q", h.stderr.String())
+		}
+	})
+
+	t.Run("proxy-reaches-dial", func(t *testing.T) {
+		home := isolateSSHDiscoveryHome(t)
+		writePubOnlyDefaultKey(t, home)
+		h := newHarness(t)
+		srv := newFakeSSH(t, fakesshd.Options{Output: []byte("OK\n")})
+		putSSHSession(t, h, "s1", srv.URL(), "proxy-ssh-token")
+
+		code := h.run(t, "", "ssh", "--proxy-mode", "-s", "s1")
+		if code != 0 {
+			t.Fatalf("exit = %d; want 0 (proxy needs only a valid PublicLine); stderr=%q stdout=%q",
+				code, h.stderr.String(), h.stdout.String())
+		}
+	})
+}
+
+// E2/P2-1 deliberate Wave A relaxation: in proxy mode an explicit
+// passphrase-protected private key with no usable signer still carries a
+// derivable valid PublicLine for the header, and the external client
+// signs — so the command allocates and dials instead of failing
+// pre-allocation. (The embedded counterpart stays strict; see
+// TestSSHSignerlessEncryptedIdentityFailsBeforeAllocation.)
+func TestSSHProxySignerlessIdentityAllocatesAndDials(t *testing.T) {
+	isolateSSHDiscoveryHome(t)
+	h := newHarness(t)
+	srv := newFakeSSH(t, fakesshd.Options{Output: []byte("SHELL-OK\n")})
+	overrideAssignResponse(h, srv.URL())
+
+	encKey := filepath.Join(t.TempDir(), "id_ed25519_encrypted")
+	writeEncryptedSSHKeyFile(t, encKey)
+
+	code := h.run(t, "", "ssh", "--proxy-mode", "-s", "proxied", "-i", encKey)
+	if code != 0 {
+		t.Fatalf("exit = %d; want 0; stderr=%q stdout=%q", code, h.stderr.String(), h.stdout.String())
+	}
+	sawAssign := false
+	for _, r := range h.ctrl.Requests() {
+		if r.Method == http.MethodPost && r.Path == "/tun/m/assign" {
+			sawAssign = true
+		}
+	}
+	if !sawAssign {
+		t.Fatalf("proxy signer-less identity did not allocate: %+v", h.ctrl.Requests())
+	}
+	if _, err := h.deps.Store.Get("proxied"); err != nil {
+		t.Fatalf("session not persisted: %v", err)
+	}
+}
+
+// E2/P3-7: --explain short-circuits BEFORE identity resolution, so a
+// passphrase-protected key triggers no prompt (and no signer error) —
+// the dry-run plan prints and the command exits 0 without allocating.
+// The passphrase prompt seam itself (sshx's passphraseTTYHook /
+// readPassphraseHook) is unexported and unreachable from package cli, so
+// this pins the observable contract: under the old ordering this exact
+// invocation failed exit 2 with a signer diagnostic before any plan.
+func TestSSHExplainSkipsIdentityResolution(t *testing.T) {
+	isolateSSHDiscoveryHome(t)
+	h := newHarness(t)
+	encKey := filepath.Join(t.TempDir(), "id_ed25519_encrypted")
+	writeEncryptedSSHKeyFile(t, encKey)
+
+	code := h.run(t, "", "ssh", "--explain", "-i", encKey)
+	if code != 0 {
+		t.Fatalf("exit = %d; want 0; stderr=%q stdout=%q", code, h.stderr.String(), h.stdout.String())
+	}
+	if !strings.Contains(h.stdout.String(), "[golab] explain:") || !strings.Contains(h.stdout.String(), "operation=ssh") {
+		t.Fatalf("explain plan missing: stdout=%q", h.stdout.String())
+	}
+	if strings.Contains(strings.ToLower(h.stderr.String()), "passphrase") {
+		t.Fatalf("passphrase prompt ran during --explain: %q", h.stderr.String())
+	}
+	if strings.Contains(h.stderr.String(), "signer") {
+		t.Fatalf("identity resolution ran during --explain: %q", h.stderr.String())
+	}
+	assertNoSSHAssign(t, h)
 }
 
 // Ports upstream tests/test_ssh.py::test_ssh_interactive_mode_calls_ssh_subprocess:
@@ -458,6 +712,38 @@ func TestSSHForceFlagKillsStaleSSHd(t *testing.T) {
 				t.Fatalf("chatter leaked to stdout: %q", h.stdout.String())
 			}
 		})
+	}
+}
+
+// E2/P3-8: --force on a runtime this command just auto-created must NOT
+// run the stale-sshd kill (a fresh VM cannot have stale sshd children) —
+// the kernel attach and its up-to-10s wait are skipped entirely.
+func TestSSHForceSkipsStaleKillOnAutoCreatedRuntime(t *testing.T) {
+	h := newHarness(t)
+	srv := newFakeSSH(t, fakesshd.Options{Output: []byte("OK\n")})
+	overrideAssignResponse(h, srv.URL())
+	key := writeEd25519Key(t)
+
+	orig := killStaleSSHdFn
+	calls := 0
+	killStaleSSHdFn = func(context.Context, *app.Deps, state.Session) { calls++ }
+	defer func() { killStaleSSHdFn = orig }()
+
+	code := h.run(t, "", "ssh", "--proxy-mode", "--force", "-s", "freshvm", "-i", key)
+	if code != 0 {
+		t.Fatalf("exit = %d; stderr=%q stdout=%q", code, h.stderr.String(), h.stdout.String())
+	}
+	if calls != 0 {
+		t.Fatalf("stale-sshd kill calls on a fresh VM = %d; want 0", calls)
+	}
+	sawAssign := false
+	for _, r := range h.ctrl.Requests() {
+		if r.Method == http.MethodPost && r.Path == "/tun/m/assign" {
+			sawAssign = true
+		}
+	}
+	if !sawAssign {
+		t.Fatalf("auto-create did not allocate: %+v", h.ctrl.Requests())
 	}
 }
 

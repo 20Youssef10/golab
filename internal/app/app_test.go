@@ -7,10 +7,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -302,6 +304,102 @@ func TestNewAuthProviderWiring(t *testing.T) {
 	bad := &Deps{Config: Config{AuthProvider: "bogus"}}
 	if _, err := bad.NewAuthProvider(t.TempDir(), "alice"); err == nil {
 		t.Fatal("NewAuthProvider accepted an unknown provider")
+	}
+}
+
+// TestNewAuthProviderForwardsPromptWriter pins P2-3: a per-account provider
+// built by the factory must send the interactive OAuth code prompt to the
+// configured PromptWriter (stderr in structured mode), never to the
+// provider's Stdout, or program output is corrupted on exactly the
+// human-in-the-loop path structured mode exists to protect.
+func TestNewAuthProviderForwardsPromptWriter(t *testing.T) {
+	// The token endpoint rejects the exchange on purpose: the prompt is
+	// emitted before the exchange, and failing here means the factory
+	// provider never saves a token through the production tiered store,
+	// so the test cannot write to a developer machine's real keyring.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		fmt.Fprint(w, `{"error":"invalid_grant"}`)
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "client-oauth-config.json")
+	cfgBody := fmt.Sprintf(`{"installed":{"client_id":"test-client","client_secret":"test-secret","auth_uri":"https://accounts.google.com/o/oauth2/auth","token_uri":%q}}`, srv.URL)
+	if err := os.WriteFile(cfgPath, []byte(cfgBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prompt, stdout, stderr := &bytes.Buffer{}, &bytes.Buffer{}, &bytes.Buffer{}
+	d := &Deps{
+		Config: Config{
+			AuthProvider:          auth.AuthOAuth2,
+			ClientOAuthConfigPath: cfgPath,
+			PromptWriter:          prompt,
+		},
+		Stdin:  strings.NewReader("test-code\n"),
+		Stdout: stdout,
+		Stderr: stderr,
+		Log:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+	p, err := d.NewAuthProvider(dir, "promptprobe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.HTTPClient(context.Background(), nil); err == nil {
+		t.Fatal("HTTPClient through factory provider unexpectedly succeeded against the rejecting token endpoint")
+	}
+	if !strings.Contains(prompt.String(), "Enter the authorization code:") {
+		t.Fatalf("prompt = %q (stdout %q), want the prompt in the PromptWriter capture", prompt.String(), stdout.String())
+	}
+	if strings.Contains(stdout.String(), "Enter the authorization code:") {
+		t.Fatalf("prompt leaked into stdout: %q", stdout.String())
+	}
+}
+
+// TestNewAuthProviderForProfileOverridesGlobal pins P2-1 clear-by-profile:
+// a stored oauth2 profile yields a token-clearing provider even when the
+// invocation-global provider is adc, so account remove deletes the named
+// oauth_token:<name> entry instead of orphaning it. An adc profile yields
+// a provider with no per-account token entry to clear (shared gcloud
+// identity). The fake-keyring deletion itself is proven in internal/auth
+// (TestNamedAccountClearLeavesLegacyTokenUntouched).
+func TestNewAuthProviderForProfileOverridesGlobal(t *testing.T) {
+	dir := t.TempDir()
+
+	// A distinctive probe name keeps the real-keyring tier (used by the
+	// factory provider) away from any account a developer may actually have.
+	dADC := &Deps{Config: Config{AuthProvider: auth.AuthADC}}
+	p, err := dADC.NewAuthProviderForProfile(dir, "clearprobe", auth.AuthOAuth2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clearer, ok := p.(auth.TokenClearer)
+	if !ok {
+		t.Fatal("oauth2 profile provider under a global adc provider is not a TokenClearer; its named entry would be orphaned on remove")
+	}
+	tokenPath := filepath.Join(dir, account.TokenFileName("clearprobe"))
+	if err := os.WriteFile(tokenPath, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res, err := clearer.ClearToken(context.Background())
+	if err != nil {
+		t.Fatalf("ClearToken for oauth2 profile under global adc: %v", err)
+	}
+	if !res.Removed || !res.File {
+		t.Fatalf("clear result = %+v, want the named fallback token removed", res)
+	}
+	if _, err := os.Stat(tokenPath); !os.IsNotExist(err) {
+		t.Fatalf("named token file still present after clear-by-profile: %v", err)
+	}
+
+	dOAuth := &Deps{Config: Config{AuthProvider: auth.AuthOAuth2}}
+	pADC, err := dOAuth.NewAuthProviderForProfile(dir, "clearprobe", auth.AuthADC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := pADC.(auth.TokenClearer); ok {
+		t.Fatal("adc profile provider is a TokenClearer; an adc profile must clear no per-account token entry")
 	}
 }
 

@@ -190,7 +190,10 @@ func TestWave1AccountRemoveOrderWarnsAndCleans(t *testing.T) {
 	if err := os.WriteFile(storePath+".lock", []byte(""), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	histDir := filepath.Join(h.deps.HistoryDir, "alice")
+	// P2-2: the history base derives from the config dir (h.dir in the
+	// harness), not from deps.HistoryDir — the production layout is
+	// <config>/history/<account>/ for a named account.
+	histDir := filepath.Join(h.dir, "history", "alice")
 	if err := os.MkdirAll(histDir, 0o700); err != nil {
 		t.Fatal(err)
 	}

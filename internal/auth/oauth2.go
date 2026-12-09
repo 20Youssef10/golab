@@ -596,7 +596,15 @@ func (p *oauth2Provider) save(old storedToken, tok *oauth2.Token, granted, reque
 // importLegacy performs the one-time migration of Python's token.json. A
 // corrupt file holds nothing worth keeping and is removed; a usable file is
 // deleted only after a successful write to the new store.
+//
+// P1-1: only the default account owns the legacy file. A named account
+// must never import it (silently inheriting the default identity) or
+// delete it (destroying the default account's one-time migration source),
+// so the same predicate that guards legacy clearing gates import here.
 func (p *oauth2Provider) importLegacy() (*storedToken, error) {
+	if !p.clearsLegacyToken() {
+		return nil, nil
+	}
 	path := filepath.Join(p.cfg.ConfigDir, LegacyTokenFileName)
 	// Use the same symlink/FIFO/TOCTOU refusal as the token store: a planted
 	// token.json must not inject credential material into the new store.

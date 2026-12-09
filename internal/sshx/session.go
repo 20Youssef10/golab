@@ -40,7 +40,7 @@ func runCommand(ctx context.Context, nc net.Conn, key KeyMaterial, cfg Config, p
 	return runSSH(ctx, nc, key, cfg, RemoteCommand(cfg.Command), !piped, fd, hasFD)
 }
 
-func runInteractive(ctx context.Context, nc net.Conn, key KeyMaterial, cfg Config) (int, error) {
+func (r *Runner) runInteractive(ctx context.Context, nc net.Conn, key KeyMaterial, cfg Config) (int, error) {
 	fd := uintptr(0)
 	rawOK := false
 	tty := cfg.StdinTTY == nil || *cfg.StdinTTY
@@ -51,16 +51,27 @@ func runInteractive(ctx context.Context, nc net.Conn, key KeyMaterial, cfg Confi
 	}
 	if rawOK {
 		restoreVT := enableVirtualTerminal(fd)
-		defer restoreVT()
 		state, err := enterRawMode(fd)
 		if err != nil {
+			restoreVT()
 			return 255, fmt.Errorf("raw terminal mode: %w", err)
 		}
-		// A defer runs on normal return and on panic. On Ctrl-C the signal
-		// handler in Runner.Run cancels ctx, which unblocks the session and
-		// reaches this defer too; console-close is covered by the Windows
-		// console handler installed there.
-		defer func() { _ = state.restore() }()
+		// Terminal restore is registered in the Runner's gate, shared
+		// with the second-signal escalation path (E1/P2-2): whichever
+		// runs first — this defer on normal return (and on panic), or
+		// the escalation callback composed in run — performs the
+		// restore exactly once, in the original order (raw state first,
+		// then VT modes). On Ctrl-C the signal handler in Runner.Run
+		// cancels ctx, which unblocks the session and reaches this defer
+		// too; console-close is covered by the Windows console handler
+		// installed there. Residual: if the CLI root watcher's
+		// os.Exit(130) wins its race against the escalation dispatch,
+		// neither defer nor gate runs (see the composition site in run).
+		r.terminalRestore.set(func() {
+			_ = state.restore()
+			restoreVT()
+		})
+		defer r.terminalRestore.restore()
 	}
 	// F-05: hasFD tracks "stdin is a raw-capable terminal" separately from the
 	// fd value — os.Stdin.Fd() is 0 on Unix, so fd != 0 must never gate the

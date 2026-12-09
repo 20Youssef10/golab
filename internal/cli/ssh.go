@@ -6,7 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -56,7 +56,8 @@ func killStaleSSHd(ctx context.Context, d *app.Deps, s state.Session) {
 
 // forceKillApplies mirrors upstream's branches (ssh.py:842-866): every SSH path
 // honours --force except the hidden `proxy_mode + cmd-mode` bridge re-invocation,
-// which never forwards the flag.
+// which never forwards the flag. The caller additionally skips the kill when
+// this command just created the runtime (E2/P3-8: no stale sshd can exist).
 func forceKillApplies(force, proxyMode bool, mode sshx.Mode) bool {
 	return force && (!proxyMode || mode != sshx.ModeCmd)
 }
@@ -189,32 +190,43 @@ func sshTeardown(ctx context.Context, d *app.Deps, s state.Session) error {
 	return firstErr
 }
 
-// resolveSSHIdentityBeforeAllocation resolves an explicit --identity up
-// front, BEFORE resolveSSHTarget can allocate a billable runtime (audit
-// 2026-12-09 F-03 / B-07), mirroring run's script stat pre-check. The
-// material is returned for pass-through to sshx.Runner.RunWithKey so a
-// passphrase prompt or permission warning happens once, not twice. An
-// empty identity returns (nil, nil): discovery stays inside the runner.
+// resolveSSHIdentityBeforeAllocation resolves the SSH identity up front —
+// an explicit --identity or, when empty, default discovery — BEFORE
+// resolveSSHTarget can allocate a billable runtime (audit 2026-12-09
+// F-03 / B-07, extended by E2/P2-1: an empty identity no longer defers
+// discovery to inside the runner, where a missing or unusable key was
+// only discovered after allocation had already spent money), mirroring
+// run's script stat pre-check. The material is returned for pass-through
+// to sshx.Runner.RunWithKey so a passphrase prompt or permission warning
+// happens once, not twice; a resolution error therefore always surfaces
+// at this stage, never post-allocation.
 //
-// Signer-check: an explicit private-key identity that resolves with no
-// signer can never authenticate the embedded client (a passphrase prompt,
-// when a terminal is available, has already had its chance inside
-// ResolveKeyWithWriter), so fail here instead of after allocation.
-// Public-only (.pub) identities are exempt: signer-less material is
-// legitimate for them, as the agent may supply the signer.
-func resolveSSHIdentityBeforeAllocation(d *app.Deps, identity string) (*sshx.KeyMaterial, error) {
-	if identity == "" {
-		return nil, nil
-	}
+// Mode-aware signer check: the embedded modes (interactive/cmd) sign
+// locally, so they require a signer whose public key matches the
+// resolved PublicLine (KeyMaterial.HasMatchingSigner) — stronger than a
+// mere length check, and it catches a .pub identity paired with an
+// unrelated agent signer (a passphrase prompt, when a terminal is
+// available, has already had its chance inside ResolveKeyWithWriter).
+// Proxy mode is a byte bridge whose external OpenSSH client signs, so
+// signer-less material is legitimate there: only a valid PublicLine is
+// required.
+func resolveSSHIdentityBeforeAllocation(d *app.Deps, identity string, mode sshx.Mode) (*sshx.KeyMaterial, error) {
 	km, err := sshx.ResolveKeyWithWriter(identity, d.Stderr)
 	if err != nil {
 		return nil, mapSSHRunError(err)
 	}
-	if !strings.HasSuffix(strings.ToLower(identity), ".pub") && len(km.Signers) == 0 {
+	if sshx.NormalizeMode(mode) == sshx.ModeProxy {
+		if _, err := sshx.PublicKeyType(km.PublicLine); err != nil {
+			return nil, mapSSHRunError(err)
+		}
+		return &km, nil
+	}
+	if !km.HasMatchingSigner() {
 		return nil, mapSSHRunError(&sshx.KeyError{
 			Path: identity,
-			Reason: "no usable signer for this key (it may be passphrase-protected " +
-				"with no unlocked ssh-agent copy, or public-only with no agent signer)",
+			Reason: "no usable signer that matches the public key (it may be passphrase-protected " +
+				"with no unlocked ssh-agent copy, public-only with no matching agent signer, " +
+				"or the agent holds only unrelated keys)",
 		})
 	}
 	return &km, nil
@@ -262,14 +274,10 @@ func sshCommand() *cobra.Command {
 					return usagef("[colab] --accept-host-key: %v", err)
 				}
 			}
-			// Validate the explicit identity BEFORE resolveSSHTarget: a
-			// missing or signer-less key must never reach an allocation
-			// (which spends money).
-			keyMaterial, err := resolveSSHIdentityBeforeAllocation(d, identity)
-			if err != nil {
-				return err
-			}
 			mode := selectSSHMode(proxyMode, internalMode, args)
+			// --explain is a no-side-effects dry run: short-circuit BEFORE
+			// resolving the identity (E2/P3-7 — a passphrase prompt or key
+			// warning must never precede the plan) and before any allocation.
 			if explainRequested(cmd) {
 				creates := name == "" && len(args) == 0 && mode != sshx.ModeCmd
 				fmt.Fprintln(d.Stdout, ExplainPlan(cmd, PlanFields{
@@ -278,13 +286,23 @@ func sshCommand() *cobra.Command {
 				}))
 				return nil
 			}
+			// Validate the identity — explicit or discovered — BEFORE
+			// resolveSSHTarget: a missing or signer-less key must never
+			// reach an allocation (which spends money).
+			keyMaterial, err := resolveSSHIdentityBeforeAllocation(d, identity, mode)
+			if err != nil {
+				return err
+			}
 			target, err := resolveSSHTarget(cmd.Context(), d, cmd, name, gpu, tpu, highMem, mode, args)
 			if err != nil {
 				return err
 			}
 			// Upstream kills stale sshd children via the kernel BEFORE dialling
 			// the WebSocket. Diagnostics go to stderr, never to the piped stream.
-			if forceKillApplies(force, proxyMode, mode) {
+			// A runtime this command just created cannot have stale sshd
+			// children (E2/P3-8), so the kill — and its kernel attach — is
+			// skipped on the auto-create path.
+			if !target.created && forceKillApplies(force, proxyMode, mode) {
 				killStaleSSHdFn(cmd.Context(), d, target.session)
 			}
 
@@ -305,6 +323,14 @@ func sshCommand() *cobra.Command {
 				teardown = func(ctx context.Context) error { return sshTeardown(ctx, d, s) }
 			}
 
+			// E1/P2-2: on a second termination signal sshx invokes this
+			// callback instead of restoring default dispositions — a
+			// signal.Reset there would unregister EVERY Notify channel
+			// for those signals, including the root watcher's. The root
+			// watcher (signalContext in root.go) remains the only
+			// forceful-exit owner (os.Exit(130)); here we only record
+			// that the escalation was observed.
+			var secondSignal atomic.Bool
 			runner, err := sshx.New(sshx.Config{
 				ProxyURL:        target.session.URL,
 				Token:           target.session.Token,
@@ -317,11 +343,15 @@ func sshCommand() *cobra.Command {
 				Teardown:        teardown,
 				Logger:          d.Log,
 				ExpectedHostKey: acceptHostKey,
+				OnSecondSignal:  func() { secondSignal.Store(true) },
 			})
 			if err != nil {
 				return err
 			}
 			rc, err := runner.RunWithKey(cmd.Context(), keyMaterial)
+			if secondSignal.Load() {
+				fmt.Fprintln(d.Stderr, "[colab] second termination signal received.")
+			}
 			if err != nil {
 				return mapSSHRunError(err)
 			}

@@ -4,7 +4,15 @@ import (
 	"context"
 	"os"
 	"sync/atomic"
+	"time"
 )
+
+// signalTeardownTimeout bounds the context handed to teardown when it is
+// driven by a termination signal (E1/P2-2(iii)): a slow --rm unassign
+// must not be able to hang the graceful path forever on an unbounded
+// context.Background(). Cooperative callbacks observe the deadline; the
+// deferred normal-exit teardown in run keeps its Background context.
+const signalTeardownTimeout = 15 * time.Second
 
 // Run performs the whole connection: discover the key, open the WebSocket,
 // dispatch by mode, and run --rm teardown on every exit path (including a
@@ -18,10 +26,12 @@ func (r *Runner) Run(ctx context.Context) (int, error) {
 }
 
 // RunWithKey is Run with a caller-resolved key. Callers that must validate
-// --identity BEFORE any allocation (which spends money) resolve the key
-// once, up front, and pass the material through here, so a passphrase
-// prompt or permission warning happens once rather than twice. A nil key
-// resolves inside, exactly as Run does.
+// identity BEFORE any allocation (which spends money) resolve the key —
+// explicit or discovered — once, up front, and pass the material through
+// here, so a passphrase prompt or permission warning happens once rather
+// than twice. A nil key resolves inside, exactly as Run does; that
+// fallback is for direct library use only (the CLI always passes
+// material, E2/P2-1).
 func (r *Runner) RunWithKey(ctx context.Context, prefetched *KeyMaterial) (int, error) {
 	return r.run(ctx, prefetched)
 }
@@ -40,12 +50,39 @@ func (r *Runner) run(ctx context.Context, prefetched *KeyMaterial) (int, error) 
 	piped := !r.stdinTTY() || !r.stdoutTTY()
 
 	teardown := NewTeardown(r.cfg.Teardown, r.cfg.Stderr)
+	// Deferred finally-path teardown. On the signal path the handler's
+	// goroutine may already be inside Teardown.Run; sync.Once makes this
+	// call join that in-flight invocation (blocking until it completes)
+	// instead of running the callback twice, so Run never returns before
+	// a signal-driven --rm has finished.
 	defer func() { _ = teardown.Run(context.Background()) }()
 
 	var interrupted atomic.Bool
 	// Always install handlers: a piped `ssh -- CMD` must turn SIGINT into 130,
 	// --rm needs SIGHUP, and interactive mode must restore the console.
-	stopSignals := InstallTerminationSignals(terminationHandler(cancel, teardown, &interrupted))
+	//
+	// E1/P2-2 second-signal ownership: the escalation composed here
+	// restores the terminal first (exactly-once with runInteractive's
+	// defer, via terminalRestore), then invokes the caller's
+	// Config.OnSecondSignal — or, stand-alone with no callback, restores
+	// the default disposition. It never unregisters the CLI root
+	// watcher's Notify channel: the root watcher (cli signalContext)
+	// remains the only forceful-exit owner. Residual race, unchanged
+	// from Wave A for every command: if the root watcher's os.Exit(130)
+	// wins its goroutine race against this dispatch, no deferred restore
+	// (including the terminal gate) runs — the user's terminal may be
+	// left in raw mode on that path. Root.go deliberately does not know
+	// sshx terminal state, so closing the race there would couple it to
+	// session internals; the gate narrows the window to the root
+	// watcher's scheduling latency instead.
+	stopSignals := InstallTerminationSignals(terminationHandler(cancel, teardown, &interrupted, func() {
+		r.terminalRestore.restore()
+		if r.cfg.OnSecondSignal != nil {
+			r.cfg.OnSecondSignal()
+			return
+		}
+		restoreDefaultSignalsHook()
+	}))
 	defer stopSignals()
 
 	var key KeyMaterial
@@ -77,7 +114,7 @@ func (r *Runner) run(ctx context.Context, prefetched *KeyMaterial) (int, error) 
 	case ModeCmd:
 		rc, err = runCommand(runCtx, conn, key, r.cfg, piped)
 	case ModeInteractive:
-		rc, err = runInteractive(runCtx, conn, key, r.cfg)
+		rc, err = r.runInteractive(runCtx, conn, key, r.cfg)
 	}
 	if interrupted.Load() {
 		if mode == ModeCmd && piped {
@@ -93,27 +130,46 @@ func (r *Runner) run(ctx context.Context, prefetched *KeyMaterial) (int, error) 
 // session (the callback is still exactly-once via Teardown's sync.Once, and
 // Run's deferred teardown.Run waits for it).
 //
-// Second-signal escalation (audit 2026-12-09 P1-1 / B-01): the first signal
-// takes the graceful path; a second signal restores the default disposition
-// instead of being swallowed by signal.Notify forever, so a further signal
-// kills the process (the user never needs SIGKILL). The second press itself
-// is consumed delivering the signal that triggers the restore. Handler
-// invocations from InstallTerminationSignals are serial, but the Windows
+// First-signal teardown runs on its own goroutine with a bounded context
+// (signalTeardownTimeout) and the handler returns immediately (E1/P2-2):
+// InstallTerminationSignals dispatches serially, so running a slow
+// teardown inline would leave a second signal buffered and unobserved
+// until the teardown finished. Cancellation still strictly precedes the
+// teardown invocation — cancel() executes before the goroutine is
+// spawned — so first-signal ordering semantics are unchanged.
+//
+// Second-signal escalation (audit 2026-12-09 P1-1 / B-01, unified by
+// E1/P2-2): the first signal takes the graceful path; a second signal
+// invokes onSecondSignal exactly once instead of being swallowed by
+// signal.Notify forever, so the user never needs SIGKILL. A nil
+// onSecondSignal selects the stand-alone default: restore the default
+// disposition (restoreDefaultSignalsHook) so a further signal kills the
+// process. The CLI instead passes a composed callback (see run) that
+// restores the terminal and records the escalation without touching
+// signal dispositions — the root watcher remains the only forceful-exit
+// owner. The second press itself is consumed delivering the signal that
+// triggers the escalation. Handler invocations from
+// InstallTerminationSignals' channel are serial, but the Windows
 // console-close callback arrives on its own thread, hence atomics.
-func terminationHandler(cancel context.CancelFunc, teardown *Teardown, interrupted *atomic.Bool) func(os.Signal) {
+func terminationHandler(cancel context.CancelFunc, teardown *Teardown, interrupted *atomic.Bool, onSecondSignal func()) func(os.Signal) {
+	if onSecondSignal == nil {
+		// Read the hook at escalation time so the test seam stays live.
+		onSecondSignal = func() { restoreDefaultSignalsHook() }
+	}
 	var escalated atomic.Bool
 	return func(os.Signal) {
-		if escalated.Load() {
+		if interrupted.CompareAndSwap(false, true) {
+			cancel()
+			ctx, stop := context.WithTimeout(context.Background(), signalTeardownTimeout)
+			go func() {
+				defer stop()
+				_ = teardown.Run(ctx)
+			}()
 			return
 		}
-		if !interrupted.CompareAndSwap(false, true) {
-			if escalated.CompareAndSwap(false, true) {
-				restoreDefaultSignalsHook()
-			}
-			return
+		if escalated.CompareAndSwap(false, true) {
+			onSecondSignal()
 		}
-		cancel()
-		_ = teardown.Run(context.Background())
 	}
 }
 

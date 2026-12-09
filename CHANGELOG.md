@@ -52,6 +52,31 @@ on-disk schema or persisted token format (per AGENTS.md).
 - **`ssh --identity` is validated before allocation.** An explicit
   identity that is missing or has no usable signer now fails before any
   runtime is created, instead of after a billable VM was allocated.
+  Default (empty `--identity`) discovery is now validated the same way,
+  mode-aware: embedded modes require a signer matching the resolved
+  public key, while proxy mode requires only a valid public key (the
+  external OpenSSH client signs), so a signer-less explicit identity now
+  allocates and dials in proxy mode. `--explain` short-circuits before
+  any key resolution or prompt.
+- **SSH second-signal handling has a single owner.** A second
+  termination signal during `ssh` teardown now escalates through the CLI
+  root watcher only (sshx no longer unregisters all signal handlers via
+  `signal.Reset` on the CLI path), teardown runs asynchronously with a
+  15-second bound so escalation is observed promptly, and terminal
+  restore is funnelled through an exactly-once gate.
+- **Legacy `token.json` belongs to the default account only.** A named
+  account's first sign-in no longer imports (or deletes) the default
+  account's legacy Python token file.
+- **Account provider semantics are enforced at add and clear.**
+  `account add` refuses an explicit `--provider` that conflicts with
+  the effective `--auth` provider and records the effective provider;
+  `account remove` clears tokens by the stored profile provider, so an
+  OAuth profile's keyring entry is removed even under a global ADC
+  invocation. ADC profiles share the machine gcloud identity (see
+  docs/10). Account history cleanup now derives its base from the
+  config directory, so removing a non-active account deletes the right
+  history tree, and the OAuth prompt no longer corrupts structured
+  (`--output json`) stdout during `account add`.
 - **Settings updates are atomic under concurrency.** Settings
   read-modify-write cycles (`config set/unset`, `use`, logout reset,
   update-check stamps) now run under a single locked `Update`, so two

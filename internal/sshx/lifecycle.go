@@ -15,6 +15,12 @@ import (
 // termination signals, undoing signal.Notify so a further signal kills the
 // process instead of being relayed to a handler that has already run.
 // Test seam; production code resets the real signals.
+//
+// E1/P2-2: this is ONLY the stand-alone library default. signal.Reset
+// unregisters every Notify channel for the given signals — in the CLI
+// that includes the root watcher's channel — so the CLI passes an
+// OnSecondSignal callback instead and the root watcher stays the sole
+// forceful-exit owner. Never call this on the CLI path.
 var restoreDefaultSignalsHook = func() {
 	signal.Reset(terminationSignals()...)
 }
@@ -55,10 +61,79 @@ func (t *Teardown) Run(ctx context.Context) error {
 	return t.err
 }
 
+// restoreGate is an exactly-once holder for a cleanup function (the
+// interactive terminal restore): it is invoked either by runInteractive's
+// defer on normal return or by the second-signal escalation path,
+// whichever happens first, and never twice. Registering after the gate
+// has already fired runs the function immediately, so a late registration
+// cannot leak a restore; restoring with nothing registered is a no-op
+// that does not consume the gate. The zero value is ready. All methods
+// are safe for concurrent use (the Windows console-close callback and
+// the deferred restore can race). The registered function must not call
+// back into the gate.
+type restoreGate struct {
+	mu       sync.Mutex
+	fn       func()
+	done     bool
+	finished chan struct{}
+}
+
+// set registers fn. If the gate has already fired, fn runs immediately
+// on the caller's goroutine.
+func (g *restoreGate) set(fn func()) {
+	if fn == nil {
+		return
+	}
+	g.mu.Lock()
+	if g.done {
+		g.mu.Unlock()
+		fn()
+		return
+	}
+	g.fn = fn
+	g.mu.Unlock()
+}
+
+// restore runs the registered function at most once. Concurrent callers
+// wait for an in-flight invocation to complete, so a defer never returns
+// (and the process never exits) while a racing escalation is still
+// mid-restore.
+func (g *restoreGate) restore() {
+	g.mu.Lock()
+	if g.done {
+		finished := g.finished
+		g.mu.Unlock()
+		if finished != nil {
+			<-finished
+		}
+		return
+	}
+	if g.fn == nil {
+		g.mu.Unlock()
+		return
+	}
+	fn := g.fn
+	g.fn = nil
+	g.done = true
+	g.finished = make(chan struct{})
+	finished := g.finished
+	g.mu.Unlock()
+	defer close(finished)
+	fn()
+}
+
 // InstallTerminationSignals routes SIGHUP/SIGTERM/SIGINT (and, on Windows,
 // console-close events) to onSignal. OpenSSH ends a ProxyCommand with SIGHUP,
 // so --rm must be driven through this path. The returned function stops the
 // handlers and is safe to call repeatedly.
+//
+// Channel signals are dispatched serially, in arrival order, so onSignal
+// must return promptly: the Runner's handler (terminationHandler) runs
+// teardown on its own goroutine precisely so a second signal arriving
+// during a slow teardown is observed — and escalated — without waiting
+// for the teardown to finish (E1/P2-2). The Windows console-close
+// callback, by contrast, may invoke onSignal concurrently from its own
+// thread; handlers must be concurrency-safe.
 func InstallTerminationSignals(onSignal func(os.Signal)) func() {
 	signals := make(chan os.Signal, 4)
 	signalNotify(signals, terminationSignals()...)

@@ -36,7 +36,7 @@ func stubAccountSeams(t *testing.T, signIn func(name string) error, clear func(n
 	t.Helper()
 	oldSignIn, oldClear, oldLookup := accountSignIn, accountClearToken, accountLookupEmail
 	accountSignIn = func(_ context.Context, _ *app.Deps, name string) error { return signIn(name) }
-	accountClearToken = func(_ context.Context, _ *app.Deps, name string) error { return clear(name) }
+	accountClearToken = func(_ context.Context, _ *app.Deps, name string, _ auth.AuthProvider) error { return clear(name) }
 	// Best-effort email lookup is opt-in per test (see wave_remaining_d_test).
 	accountLookupEmail = func(_ context.Context, _ *app.Deps, _ string) (string, error) { return "", nil }
 	t.Cleanup(func() { accountSignIn, accountClearToken, accountLookupEmail = oldSignIn, oldClear, oldLookup })
@@ -174,6 +174,189 @@ func TestAccountAddReportsHumanOnlySignInFailure(t *testing.T) {
 	}
 	if _, err := r.Get("bob"); err != nil {
 		t.Fatalf("profile was lost after sign-in failure: %v", err)
+	}
+}
+
+// P2-1 (add): an explicitly set --provider that conflicts with the
+// effective global provider (--auth/COLAB_AUTH, here injected as
+// d.Config.AuthProvider exactly as root resolves it) is a usage error
+// naming both values; no profile is recorded and no sign-in runs.
+func TestAccountAddRejectsConflictingProviderFlag(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		global auth.AuthProvider
+		flag   string
+	}{
+		{"adc global oauth2 flag", auth.AuthADC, "oauth2"},
+		{"oauth2 global adc flag", auth.AuthOAuth2, "adc"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.deps.Config.AuthProvider = tc.global
+			var signedIn []string
+			stubAccountSeams(t,
+				func(name string) error { signedIn = append(signedIn, name); return nil },
+				func(string) error { return nil })
+			r := testAccountRegistry(t, h)
+			if code := h.run(t, "", "account", "add", "alice", "--provider", tc.flag); code != 2 {
+				t.Fatalf("conflicting add exit = %d, want 2; stderr=%q", code, h.stderr.String())
+			}
+			stderr := h.stderr.String()
+			if !strings.Contains(stderr, tc.flag) || !strings.Contains(stderr, string(tc.global)) {
+				t.Errorf("conflict error %q must name both providers (%q and %q)", stderr, tc.flag, tc.global)
+			}
+			if len(signedIn) != 0 {
+				t.Errorf("sign-in ran for a refused add: %v", signedIn)
+			}
+			if _, err := r.Get("alice"); !errors.Is(err, account.ErrNotFound) {
+				t.Fatalf("refused add recorded a profile: %v", err)
+			}
+		})
+	}
+}
+
+// P2-1 (add): the profile records the EFFECTIVE provider, not the
+// subcommand flag's oauth2 default. Under a global adc provider the
+// stored Provider is "adc" and the banner must not claim interactive
+// OAuth consent; an adc add also creates no per-account oauth token
+// file. A matching explicit --provider is accepted.
+func TestAccountAddRecordsEffectiveProvider(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		global auth.AuthProvider
+		args   []string
+		want   auth.AuthProvider
+	}{
+		{"adc global no flag", auth.AuthADC, nil, auth.AuthADC},
+		{"adc global matching flag", auth.AuthADC, []string{"--provider", "adc"}, auth.AuthADC},
+		{"oauth2 global no flag", auth.AuthOAuth2, nil, auth.AuthOAuth2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.deps.Config.AuthProvider = tc.global
+			stubAccountSeams(t, func(string) error { return nil }, func(string) error { return nil })
+			r := testAccountRegistry(t, h)
+			args := append([]string{"account", "add", "alice"}, tc.args...)
+			if code := h.run(t, "", args...); code != 0 {
+				t.Fatalf("add exit = %d, stderr=%q", code, h.stderr.String())
+			}
+			p, err := r.Get("alice")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if p.Provider != tc.want.String() {
+				t.Fatalf("stored provider = %q, want effective %q", p.Provider, tc.want)
+			}
+			stderr := h.stderr.String()
+			if tc.want == auth.AuthADC {
+				if strings.Contains(stderr, "Sign-in needs interactive OAuth consent") {
+					t.Errorf("adc add claimed interactive OAuth consent: %q", stderr)
+				}
+				if !strings.Contains(stderr, "shared gcloud ADC") {
+					t.Errorf("adc add banner lacks the shared-ADC wording: %q", stderr)
+				}
+				if _, err := os.Stat(filepath.Join(h.dir, account.TokenFileName("alice"))); !os.IsNotExist(err) {
+					t.Errorf("adc add created a per-account oauth token file: %v", err)
+				}
+			} else if !strings.Contains(stderr, "human-only") {
+				t.Errorf("oauth2 add lost its human-only consent banner: %q", stderr)
+			}
+		})
+	}
+}
+
+// P2-1 (clear): account remove clears by the REMOVED profile's stored
+// Provider, read before deletion — an oauth2 profile under a global adc
+// invocation still clears as oauth2 (its oauth_token:alice entry, proven
+// deletable under a fake keyring in internal/auth), and an adc profile
+// under a global oauth2 invocation clears as adc (no per-account entry).
+func TestAccountRemoveClearsByStoredProfileProvider(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		global auth.AuthProvider
+		stored auth.AuthProvider
+	}{
+		{"oauth2 profile under global adc", auth.AuthADC, auth.AuthOAuth2},
+		{"adc profile under global oauth2", auth.AuthOAuth2, auth.AuthADC},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.deps.Config.AuthProvider = tc.global
+			oldSignIn, oldClear, oldLookup := accountSignIn, accountClearToken, accountLookupEmail
+			t.Cleanup(func() { accountSignIn, accountClearToken, accountLookupEmail = oldSignIn, oldClear, oldLookup })
+			accountSignIn = func(_ context.Context, _ *app.Deps, _ string) error { return nil }
+			accountLookupEmail = func(_ context.Context, _ *app.Deps, _ string) (string, error) { return "", nil }
+			var gotName string
+			var gotProvider auth.AuthProvider
+			accountClearToken = func(_ context.Context, _ *app.Deps, name string, provider auth.AuthProvider) error {
+				gotName, gotProvider = name, provider
+				return nil
+			}
+			r := testAccountRegistry(t, h)
+			if err := r.Add(account.Profile{Name: "alice", Provider: tc.stored.String()}); err != nil {
+				t.Fatal(err)
+			}
+			if code := h.run(t, "", "account", "remove", "alice"); code != 0 {
+				t.Fatalf("remove exit = %d, stderr=%q", code, h.stderr.String())
+			}
+			if gotName != "alice" || gotProvider != tc.stored {
+				t.Fatalf("clear called for (%q, %q), want (alice, stored %q) despite global %q",
+					gotName, gotProvider, tc.stored, tc.global)
+			}
+			if _, err := r.Get("alice"); !errors.Is(err, account.ErrNotFound) {
+				t.Fatalf("alice still present after remove: %v", err)
+			}
+		})
+	}
+}
+
+// P2-2: removing a non-active named account while another named account
+// is active must delete history/<removed>/ from the config-dir history
+// base — never a path derived from the active account's HistoryDir —
+// and must leave the active account's history intact.
+func TestAccountRemoveHistoryBaseFromConfigDir(t *testing.T) {
+	h := newHarness(t)
+	stubAccountSeams(t, func(string) error { return nil }, func(string) error { return nil })
+	r := testAccountRegistry(t, h)
+	for _, name := range []string{"alice", "bob"} {
+		if err := r.Add(account.Profile{Name: name, Provider: "oauth2"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := r.SetActive("alice"); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate app.New's per-account wiring for active alice: HistoryDir
+	// points inside alice's own history tree.
+	h.deps.Account = "alice"
+	h.deps.ConfigDir = h.dir
+	h.deps.HistoryDir = filepath.Join(h.dir, "history", "alice")
+
+	bobHist := filepath.Join(h.dir, "history", "bob")
+	aliceHist := filepath.Join(h.dir, "history", "alice")
+	for path, body := range map[string]string{
+		filepath.Join(bobHist, "x.jsonl"):   "{}\n",
+		filepath.Join(aliceHist, "y.jsonl"): "{}\n",
+	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if code := h.run(t, "", "account", "remove", "bob"); code != 0 {
+		t.Fatalf("remove bob exit = %d, stderr=%q", code, h.stderr.String())
+	}
+	if _, err := os.Stat(bobHist); !os.IsNotExist(err) {
+		t.Fatalf("removed account's history tree still present (%v)", err)
+	}
+	if _, err := os.Stat(filepath.Join(aliceHist, "y.jsonl")); err != nil {
+		t.Fatalf("active account's history was damaged by removing bob: %v", err)
+	}
+	if _, err := r.Get("bob"); !errors.Is(err, account.ErrNotFound) {
+		t.Fatalf("bob profile still present: %v", err)
 	}
 }
 

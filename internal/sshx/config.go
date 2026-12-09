@@ -55,6 +55,15 @@ type Config struct {
 	// interface of plain values so sshx stays free of state/CLI dependencies.
 	HostKeyStore HostKeyStore
 
+	// OnSecondSignal, when set, is invoked exactly once when a second
+	// termination signal arrives while a run is in progress (E1/P2-2).
+	// The caller owns forceful exit in that case, so sshx never calls
+	// signal.Reset — which would unregister every Notify channel for
+	// those signals, including the caller's own watcher. When nil
+	// (stand-alone library use), a second signal instead restores the
+	// default disposition so a further signal kills the process.
+	OnSecondSignal func()
+
 	// ExpectedHostKey is the user-supplied expected SHA256 fingerprint from
 	// --accept-host-key (with or without the SHA256: prefix). Empty means plain
 	// TOFU. It never disables verification: New wraps the store so the expected
@@ -67,6 +76,11 @@ type Config struct {
 type Runner struct {
 	cfg    Config
 	logger *slog.Logger
+	// terminalRestore is the exactly-once gate for interactive raw-mode
+	// (and Windows VT) restoration, shared by runInteractive's defer and
+	// the second-signal escalation path (E1/P2-2). A value field: the
+	// zero value is ready, and a Runner is never copied after New.
+	terminalRestore restoreGate
 }
 
 // New validates and fills in defaults.

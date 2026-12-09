@@ -644,6 +644,51 @@ func TestLegacyTokenFileMigrated(t *testing.T) {
 	}
 }
 
+// P1-1: a named account must never import the default account's legacy
+// token.json. Its first sign-in runs the remote flow instead, the legacy
+// file stays byte-for-byte untouched, and only the named credential slots
+// receive the fresh token. The default account still migrates
+// (TestLegacyTokenFileMigrated above).
+func TestNamedAccountDoesNotImportLegacyToken(t *testing.T) {
+	srv := fakeTokenServer(t, func(url.Values) (int, string) {
+		return 200, tokenJSON("fresh-access", "fresh-refresh", 3600, ScopesList())
+	})
+	defer srv.Close()
+	cfg, kr, _, _ := testConfig(t, srv.URL, "fresh-code\n")
+	dir := t.TempDir()
+	cfg.ConfigDir = dir // empty keyring + file store in a fresh dir
+	cfg.KeyringUser = "oauth_token:alice"
+	cfg.TokenFileName = "oauth_token_alice.json"
+	legacy := filepath.Join(dir, LegacyTokenFileName)
+	legacyJSON := `{"token":"legacy-access","refresh_token":"legacy-refresh","token_type":"Bearer","expiry":"2099-01-01T00:00:00Z","scopes":["openid","https://www.googleapis.com/auth/colaboratory"]}`
+	if err := os.WriteFile(legacy, []byte(legacyJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	mustClient(t, mustProvider(t, cfg))
+
+	b, err := os.ReadFile(legacy)
+	if err != nil {
+		t.Fatalf("named account touched the default account's legacy token file: %v", err)
+	}
+	if string(b) != legacyJSON {
+		t.Fatal("named account modified the legacy token file")
+	}
+	kr.mu.Lock()
+	named, namedOK := kr.data[KeyringService+"\x00"+"oauth_token:alice"]
+	_, legacyOK := kr.data[KeyringService+"\x00"+KeyringUser]
+	kr.mu.Unlock()
+	if !namedOK || !strings.Contains(named, "fresh-refresh") || strings.Contains(named, "legacy-refresh") {
+		t.Fatalf("named keyring entry = %q (found=%v), want the fresh remote-flow token only", named, namedOK)
+	}
+	if legacyOK {
+		t.Fatal("named account wrote the default account's keyring entry")
+	}
+	if _, err := os.Stat(filepath.Join(dir, OAuthTokenFileName)); !os.IsNotExist(err) {
+		t.Fatalf("named account wrote the default account's fallback token file: %v", err)
+	}
+}
+
 // Ports upstream test_legacy_token_file_kept_when_keyring_save_fails: never
 // delete the only copy of a usable token unless it was persisted successfully.
 // Here *both* tiers fail, unlike upstream (which has only the keyring tier).

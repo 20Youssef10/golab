@@ -138,11 +138,14 @@ func TestInterruptWhilePipedReturns130(t *testing.T) {
 	}
 }
 
-// Regression (audit 2026-12-09 P1-1 / B-01): the first termination signal
-// cancels and tears down gracefully; a SECOND signal must restore the
-// default disposition so a further signal kills the process instead of
-// being swallowed by signal.Notify forever (previously repeat Ctrl-C did
-// nothing and SIGKILL was required).
+// Regression (audit 2026-12-09 P1-1 / B-01, unified by E1/P2-2): the first
+// termination signal cancels and tears down gracefully; a SECOND signal
+// must escalate exactly once. With a nil onSecondSignal callback the
+// stand-alone default applies (restore the default disposition so a
+// further signal kills the process instead of being swallowed by
+// signal.Notify forever — previously repeat Ctrl-C did nothing and
+// SIGKILL was required). First-signal teardown now runs on its own
+// goroutine, so the test waits for it to complete before escalating.
 func TestTerminationHandlerSecondSignalRestoresDefault(t *testing.T) {
 	var escalations atomic.Int32
 	orig := restoreDefaultSignalsHook
@@ -150,8 +153,12 @@ func TestTerminationHandlerSecondSignalRestoresDefault(t *testing.T) {
 	defer func() { restoreDefaultSignalsHook = orig }()
 
 	var cancelled, interrupted atomic.Bool
-	td := NewTeardown(func(context.Context) error { return nil }, &bytes.Buffer{})
-	h := terminationHandler(func() { cancelled.Store(true) }, td, &interrupted)
+	teardownDone := make(chan struct{}, 1)
+	td := NewTeardown(func(context.Context) error {
+		teardownDone <- struct{}{}
+		return nil
+	}, &bytes.Buffer{})
+	h := terminationHandler(func() { cancelled.Store(true) }, td, &interrupted, nil)
 
 	h(syscall.SIGINT) // first signal: graceful cancel + teardown
 	if got := escalations.Load(); got != 0 {
@@ -160,6 +167,11 @@ func TestTerminationHandlerSecondSignalRestoresDefault(t *testing.T) {
 	if !cancelled.Load() || !interrupted.Load() {
 		t.Fatalf("first signal did not cancel/interrupt: cancelled=%v interrupted=%v",
 			cancelled.Load(), interrupted.Load())
+	}
+	select {
+	case <-teardownDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("first-signal teardown did not run")
 	}
 
 	h(syscall.SIGINT) // second signal: restore default behaviour
@@ -170,6 +182,121 @@ func TestTerminationHandlerSecondSignalRestoresDefault(t *testing.T) {
 	h(syscall.SIGINT) // further signals: default disposition now applies; no repeat escalation
 	if got := escalations.Load(); got != 1 {
 		t.Fatalf("escalations after third signal = %d; want 1", got)
+	}
+}
+
+// E1/P2-2: with a caller-supplied onSecondSignal callback, a second signal
+// arriving DURING a slow (gated) first-signal teardown is observed
+// promptly — exactly one escalation — without waiting for the teardown,
+// and the stand-alone signal.Reset default is NOT invoked (it would
+// unregister the caller's own watcher). The handler's teardown context
+// carries the 15 s bound, and the teardown still runs exactly once
+// (the async goroutine joined via Teardown's sync.Once).
+func TestTerminationHandlerSecondSignalDuringGatedTeardown(t *testing.T) {
+	var resets atomic.Int32
+	orig := restoreDefaultSignalsHook
+	restoreDefaultSignalsHook = func() { resets.Add(1) }
+	defer func() { restoreDefaultSignalsHook = orig }()
+
+	var escalations atomic.Int32
+	var cancelled, interrupted atomic.Bool
+	gate := make(chan struct{})
+	teardownStarted := make(chan struct{}, 1)
+	teardownDone := make(chan struct{}, 1)
+	var teardownCalls atomic.Int32
+	var ctxRemaining time.Duration
+	var ctxHasDeadline atomic.Bool
+	td := NewTeardown(func(ctx context.Context) error {
+		teardownCalls.Add(1)
+		if dl, ok := ctx.Deadline(); ok {
+			ctxHasDeadline.Store(true)
+			ctxRemaining = time.Until(dl)
+		}
+		teardownStarted <- struct{}{}
+		<-gate // hold the teardown open while the test escalates
+		teardownDone <- struct{}{}
+		return nil
+	}, &bytes.Buffer{})
+	h := terminationHandler(func() { cancelled.Store(true) }, td, &interrupted, func() {
+		escalations.Add(1)
+	})
+
+	h(syscall.SIGINT) // first signal: cancel now, teardown gated in background
+	select {
+	case <-teardownStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("first-signal teardown did not start")
+	}
+	if !cancelled.Load() || !interrupted.Load() {
+		t.Fatalf("first signal did not cancel/interrupt: cancelled=%v interrupted=%v",
+			cancelled.Load(), interrupted.Load())
+	}
+
+	h(syscall.SIGINT) // second signal during gated teardown: prompt escalation
+	if got := escalations.Load(); got != 1 {
+		t.Fatalf("escalations during gated teardown = %d; want 1", got)
+	}
+	h(syscall.SIGINT) // third signal: no repeat escalation
+	if got := escalations.Load(); got != 1 {
+		t.Fatalf("escalations after third signal = %d; want 1", got)
+	}
+	if got := resets.Load(); got != 0 {
+		t.Fatalf("signal.Reset default invoked %d times with a callback supplied; want 0", got)
+	}
+	select {
+	case <-teardownDone:
+		t.Fatal("teardown finished before the gate opened")
+	default:
+	}
+
+	close(gate)
+	select {
+	case <-teardownDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("gated teardown did not finish after gate opened")
+	}
+	// The finally path joins the completed invocation instead of re-running.
+	_ = td.Run(context.Background())
+	if got := teardownCalls.Load(); got != 1 {
+		t.Fatalf("teardown calls = %d; want 1", got)
+	}
+	if !ctxHasDeadline.Load() {
+		t.Fatal("handler teardown ctx has no deadline; want the 15s bound")
+	}
+	if ctxRemaining <= 0 || ctxRemaining > signalTeardownTimeout {
+		t.Fatalf("handler teardown ctx remaining = %v; want within (0, %v]", ctxRemaining, signalTeardownTimeout)
+	}
+}
+
+// E1/P2-2(iv): the terminal-restore gate shared by runInteractive's defer
+// and the escalation path fires exactly once under concurrency, a restore
+// with nothing registered does not consume the gate, and a registration
+// after the gate fired runs immediately (no leaked restore).
+func TestRestoreGateExactlyOnce(t *testing.T) {
+	var gate restoreGate
+	gate.restore() // nothing registered: no-op, gate stays live
+	var calls atomic.Int32
+	gate.set(func() { calls.Add(1) })
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			gate.restore()
+		}()
+	}
+	wg.Wait()
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("restore calls = %d; want 1", got)
+	}
+	var late atomic.Int32
+	gate.set(func() { late.Add(1) })
+	if got := late.Load(); got != 1 {
+		t.Fatalf("late registration ran %d times; want 1 (immediately)", got)
+	}
+	gate.restore()
+	if got := calls.Load() + late.Load(); got != 2 {
+		t.Fatalf("total restore calls = %d; want 2 (one per registration)", got)
 	}
 }
 

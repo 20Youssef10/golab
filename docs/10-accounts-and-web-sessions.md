@@ -58,6 +58,44 @@ all, the active account is `default` and behaviour is exactly as before.
 the Public API, and any Drive browser approval are not automated. `account add`
 must report that plainly rather than blocking on a TTY that may not exist.
 
+### Provider and scopes for an account profile
+
+The per-account `Provider` recorded in `accounts.json` is
+authoritative at two moments, and display-only elsewhere — this is the
+implemented increment, not yet full profile-authoritative resolution:
+
+- **At `account add`:** the profile records the *effective* provider for
+  that invocation, resolved from the global `--auth` flag / `COLAB_AUTH`
+  (the same resolution every construction path uses). The `add`
+  subcommand's own `--provider` flag defaults to `oauth2`; when explicitly
+  set and different from the effective provider, `add` is refused with a
+  usage error naming both values instead of recording one provider while
+  signing in under another. Sign-in runs under the effective provider, so
+  the human-only banner only claims interactive OAuth consent for
+  `oauth2`.
+- **At `account remove`:** the token is cleared by the *removed profile's
+  stored* provider (read before the profile is deleted). Removing an
+  `oauth2` profile under `--auth=adc` still deletes its
+  `oauth_token:<name>` keyring entry and fallback file; an `adc` profile
+  clears no per-account token entry at all (below).
+- **Later invocations** still resolve the invocation-global
+  `--auth`/`COLAB_AUTH` for ordinary commands. Making the stored profile
+  authoritative for every later construction is future work; until then,
+  run account commands with the provider the profile was added under.
+
+`Scopes` are likewise recorded at `add` time from that invocation's
+`--scopes`/`COLAB_SCOPES`. Later invocations use their own current scope
+mode; if it differs from the stored token's requested scopes, the token
+policy forces fresh consent rather than silently honouring the profile's
+recorded set.
+
+Two `adc` profiles share the machine's single gcloud identity: ADC
+consent is not per-account, there is no `oauth_token:<name>` entry for an
+ADC profile, and there is no per-account ADC isolation — VMs allocated
+under any ADC profile bill to that shared gcloud identity. The legacy
+`token.json` one-time migration is owned by the `default` account only; a
+named account's first sign-in never imports or deletes it.
+
 ## 4. Browser-created sessions
 
 ```bash

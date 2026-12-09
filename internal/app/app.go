@@ -283,8 +283,31 @@ func (d *Deps) SetStreams(in io.Reader, out, errOut io.Writer) {
 // directory and name the account profile; the provider's streams and logger
 // follow this Deps, exactly as the two former cli call sites constructed it.
 func (d *Deps) NewAuthProvider(configDir, name string) (auth.Provider, error) {
+	return d.NewAuthProviderForProfile(configDir, name, "")
+}
+
+// NewAuthProviderForProfile is NewAuthProvider with an explicit provider
+// override for one named account profile. A non-empty profileProvider
+// wins over the invocation-global d.Config.AuthProvider; an empty one
+// falls back to the global, exactly as NewAuthProvider always behaved.
+//
+// P2-1 boundary (interim increment): the override exists for
+// clear-by-profile — removing an oauth2 profile must clear its
+// oauth_token:<name> entry even when this invocation runs under --auth=adc,
+// and removing an adc profile must clear no per-account entry. The stored
+// profile Provider is authoritative at account-add time (conflicting
+// explicit --provider values are refused there) and at clear time (this
+// override). It is NOT yet authoritative for later invocations: ordinary
+// command construction in New and NewAuthProvider still resolves the
+// invocation-global --auth/COLAB_AUTH, and full profile-authoritative
+// resolution is deliberately out of scope here.
+func (d *Deps) NewAuthProviderForProfile(configDir, name string, profileProvider auth.AuthProvider) (auth.Provider, error) {
+	provider := profileProvider
+	if provider == "" {
+		provider = d.Config.AuthProvider
+	}
 	return auth.New(auth.Config{
-		Provider:              d.Config.AuthProvider,
+		Provider:              provider,
 		ScopeMode:             d.Config.Scopes,
 		ClientOAuthConfigPath: d.Config.ClientOAuthConfigPath,
 		ConfigDir:             configDir,
@@ -293,6 +316,7 @@ func (d *Deps) NewAuthProvider(configDir, name string) (auth.Provider, error) {
 		Stdin:                 d.Stdin,
 		Stdout:                d.Stdout,
 		Stderr:                d.Stderr,
+		PromptWriter:          d.Config.PromptWriter,
 		Logger:                d.Log,
 	})
 }

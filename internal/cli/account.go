@@ -27,6 +27,9 @@ import (
 
 // accountSignIn and accountClearToken are test seams: production runs the real
 // auth flow and token clearing; tests substitute in-memory fakes.
+// accountClearToken receives the removed profile's stored provider
+// (resolved in accountRemoveCommand before any deletion), never merely
+// the invocation-global provider — see profileAuthProvider.
 var accountSignIn = defaultAccountSignIn
 var accountClearToken = defaultAccountClearToken
 
@@ -140,17 +143,65 @@ func defaultAccountLookupEmail(ctx context.Context, d *app.Deps, name string) (s
 	return fetchTokenInfoEmail(ctx, token)
 }
 
-func defaultAccountClearToken(ctx context.Context, d *app.Deps, name string) error {
+// effectiveAuthProvider resolves the invocation-global provider: the
+// persistent --auth flag / COLAB_AUTH value root resolved into
+// d.Config.AuthProvider (root.go), with the oauth2 default when unset
+// (injected test deps commonly leave it zero, which auth.New also treats
+// as oauth2).
+func effectiveAuthProvider(d *app.Deps) (auth.AuthProvider, error) {
+	if d == nil || strings.TrimSpace(string(d.Config.AuthProvider)) == "" {
+		return auth.DefaultAuthProvider, nil
+	}
+	return auth.ParseAuthProvider(string(d.Config.AuthProvider))
+}
+
+// profileAuthProvider returns a stored profile's Provider for
+// clear-by-profile. An empty stored value means the oauth2 default (the
+// same fallback account show displays for legacy profiles). An
+// unparsable stored value cannot arise through account add validation;
+// fall back to the effective global so removal can still proceed.
+//
+// P2-1 boundary: the stored provider is authoritative at add time
+// (accountAddCommand refuses a conflicting explicit --provider and
+// records the effective provider) and at clear time (here). Later
+// invocations still resolve the invocation-global provider in app.New /
+// the factory's default path; making the profile authoritative there is
+// future work, deliberately out of scope for this increment.
+func profileAuthProvider(d *app.Deps, p account.Profile) auth.AuthProvider {
+	if strings.TrimSpace(p.Provider) == "" {
+		return auth.DefaultAuthProvider
+	}
+	if parsed, err := auth.ParseAuthProvider(p.Provider); err == nil {
+		return parsed
+	}
+	if eff, err := effectiveAuthProvider(d); err == nil {
+		return eff
+	}
+	return auth.DefaultAuthProvider
+}
+
+// defaultAccountClearToken clears the named account's token using its
+// stored profile provider, via the factory's profile override: an
+// oauth2 profile's oauth_token:<name> entry is removed even when the
+// invocation-global provider is adc (the package-level auth.ClearToken
+// would short-circuit for adc and orphan it), while an adc profile's
+// provider implements no TokenClearer and correctly clears nothing —
+// ADC identities are the machine's shared gcloud identity, not a
+// per-account store.
+func defaultAccountClearToken(ctx context.Context, d *app.Deps, name string, profileProvider auth.AuthProvider) error {
 	dir, err := accountConfigDir(d)
 	if err != nil {
 		return err
 	}
-	_, err = auth.ClearToken(ctx, auth.Config{
-		Provider:      d.Config.AuthProvider,
-		ConfigDir:     dir,
-		KeyringUser:   account.KeyringUser(name),
-		TokenFileName: account.TokenFileName(name),
-	})
+	provider, err := d.NewAuthProviderForProfile(dir, name, profileProvider)
+	if err != nil {
+		return err
+	}
+	clearer, ok := provider.(auth.TokenClearer)
+	if !ok {
+		return nil
+	}
+	_, err = clearer.ClearToken(ctx)
 	return err
 }
 
@@ -177,9 +228,27 @@ func accountAddCommand() *cobra.Command {
 			if err := account.ValidateName(name); err != nil {
 				return usagef("[colab] account add: %v", err)
 			}
-			provider, err := auth.ParseAuthProvider(providerFlag)
+			// P2-1 (authoritative-at-add): the sign-in below runs under the
+			// invocation-global provider (--auth/COLAB_AUTH resolved into
+			// d.Config.AuthProvider by root), so the profile must record
+			// that effective provider — not this subcommand flag's
+			// oauth2 default. An explicitly set --provider that conflicts
+			// with the effective provider is a usage error naming both,
+			// rather than recording one provider and signing in under
+			// another. An unset --provider simply records the effective
+			// provider.
+			effective, err := effectiveAuthProvider(d)
 			if err != nil {
 				return usagef("[colab] account add: %v", err)
+			}
+			if cmd.Flags().Changed("provider") {
+				explicit, err := auth.ParseAuthProvider(providerFlag)
+				if err != nil {
+					return usagef("[colab] account add: %v", err)
+				}
+				if explicit != effective {
+					return usagef("[colab] account add: --provider %q conflicts with the effective --auth provider %q (from --auth/COLAB_AUTH); drop --provider or set --auth/COLAB_AUTH to match it.", explicit.String(), effective.String())
+				}
 			}
 			r, _, err := ensuredAccountRegistry(d)
 			if err != nil {
@@ -187,12 +256,20 @@ func accountAddCommand() *cobra.Command {
 			}
 			if err := r.Add(account.Profile{
 				Name: name, Email: strings.TrimSpace(email),
-				Provider: provider.String(), Scopes: d.Config.Scopes.Scopes(),
+				Provider: effective.String(), Scopes: d.Config.Scopes.Scopes(),
 			}); err != nil {
 				return exitf(1, "[colab] account add: %s", logx.Redact(err.Error()))
 			}
-			fmt.Fprintf(d.Stderr, "[colab] Account '%s' added. Sign-in needs interactive OAuth consent, which is human-only; complete it in your own terminal if prompted.\n", name)
+			if effective == auth.AuthADC {
+				fmt.Fprintf(d.Stderr, "[colab] Account '%s' added. Sign-in uses the machine's shared gcloud ADC identity; no per-account ADC token is stored.\n", name)
+			} else {
+				fmt.Fprintf(d.Stderr, "[colab] Account '%s' added. Sign-in needs interactive OAuth consent, which is human-only; complete it in your own terminal if prompted.\n", name)
+			}
 			if err := accountSignIn(cmd.Context(), d, name); err != nil {
+				if effective == auth.AuthADC {
+					return exitf(1, "[colab] Account '%s' was added but sign-in did not complete (%s). Finish sign-in with the shared gcloud ADC identity in your own terminal, then run 'golab account use %s'.",
+						name, logx.Redact(err.Error()), name)
+				}
 				return exitf(1, "[colab] Account '%s' was added but sign-in did not complete (%s). Finish the human-only OAuth consent in your own terminal, then run 'golab account use %s'.",
 					name, logx.Redact(err.Error()), name)
 			}
@@ -310,14 +387,15 @@ func warnAccountLocalSessions(d *app.Deps, configDir, name string) {
 		name, len(names), strings.Join(names, ", "))
 }
 
-// accountHistoryBase returns the shared history base directory for cleanup:
-// when the account being removed is the active one, d.HistoryDir already
-// points at history/<name>/, so its parent is the base.
-func accountHistoryBase(d *app.Deps, name string) string {
-	if name != account.DefaultName && currentAccountName(d) == name {
-		return filepath.Dir(d.HistoryDir)
-	}
-	return d.HistoryDir
+// accountHistoryBase returns the shared history base directory for
+// cleanup, derived from the config dir (the accountConfigDir result at
+// the call site), never from d.HistoryDir: d.HistoryDir points at
+// history/<active>/ for a named active account, so basing removal of a
+// different account on it would delete history/<active>/<name> and leave
+// history/<name>/ behind (P2-2). RemoveLocalState joins the removed
+// account's name onto this base itself.
+func accountHistoryBase(dir string) string {
+	return filepath.Join(dir, "history")
 }
 
 func accountRemoveCommand() *cobra.Command {
@@ -338,12 +416,17 @@ func accountRemoveCommand() *cobra.Command {
 			}
 			// Pre-validate (same outcomes as Registry.Remove) BEFORE touching
 			// any credential, so a refused removal never clears a token.
-			if _, err := r.Get(name); err != nil {
+			// The profile is captured here — before deletion — so token
+			// clearing can use its stored Provider (clear-by-profile,
+			// P2-1) rather than this invocation's global provider.
+			profile, err := r.Get(name)
+			if err != nil {
 				if errors.Is(err, account.ErrNotFound) {
 					return usagef("[colab] account remove: %s", logx.Redact(err.Error()))
 				}
 				return err
 			}
+			profileProvider := profileAuthProvider(d, profile)
 			if active, err := r.Active(); err == nil && active == name && !force {
 				return usagef("[colab] Account '%s' is active. Re-run with --force to remove it.", name)
 			}
@@ -352,7 +435,7 @@ func accountRemoveCommand() *cobra.Command {
 			}
 			// 1. Clear the token FIRST (H-07): if this fails the profile —
 			// the only pointer to the account's credentials — stays intact.
-			if err := accountClearToken(cmd.Context(), d, name); err != nil {
+			if err := accountClearToken(cmd.Context(), d, name, profileProvider); err != nil {
 				return exitf(1, "[colab] Account '%s' was not removed because its token could not be cleared: %s", name, logx.Redact(err.Error()))
 			}
 			dir, err := accountConfigDir(d)
@@ -376,7 +459,7 @@ func accountRemoveCommand() *cobra.Command {
 			}
 			// 4. Clean isolated local leftovers (session store + .bak/.lock,
 			// settings, token file, per-account history).
-			if err := account.RemoveLocalState(dir, accountHistoryBase(d, name), name); err != nil {
+			if err := account.RemoveLocalState(dir, accountHistoryBase(dir), name); err != nil {
 				return exitf(1, "[colab] Account '%s' was removed but its local state could not be fully deleted: %s", name, logx.Redact(err.Error()))
 			}
 			fmt.Fprintf(d.Stderr, "[colab] Account '%s' removed.\n", name)

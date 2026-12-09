@@ -43,7 +43,7 @@
 
 | Layer | Requirement (docs/07 §1) | Status | Evidence / gap |
 |---|---|---|---|
-| **L1 Unit** | every PR, 6 OSes, `-race` | ✅ | 1,149 `Test*` + 3 `Fuzz*` functions (1,152 in total, excluding 7 `TestMain`) in 192 `_test.go` files across 35 packages with tests (38 total); `ci.yml` runs `go vet` + `go test -race -count=1` on 6 runners. (Counts recomputed 2026-12-09 after Waves A–D; Wave D added the `namecheck` package and 27 tests.) |
+| **L1 Unit** | every PR, 6 OSes, `-race` | ✅ | 1,165 `Test*` + 3 `Fuzz*` functions (1,168 in total, excluding 7 `TestMain`) in 192 `_test.go` files across 35 packages with tests (38 total); `ci.yml` runs `go vet` + `go test -race -count=1` on 6 runners. (Counts recomputed 2026-12-09 after Waves A–D plus the accounts/SSH scoped-review fixes; those added 16 tests.) |
 | **L2 Component (fakes)** | fakecolab / fakekernel / fakesshd scenario | 🟡 | All three fakes exist with fault injection; the full `new→exec→upload→download→ls→rm→stop` scenario is split across package tests, not one entry point. |
 | **L3 Golden** | fixtures + normalisation + `--update` | 🟡 | **Eight scenarios** (32 byte-exact fixture files, `{cmd,stdout,stderr,exit}` each) checked in: `version`, `help-version`, `readme`, `skill`, `compat-report`, `audit-local`, `state-report`, `doctor-config`. `make golden` runs them in CI; `--scenario wire` still needs human-supplied redacted captures. |
 | **L4 Differential** | Python ↔ Go via intercepting proxy, ≥40 scenarios | 🔴 → 🟡 | `scripts/differential.sh` skeleton (help/version + normalisation + diff; run locally 2026-12-08 against Python CLI 0.8.1.dev — `version` diffs intentionally on binary name/version); proxy/CA bootstrap and the remaining scenarios are TODO (external tooling + human account). |
@@ -57,10 +57,10 @@ Counting (recomputed 2026-12-09 on the post-audit working tree, HEAD
 `3d9b024` plus the Wave A–C fixes): upstream
 `tests/test_*.py` = 36 files / 373 top-level `def test_` (figure retained
 from 2026-12-02; the upstream corpus is not vendored in this repo, so it
-cannot be recomputed here); our tree = 192 `*_test.go` files with 1,149
-top-level `Test*` + 3 `Fuzz*` functions (1,152 in total, excluding 7
+cannot be recomputed here); our tree = 192 `*_test.go` files with 1,165
+top-level `Test*` + 3 `Fuzz*` functions (1,168 in total, excluding 7
 `TestMain`) across 35 packages with tests (38 total). Counts recomputed
-2026-12-09 after Waves A–D.
+2026-12-09 after Waves A–D and the accounts/SSH scoped-review fixes.
 Many Go tests are Go-specific (sigstore, sanitiser, frame decoder) and do
 not map 1:1.
 **Estimate ≈ 200–240 of 373 (~55–65%) intent-level ported — as of
@@ -68,7 +68,7 @@ not map 1:1.
 
 > **2026-12-09 note (estimate superseded pending re-derivation).** The
 > table below is the 2026-12-02 estimate and was not re-derived against
-> the recomputed 1,152 tests: with the Go test count nearly doubled
+> the recomputed 1,168 tests: with the Go test count nearly doubled
 > since then, the denominator reasoning must be redone per test before
 > the percentage is cited again as a current figure.
 
@@ -330,6 +330,16 @@ runs. "Closed" applies to the specific check named, not to the whole layer.
    / `sign` split (see item 5).
 
 ## Change log
+
+- 2026-12-09 — **Accounts/SSH scoped-review fixes landed.** Recount:
+  1,165 `Test*` + 3 `Fuzz*` in 192 files (+16 tests). Accounts: legacy
+  `token.json` import gated to the default account (P1-1), factory
+  `PromptWriter` forwarding (P2-3), config-dir history base (P2-2),
+  profile-provider authoritative-at-add/clear semantics (P2-1 interim).
+  SSH: mode-aware pre-allocation identity resolution including empty
+  `--identity` with `--explain` first (E2), single second-signal owner
+  with async bounded teardown (E1). See
+  `docs/audit/2026-12-09-accounts-ssh/00-record.md`.
 
 - 2026-12-09 — **Wave D + P3/Low fixes landed.** Recount: 1,149 `Test*` +
   3 `Fuzz*` in 192 files across 35/38 packages (+27 tests, +3 files, +1

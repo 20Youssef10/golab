@@ -193,6 +193,69 @@ func TestResolveKeyAgentBeforeFiles(t *testing.T) {
 	}
 }
 
+// E2/P2-1: embedded modes require a signer whose public key MATCHES the
+// resolved PublicLine — a merely non-empty signer list (e.g. a .pub
+// identity paired with an unrelated agent signer) must not pass. Proxy
+// mode does not use this check (the external client signs).
+func TestHasMatchingSigner(t *testing.T) {
+	signer, err := ed25519SignerForTest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := ed25519SignerForTest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(signer.PublicKey())))
+	for _, tc := range []struct {
+		name string
+		km   KeyMaterial
+		want bool
+	}{
+		{"matching", KeyMaterial{PublicLine: line, Signers: []ssh.Signer{signer}}, true},
+		{"matching-with-comment", KeyMaterial{PublicLine: line + " user@host", Signers: []ssh.Signer{signer}}, true},
+		{"matching-among-many", KeyMaterial{PublicLine: line, Signers: []ssh.Signer{other, signer}}, true},
+		{"unrelated-agent-signer", KeyMaterial{PublicLine: line, Signers: []ssh.Signer{other}}, false},
+		{"no-signers", KeyMaterial{PublicLine: line}, false},
+		{"unparsable-line", KeyMaterial{PublicLine: "ssh-ed25519 ED", Signers: []ssh.Signer{signer}}, false},
+		{"empty-line", KeyMaterial{Signers: []ssh.Signer{signer}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.km.HasMatchingSigner(); got != tc.want {
+				t.Fatalf("HasMatchingSigner() = %v; want %v", got, tc.want)
+			}
+		})
+	}
+
+	// Resolve-level shape: a .pub-only identity whose agent holds only an
+	// unrelated key resolves with signers, yet none matches the line.
+	pub := filepath.Join(t.TempDir(), "id_test.pub")
+	if err := os.WriteFile(pub, []byte(line+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := agentSignersHook
+	defer func() { agentSignersHook = old }()
+	agentSignersHook = func() []ssh.Signer { return []ssh.Signer{other} }
+	km, err := ResolveKeyWithWriter(pub, &bytes.Buffer{})
+	if err != nil {
+		t.Fatalf("ResolveKeyWithWriter(.pub): %v", err)
+	}
+	if len(km.Signers) == 0 {
+		t.Fatal("test setup: want the unrelated agent signer attached")
+	}
+	if km.HasMatchingSigner() {
+		t.Fatal(".pub + unrelated agent signer must not match")
+	}
+	agentSignersHook = func() []ssh.Signer { return []ssh.Signer{signer} }
+	km, err = ResolveKeyWithWriter(pub, &bytes.Buffer{})
+	if err != nil {
+		t.Fatalf("ResolveKeyWithWriter(.pub): %v", err)
+	}
+	if !km.HasMatchingSigner() {
+		t.Fatal(".pub + matching agent signer must match")
+	}
+}
+
 // Local RSA rejection must cover PKCS#8 too, not just PKCS#1/openssh.
 func TestDerivePublicLineRejectsPKCS8RSA(t *testing.T) {
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
