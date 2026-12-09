@@ -142,7 +142,7 @@ func TestAssignRetryReconcilesAfterTimeout(t *testing.T) {
 		ApplyHandler: true,
 	})
 	cli := fake.Client()
-	cli.Timeout = 400 * time.Millisecond
+	cli.Timeout = 3 * time.Second
 	c, err := colabapi.New(colabapi.Config{
 		Domain: fake.TunURL(), HTTPClient: cli, ClientAgent: "colab-go-test",
 		Retries: 2, Backoff: time.Millisecond,
@@ -184,7 +184,15 @@ func TestAssignFinalTimeoutReconciles(t *testing.T) {
 		ApplyHandler: true,
 	})
 	cli := fake.Client()
-	cli.Timeout = 400 * time.Millisecond
+	// 3s (not 400ms): the POST hangs until this timeout fires, then the
+	// reconcile GET must complete within a fresh budget of the same
+	// client timeout. On loaded macos CI runners the reconcile GET
+	// intermittently exceeded 400ms and Assign correctly returned the
+	// original POST timeout (flake observed 2026-12-09; same class as
+	// the contents per-request-timeout widenings — the sibling test
+	// above widened likewise). The hang is indefinite, so a larger
+	// budget only costs wall time, not certainty.
+	cli.Timeout = 3 * time.Second
 	c, err := colabapi.New(colabapi.Config{
 		Domain: fake.TunURL(), HTTPClient: cli, ClientAgent: "colab-go-test",
 		Retries: -1, Backoff: 0, // -1 explicitly disables retries (0 = env default)

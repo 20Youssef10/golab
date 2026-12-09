@@ -24,13 +24,17 @@ func proxyCommandForHelper(t *testing.T, helper string) string {
 	if runtime.GOOS == "windows" {
 		// Windows OpenSSH rejects a double-quoted ProxyCommand passed via
 		// -o ("invalid quotes", observed on windows CI): the quoting
-		// layers (CreateProcess + ssh's own parser) compose badly. A bare
-		// path with no spaces or quotes needs no quoting at all; anything
-		// else is skipped rather than guessed at blind.
-		if strings.ContainsAny(helper, "\"\r\n \t") || strings.HasSuffix(helper, `\`) {
+		// layers (CreateProcess + ssh's own parser) compose badly. And a
+		// bare backslash path fails at the next layer: ssh runs
+		// ProxyCommand through sh, which eats backslashes as escapes
+		// ("C:UsersRUNNER~1..." not found, also observed on windows CI).
+		// A bare FORWARD-slash path needs no quoting and survives sh;
+		// Windows APIs accept C:/... paths natively. Paths with spaces
+		// or quotes are skipped rather than guessed at blind.
+		if strings.ContainsAny(helper, "\"\r\n \t") {
 			t.Skipf("helper path %q cannot be passed safely as a Windows ProxyCommand", helper)
 		}
-		return helper
+		return strings.ReplaceAll(helper, `\`, "/")
 	}
 	if strings.Contains(helper, "'") {
 		t.Skipf("helper path %q cannot be single-quoted safely for a ProxyCommand", helper)
