@@ -8,9 +8,14 @@
 #   docker build -t golab .
 #   docker run --rm golab --help
 #   docker run --rm golab mcp --help
-# All base images are digest-pinned (tag@sha256, F-09): refresh by fetching
-# the manifest digest for the tag from its registry and re-verifying with
-# the Docker build (CI docker job runs the verify stage).
+# Version-tagged bases are digest-pinned (tag@sha256, F-09): refresh by
+# fetching the manifest digest for the tag from its registry and
+# re-verifying with the Docker build (CI docker job runs the verify
+# stage). The distroless runtime base is the exception: `:nonroot` is a
+# floating tag whose digests rotate and get garbage-collected upstream,
+# and buildx could not resolve the pinned index digest in CI
+# (2026-12-09, "not found" despite the registry serving it anonymously),
+# so it stays tag-pinned; revisit if distroless publishes versioned tags.
 FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS builder
 ARG TARGETOS=linux
 ARG TARGETARCH=amd64
@@ -34,7 +39,7 @@ RUN /usr/local/bin/golab --help >/dev/null \
  && test -f /usr/share/golab/skills/golab-operations/SKILL.md \
  && test -f /usr/share/golab/skills/colab-mcp/SKILL.md
 
-FROM gcr.io/distroless/static-debian12:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5 AS runtime
+FROM gcr.io/distroless/static-debian12:nonroot AS runtime
 COPY --from=builder /out/golab /golab
 COPY .agents/skills /usr/share/golab/skills
 ENV GOLAB_SKILLS_DIR=/usr/share/golab/skills

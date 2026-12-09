@@ -52,8 +52,10 @@ func logoutCommand() *cobra.Command {
 				// B-10: bare error routed through mapError's generic case,
 				// which adds the [colab] prefix and redacts — identical text
 				// and exit code to the former direct exit-1 report here.
-				// %s (not %w) mirrors the former non-wrapping interpolation.
-				return fmt.Errorf("Failed to clear OAuth token (%s).", err)
+				// errors.New concatenation (not fmt.Errorf %s, which
+				// errorlint rejects for error operands) mirrors the former
+				// non-wrapping interpolation exactly.
+				return errors.New("Failed to clear OAuth token (" + err.Error() + ").")
 			}
 			if res.Removed {
 				fmt.Fprintln(d.Stderr, "[colab] Logged out.")
