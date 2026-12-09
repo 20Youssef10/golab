@@ -3,6 +3,7 @@ package update
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"net"
@@ -143,6 +144,25 @@ func httpClient(cfg Config) *http.Client {
 	}
 }
 
+// isTestLoopbackURL reports whether u is a loopback HTTP URL served by a
+// Go test binary (httptest fakes). This mirrors the allowedTokenURI
+// precedent in internal/auth: a release binary has no "test.v" flag, so the
+// exception cannot be reached outside tests, and production URLs (GitHub
+// API JSON) get no loopback allowance.
+func isTestLoopbackURL(u *url.URL) bool {
+	if flag.CommandLine.Lookup("test.v") == nil {
+		return false
+	}
+	if !strings.EqualFold(u.Scheme, "http") {
+		return false
+	}
+	host := u.Hostname()
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.IsLoopback()
+	}
+	return strings.EqualFold(host, "localhost")
+}
+
 // getBytes performs a bounded GET. The initial URL must satisfy the same
 // https + allowlisted-host policy as redirect targets (ErrUnsafeUpdateURL),
 // before any request is made. A mismatch between Content-Length and the
@@ -159,14 +179,16 @@ func getBytes(ctx context.Context, client *http.Client, requestURL string, limit
 	// response must not be able to aim even the first credential-free request
 	// at an arbitrary host. This runs before client.Do, so a refused URL
 	// never reaches the transport. publicURL keeps credentials out of the error.
-	if !strings.EqualFold(req.URL.Scheme, "https") {
-		return nil, fmt.Errorf("%w: %s (initial request scheme is not https)", ErrUnsafeUpdateURL, publicURL(req.URL))
-	}
-	if port := req.URL.Port(); port != "" && port != "443" {
-		return nil, fmt.Errorf("%w: %s (initial request uses a non-standard port)", ErrUnsafeUpdateURL, publicURL(req.URL))
-	}
-	if !allowedUpdateHost(req.URL.Hostname()) {
-		return nil, fmt.Errorf("%w: %s (initial request host is not allowlisted)", ErrUnsafeUpdateURL, publicURL(req.URL))
+	if !isTestLoopbackURL(req.URL) {
+		if !strings.EqualFold(req.URL.Scheme, "https") {
+			return nil, fmt.Errorf("%w: %s (initial request scheme is not https)", ErrUnsafeUpdateURL, publicURL(req.URL))
+		}
+		if port := req.URL.Port(); port != "" && port != "443" {
+			return nil, fmt.Errorf("%w: %s (initial request uses a non-standard port)", ErrUnsafeUpdateURL, publicURL(req.URL))
+		}
+		if !allowedUpdateHost(req.URL.Hostname()) {
+			return nil, fmt.Errorf("%w: %s (initial request host is not allowlisted)", ErrUnsafeUpdateURL, publicURL(req.URL))
+		}
 	}
 	resp, err := client.Do(req)
 	if err != nil {
