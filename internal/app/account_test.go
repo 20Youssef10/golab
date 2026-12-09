@@ -303,3 +303,86 @@ func TestAppNewRejectsUnsafeAccountName(t *testing.T) {
 		t.Fatal("traversal account name was accepted")
 	}
 }
+
+// Branch coverage for the Wave D resolution helpers (also lifts the app
+// coverage ratchet): nil Deps, env/registry/ConfigDir fallbacks in
+// CurrentAccountName, unreadable-registry fallback, and profileFor /
+// resolveEffectiveAuth edges (empty name, missing profile, unparsable
+// stored provider).
+func TestCurrentAccountNameAndEffectiveResolutionBranches(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("GOLAB_ACCOUNT", "")
+	reg, err := account.New(filepath.Join(dir, account.FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reg.Ensure(); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.Add(account.Profile{Name: "alice", Provider: "adc", Scopes: auth.MinimalScopesList()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.Add(account.Profile{Name: "carol", Provider: "bogus-provider"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.SetActive("alice"); err != nil {
+		t.Fatal(err)
+	}
+
+	var nilDeps *Deps
+	if got := nilDeps.CurrentAccountName(); got != account.DefaultName {
+		t.Fatalf("nil Deps CurrentAccountName = %q, want default", got)
+	}
+	t.Setenv("GOLAB_ACCOUNT", "envacct")
+	if got := nilDeps.CurrentAccountName(); got != "envacct" {
+		t.Fatalf("nil Deps with env CurrentAccountName = %q, want envacct", got)
+	}
+	t.Setenv("GOLAB_ACCOUNT", "")
+
+	if got := (&Deps{Account: " alice "}).CurrentAccountName(); got != "alice" {
+		t.Fatalf("explicit Account CurrentAccountName = %q, want alice (trimmed)", got)
+	}
+	t.Setenv("GOLAB_ACCOUNT", "carol")
+	if got := (&Deps{Accounts: reg}).CurrentAccountName(); got != "carol" {
+		t.Fatalf("env must beat registry Active, got %q", got)
+	}
+	t.Setenv("GOLAB_ACCOUNT", "")
+	if got := (&Deps{Accounts: reg}).CurrentAccountName(); got != "alice" {
+		t.Fatalf("registry Active fallback = %q, want alice", got)
+	}
+	if got := (&Deps{ConfigDir: dir}).CurrentAccountName(); got != "alice" {
+		t.Fatalf("ConfigDir registry fallback = %q, want alice", got)
+	}
+
+	badPath := filepath.Join(t.TempDir(), account.FileName)
+	if err := os.WriteFile(badPath, []byte("not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	badReg, err := account.New(badPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := (&Deps{Accounts: badReg}).CurrentAccountName(); got != account.DefaultName {
+		t.Fatalf("unreadable registry CurrentAccountName = %q, want default", got)
+	}
+
+	bare := &Deps{Config: Config{AuthProvider: auth.AuthOAuth2, Scopes: auth.ScopeModeMinimal}, ConfigDir: dir}
+	if got := bare.EffectiveAuthProvider("alice"); got != auth.AuthADC {
+		t.Fatalf("ConfigDir profile provider = %q, want adc", got)
+	}
+	if got := bare.EffectiveAuthProvider(""); got != auth.AuthOAuth2 {
+		t.Fatalf("empty name provider = %q, want global oauth2", got)
+	}
+	if got := bare.EffectiveAuthProvider("missing"); got != auth.AuthOAuth2 {
+		t.Fatalf("missing profile provider = %q, want global oauth2", got)
+	}
+	if got := bare.EffectiveAuthProvider("carol"); got != auth.AuthOAuth2 {
+		t.Fatalf("unparsable stored provider = %q, want global oauth2 (ignored)", got)
+	}
+	if got := bare.EffectiveScopeMode("missing"); got != auth.ScopeModeMinimal {
+		t.Fatalf("missing profile scopes = %q, want global minimal", got)
+	}
+	if got := bare.EffectiveScopeMode("alice"); got != auth.ScopeModeMinimal {
+		t.Fatalf("stored profile scopes = %q, want minimal", got)
+	}
+}

@@ -93,14 +93,17 @@ func TestDownloadDirStreamsLargeFile(t *testing.T) {
 // BUG-06 (zip audit): the per-request timeout must be scoped to a single
 // send+read, not shared across the whole recursion. The fake server gates
 // every response until released, and the test releases requests one at a
-// time 200ms apart against a 450ms per-request budget: each individual
+// time 600ms apart against a 2s per-request budget: each individual
 // request completes in ~0ms once released (far inside its budget), but
-// the cumulative tree takes >1.2s (far beyond one budget). The old
+// the cumulative tree takes >2s (beyond one budget). The old
 // shared-context implementation failed the later children at the shared
 // deadline; per-request scoping completes the whole tree. No server-side
-// sleeping is involved, so loaded runners cannot flake this: elapsed
-// time is driven by the release pacing alone.
+// sleeping is involved: elapsed time is driven by the release pacing
+// alone. Margins are wide (1.4s slack) because the pacing goroutine
+// itself can be starved on loaded CI runners — the original 200ms/450ms
+// pair (250ms slack) flaked on macos-latest (2026-12-09).
 func TestDownloadDirPerRequestTimeoutNotWholeTree(t *testing.T) {
+	const perRequestTimeout = 2 * time.Second
 	gate := make(chan struct{}, 16)
 	srv := newFakeContents(t, func(w http.ResponseWriter, r *http.Request) {
 		<-gate // released by the test goroutine, one request at a time
@@ -125,7 +128,7 @@ func TestDownloadDirPerRequestTimeoutNotWholeTree(t *testing.T) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"message": "not found"})
 	})
 	cc := mustClient(t, testConfig(srv.URL)).(*client)
-	cc.requestTimeout = 450 * time.Millisecond
+	cc.requestTimeout = perRequestTimeout
 
 	dest := filepath.Join(t.TempDir(), "out")
 	stop := make(chan struct{})
@@ -139,7 +142,7 @@ func TestDownloadDirPerRequestTimeoutNotWholeTree(t *testing.T) {
 				select {
 				case <-stop:
 					return
-				case <-time.After(200 * time.Millisecond):
+				case <-time.After(600 * time.Millisecond):
 				}
 			case <-stop:
 				return
@@ -158,10 +161,10 @@ func TestDownloadDirPerRequestTimeoutNotWholeTree(t *testing.T) {
 		t.Fatalf("count = %d, want 4 (elapsed %v)", n, elapsed)
 	}
 	// Sanity: cumulative time really did cross the shared-deadline point
-	// (5 gated requests paced 200ms apart), so a whole-tree deadline
+	// (5 gated requests paced 600ms apart), so a whole-tree deadline
 	// implementation could not have passed.
-	if elapsed <= 450*time.Millisecond {
-		t.Fatalf("elapsed %v did not cross the 450ms budget: pacing ineffective", elapsed)
+	if elapsed <= perRequestTimeout {
+		t.Fatalf("elapsed %v did not cross the %v budget: pacing ineffective", elapsed, perRequestTimeout)
 	}
 	for i := 1; i <= 4; i++ {
 		assertFileBytes(t, filepath.Join(dest, fmt.Sprintf("f%d.txt", i)), []byte("x"))
