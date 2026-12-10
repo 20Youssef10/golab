@@ -25,7 +25,7 @@
 name: golab
 arch: ${GOARCH}
 platform: linux
-version: 0.6.0
+version: 1.0.0
 version_schema: semver
 release: "1"
 section: utils

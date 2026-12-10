@@ -8,7 +8,7 @@
 # installer file. Keep internal/version.Number and the brew/scoop/nfpm configs
 # on the same version. Filename must match PackageIdentifier (Publisher.Package).
 PackageIdentifier: 20Youssef10.golab
-PackageVersion: 0.6.0
+PackageVersion: 1.0.0
 DefaultLocale: en-US
 ManifestType: version
 ManifestVersion: 1.12.0

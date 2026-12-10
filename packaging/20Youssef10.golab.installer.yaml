@@ -17,11 +17,11 @@
 # all three winget files, and keep internal/version.Number and the
 # brew/scoop/nfpm configs on that version.
 PackageIdentifier: 20Youssef10.golab
-PackageVersion: 0.6.0
+PackageVersion: 1.0.0
 Platform:
 - Windows.Desktop
 MinimumOSVersion: 10.0.17763.0
-ReleaseDate: "2026-12-09"
+ReleaseDate: "2026-12-10"
 InstallerType: zip
 NestedInstallerType: portable
 NestedInstallerFiles:
@@ -29,13 +29,13 @@ NestedInstallerFiles:
   PortableCommandAlias: golab
 Installers:
 - Architecture: x64
-  InstallerUrl: https://github.com/20Youssef10/golab/releases/download/v0.6.0/golab_0.6.0_windows_amd64.zip
-  InstallerSha256: a0ca719bbf4fca305f5048430c31d365e87ec0c3de34df26b64c37b8520f0169
+  InstallerUrl: https://github.com/20Youssef10/golab/releases/download/v1.0.0/golab_1.0.0_windows_amd64.zip
+  InstallerSha256: 70174868305960224bd36a3ed6515a3e8bc56626228d24ba2695e53fa8eeb143
 - Architecture: arm64
-  InstallerUrl: https://github.com/20Youssef10/golab/releases/download/v0.6.0/golab_0.6.0_windows_arm64.zip
-  InstallerSha256: 1cd05fe8d9f17e5929b7c19ca2e6c2eea717fdbedc2cc44d6a398e59e61ebe36
+  InstallerUrl: https://github.com/20Youssef10/golab/releases/download/v1.0.0/golab_1.0.0_windows_arm64.zip
+  InstallerSha256: 13329ada27fc9355e6fc840edd07a2ab4d83a7a416009a3d1c11c8be83aa8622
 - Architecture: x86
-  InstallerUrl: https://github.com/20Youssef10/golab/releases/download/v0.6.0/golab_0.6.0_windows_386.zip
-  InstallerSha256: 0baeaf401ffe6504d89028902d0b0326958b9f4acda32490df86b9e707c45ceb
+  InstallerUrl: https://github.com/20Youssef10/golab/releases/download/v1.0.0/golab_1.0.0_windows_386.zip
+  InstallerSha256: a0ad2b95f2ce7774ddb37049d601c54111c908d4eb8c74d101f6709f42553ed9
 ManifestType: installer
 ManifestVersion: 1.12.0
