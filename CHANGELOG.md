@@ -10,6 +10,15 @@ on-disk schema or persisted token format (per AGENTS.md).
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-10
+
+First stable release. Hardening and architecture rounds since 0.6.0:
+whole-repo audit remediation (Waves A–D), accounts/SSH scoped reviews,
+remaining-items rounds (profile-authoritative resolution, B-12 steps
+1–5, B-10 bulk conversion, zero-retention streaming decode, Windows
+owner-only DACLs), `--mount-drive` on `new`/`run`, and the pre-release
+security + bug scans (all findings fixed; see Fixed below).
+
 ### Changed (breaking)
 
 - **MCP `--auth-token` flag removed (breaking).** The HTTP bearer token is
@@ -31,6 +40,15 @@ on-disk schema or persisted token format (per AGENTS.md).
 
 ### Fixed
 
+- **Pre-release scan hardening (2026-12-10).** `MakePrivate` failures are
+  now propagated or logged instead of swallowed at the primary write
+  sites; exit-error messages are redacted at the central mapping point;
+  the contents scanner rejects trailing data and mismatched brackets and
+  preserves timeout error chains; a late keyring write can no longer
+  resurrect a superseded or deleted credential; `doctor --fix` lock
+  probes time out instead of hanging; the drivemount consent reply can
+  no longer be lost to kernel close (joined before close); lock-timeout
+  errors name the lock at every site; `url --host` is validated.
 - **Budget guard fails closed for an explicitly requested profile.** If a
   profile was explicitly requested (`--budget-profile` changed on the
   command line, or `GOLAB_BUDGET_PROFILE`/`GOLAB_BUDGET_FILE` set —

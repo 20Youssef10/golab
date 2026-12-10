@@ -22,8 +22,8 @@
 # re-fetch https://gcr.io/v2/distroless/static-debian12/tags/list, take
 # the `nonroot-<commit>` alias for the then-current `nonroot` digest (if
 # several aliases share a digest they carry identical content; the
-# lexicographically first alias is used here), bump the tag below, then
-# verify with `docker build` (CI docker job).
+# longest-lived alias observed across listings is pinned here), bump
+# the tag below, then verify with `docker build` (CI docker job).
 FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS builder
 ARG TARGETOS=linux
 ARG TARGETARCH=amd64
@@ -47,7 +47,7 @@ RUN /usr/local/bin/golab --help >/dev/null \
  && test -f /usr/share/golab/skills/golab-operations/SKILL.md \
  && test -f /usr/share/golab/skills/colab-mcp/SKILL.md
 
-FROM gcr.io/distroless/static-debian12:nonroot-0170310d2620046d308a2b1cc1d2a4303fa71946 AS runtime
+FROM gcr.io/distroless/static-debian12:nonroot-4112abb8336a8ce64fc6fb4719232ff45e4028c7 AS runtime
 COPY --from=builder /out/golab /golab
 COPY .agents/skills /usr/share/golab/skills
 ENV GOLAB_SKILLS_DIR=/usr/share/golab/skills

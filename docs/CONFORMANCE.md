@@ -43,7 +43,7 @@
 
 | Layer | Requirement (docs/07 §1) | Status | Evidence / gap |
 |---|---|---|---|
-| **L1 Unit** | every PR, 6 OSes, `-race` | ✅ | 1,204 `Test*` + 3 `Fuzz*` functions (1,207 in total, excluding 7 `TestMain`) in 199 `_test.go` files across 35 packages with tests (42 total); `ci.yml` runs `go vet` + `go test -race -count=1` on 6 runners. (Counts recomputed 2026-12-09 after remaining-items round 2; +2 packages from B-12 steps 4–5 `audit`/`logout` extraction.) |
+| **L1 Unit** | every PR, 6 OSes, `-race` | ✅ | 1,225 `Test*` + 3 `Fuzz*` functions (1,228 in total, excluding 7 `TestMain`) in 199 `_test.go` files across 35 packages with tests (42 total); `ci.yml` runs `go vet` + `go test -race -count=1` on 6 runners. (Counts recomputed 2026-12-10 for v1.0.0; pre-release scan fixes added 21 tests.) |
 | **L2 Component (fakes)** | fakecolab / fakekernel / fakesshd scenario | 🟡 | All three fakes exist with fault injection; the full `new→exec→upload→download→ls→rm→stop` scenario is split across package tests, not one entry point. |
 | **L3 Golden** | fixtures + normalisation + `--update` | 🟡 | **Eight scenarios** (32 byte-exact fixture files, `{cmd,stdout,stderr,exit}` each) checked in: `version`, `help-version`, `readme`, `skill`, `compat-report`, `audit-local`, `state-report`, `doctor-config`. `make golden` runs them in CI; `--scenario wire` still needs human-supplied redacted captures. |
 | **L4 Differential** | Python ↔ Go via intercepting proxy, ≥40 scenarios | 🔴 → 🟡 | `scripts/differential.sh` skeleton (help/version + normalisation + diff; run locally 2026-12-08 against Python CLI 0.8.1.dev — `version` diffs intentionally on binary name/version); proxy/CA bootstrap and the remaining scenarios are TODO (external tooling + human account). |
@@ -57,10 +57,10 @@ Counting (recomputed 2026-12-09 on the post-audit working tree, HEAD
 `3d9b024` plus the Wave A–C fixes): upstream
 `tests/test_*.py` = 36 files / 373 top-level `def test_` (figure retained
 from 2026-12-02; the upstream corpus is not vendored in this repo, so it
-cannot be recomputed here); our tree = 199 `*_test.go` files with 1,204
-top-level `Test*` + 3 `Fuzz*` functions (1,207 in total, excluding 7
+cannot be recomputed here); our tree = 199 `*_test.go` files with 1,225
+top-level `Test*` + 3 `Fuzz*` functions (1,228 in total, excluding 7
 `TestMain`) across 35 packages with tests (42 total). Counts recomputed
-2026-12-09 after remaining-items round 2.
+2026-12-10 for v1.0.0.
 Many Go tests are Go-specific (sigstore, sanitiser, frame decoder) and do
 not map 1:1.
 **Estimate ≈ 200–240 of 373 (~55–65%) intent-level ported — as of
@@ -68,7 +68,7 @@ not map 1:1.
 
 > **2026-12-09 note (estimate superseded pending re-derivation).** The
 > table below is the 2026-12-02 estimate and was not re-derived against
-> the recomputed 1,207 tests: with the Go test count nearly doubled
+> the recomputed 1,228 tests: with the Go test count nearly doubled
 > since then, the denominator reasoning must be redone per test before
 > the percentage is cited again as a current figure.
 
@@ -350,6 +350,21 @@ not to the whole layer.
    item 5); the duty recurs per future tag.
 
 ## Change log
+
+- 2026-12-10 — **v1.0.0 pre-release scans landed.** Security scan: GO, no
+  Critical/High/Medium; Lows fixed (MakePrivate propagation, mapError
+  passthrough redaction, scanner literal cap). Bug scan: APPROVE WITH
+  NOTES, 12 P3s all fixed (doctorfix lock bound, hook fallthrough,
+  compat TTL children, whitespace sessions-env, ename denylist, keyring
+  late-write serialisation, agent copy-on-handout, REPL abandon log,
+  restore-gate reset, scanner trailing/bracket/error-chain hardening,
+  detach prefix, profileFor error visibility). Requester findings A–K
+  also landed (url --host validation, `{}` corrupt-abort, SBOM predicate
+  tightening, redaction assignment pattern, MCP warn+env scrub, docs/03
+  drift, installer SBOM wording, coverage-gate aggregation + contents
+  ratchet, Makefile check-ci, nightly fuzz workflow). Recount: 1,225
+  `Test*` + 3 `Fuzz*` in 199 files. Version bumped to 1.0.0 for the
+  first stable release; no live proof is newly claimed by the scans.
 
 - 2026-12-09 — **Remaining-items round 2 landed.** Recount: 1,204 `Test*` +
   3 `Fuzz*` in 199 files across 35/42 packages. B-12 steps 4–5 extracted
