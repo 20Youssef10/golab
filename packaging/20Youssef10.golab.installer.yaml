@@ -1,11 +1,11 @@
-# winget installer manifest for golab, pinned to the PUBLISHED signed v0.6.0
+# winget installer manifest for golab, pinned to the PUBLISHED signed v1.0.0
 # release (winget's InstallerType has no tar.gz form, so these are the .zip
 # repacks). Each .zip contains golab.exe alone (MCP is `golab mcp`), LICENSE/NOTICE/README
 # and the two Agent Skills, built from the very same CGO-free artifacts as the
 # signed .tar.gz archives consumed by install.sh and `golab update --install`.
 #
 # BLOCKER RESOLVED: the three InstallerSha256 values below are copied verbatim
-# from the signed v0.6.0 checksums.txt (SHA-256 of each .zip, NOT of an
+# from the signed v1.0.0 checksums.txt (SHA-256 of each .zip, NOT of an
 # unpacked .exe and NOT of a .tar.gz repack). The URLs are the canonical
 # published release assets; every .zip also has a cosign keyless bundle and a
 # signed CycloneDX SBOM attestation. Ready for a winget-pkgs PR.

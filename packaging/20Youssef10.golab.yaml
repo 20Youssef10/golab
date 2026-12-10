@@ -1,7 +1,7 @@
 # winget version manifest for golab.
 #
 # HONESTY: metadata only; the installer manifest is where the pinned, published
-# v0.6.0 .zip artifact and its real signed checksums.txt hashes live. The
+# v1.0.0 .zip artifact and its real signed checksums.txt hashes live. The
 # winget .zip blocker is resolved; these manifests are ready for winget-pkgs.
 # BUMP: publish the annotated v<version> tag first, then update PackageVersion
 # here and in the locale/installer files plus every hash and URL in the

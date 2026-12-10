@@ -3,7 +3,7 @@
 # HONESTY: this formula does NOT build from source and does NOT invent assets.
 # It installs the same signed GitHub Release .tar.gz that install.sh verifies
 # with sha256sum + cosign. The sha256 values below are copied verbatim from the
-# published v0.6.0 checksums.txt (verified reachable at the URLs below).
+# published v1.0.0 checksums.txt (verified reachable at the URLs below).
 # Homebrew's own SHA-256 check is the only gate here; the cosign keyless
 # signature is checked by install.sh / `golab update --install`, not by brew.
 #
@@ -11,7 +11,7 @@
 #   1. copy the darwin_{amd64,arm64} and linux_{amd64,arm64} lines from that
 #      release's checksums.txt into the four sha256 fields below;
 #   2. replace every occurrence of the previous version in this file
-#      (version + 4 URLs, currently pinned to 0.6.0);
+#      (version + 4 URLs, currently pinned to 1.0.0);
 #   3. keep internal/version.Number, packaging/golab.json, the winget files
 #      and packaging/nfpm.yaml on the same version.
 # Validate locally: ruby -c packaging/golab.rb ; brew audit --strict golab.rb
