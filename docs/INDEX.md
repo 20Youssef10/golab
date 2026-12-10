@@ -26,7 +26,7 @@ There is no daemon: each command authenticates, does one job and exits.
 
 **Compatibility target:** `googlecolab/google-colab-cli` **0.8.x+HEAD**.
 Module path: `github.com/20Youssef10/golab`; binary: `golab` (MCP is
-`golab mcp`); Go 1.27.4 with `CGO_ENABLED=0`. See [COMPAT.md](COMPAT.md) for
+`golab mcp`); Go 1.27.5 with `CGO_ENABLED=0`. See [COMPAT.md](COMPAT.md) for
 the exact drift status and [CHANGELOG.md](../CHANGELOG.md) for what shipped
 in v0.6.0.
 

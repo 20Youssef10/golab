@@ -20,7 +20,7 @@ Unofficial Go port of `google-colab-cli`; one static binary (`CGO_ENABLED=0`; re
 | Coverage | `make coverage` → `bash scripts/coverage-gate.sh dist/coverage.out` |
 | Fuzz smoke | `make fuzz` (10 s smoke) |
 
-- `make all` = `check` + `build`. Go **1.27.4** pinned in `go.mod`; golangci-lint **v2** (v2.15.0 in CI).
+- `make all` = `check` + `build`. Go **1.27.5** pinned in `go.mod`; golangci-lint **v2** (v2.15.0 in CI).
 - CI gotchas: `windows-11-arm` drops `-race`; the coverage gate is floored at **70** via `COVERAGE_MIN` (target 80); `goleak-check` is a hard gate (goleak is wired in 7 packages: `runtime`/`sshx`/`repl`/`cli`/`auth`/`mcpserver`/`update`). Check `docs/CONFORMANCE.md` before treating a gate or harness as real.
 
 ## Tests & fixtures

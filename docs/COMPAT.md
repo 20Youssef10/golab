@@ -8,7 +8,7 @@ upstream source.
 > **Reconciled with code — 2026-11-26 (v0.2.0).** Every bullet below was checked
 > against the v0.2.0 tree; the "pending / in progress" statuses in the drift
 > table have been corrected. The canonical module path is
-> `github.com/20Youssef10/golab` (binary `golab`, Go 1.27.4), so the
+> `github.com/20Youssef10/golab` (binary `golab`, Go 1.27.5), so the
 > `github.com/<owner>/colab-go` placeholder in doc 03 ADR-001 is historical.
 > Unverified wire details remain unverified — fake-server tests are not live
 > proof (doc 02 §7; [AUDIT-INDEX.md](AUDIT-INDEX.md) §5).
@@ -26,7 +26,7 @@ upstream source.
 
 ## Implementation notes — reconciled 2026-11-26 (v0.2.0)
 
-* Module path is `github.com/20Youssef10/golab` (binary `golab`, Go 1.27.4,
+* Module path is `github.com/20Youssef10/golab` (binary `golab`, Go 1.27.5,
   `CGO_ENABLED=0`); `go install github.com/20Youssef10/golab/cmd/golab@latest`
   is the canonical source channel (audit P0-8). The placeholder
   `github.com/<owner>/colab-go` in doc 03 ADR-001 is historical.

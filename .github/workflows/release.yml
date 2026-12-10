@@ -98,7 +98,7 @@ jobs:
       # --- CycloneDX SBOM ---------------------------------------------------
       # The pinned sbom-action version has no output-file input and its artifact
       # upload is unreliable; install syft and write the file ourselves.
-      # Its default syft v0.42.2 cannot parse `go 1.27.4` in go.mod and emits a
+      # Its default syft v0.42.2 cannot parse `go 1.27.5` in go.mod and emits a
       # zero-component SBOM, so pin a release that catalogs Go modules.
       - name: Install syft
         uses: anchore/sbom-action/download-syft@f6c3d0fe42c3cf876e3462574e4c9416b5e0f07a # v0.9.0

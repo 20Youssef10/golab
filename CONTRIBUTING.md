@@ -10,7 +10,7 @@ community-maintained. By participating you agree to our
 
 ## Development setup
 
-You need **Go 1.27.4** (pinned in `go.mod`; CI builds from `go-version-file`) and
+You need **Go 1.27.5** (pinned in `go.mod`; CI builds from `go-version-file`) and
 `golangci-lint` v2. `CGO_ENABLED=0` is exported by the Makefile — keep it that
 way.
 

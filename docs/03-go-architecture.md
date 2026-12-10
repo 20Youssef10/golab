@@ -1,7 +1,7 @@
 # 03 · Go Architecture & Decision Records
 
 > **Implementation status — 2026-11-26 (v0.2.0).** The canonical module path is
-> `github.com/20Youssef10/golab` (binary `golab`, Go 1.27.4, `CGO_ENABLED=0`),
+> `github.com/20Youssef10/golab` (binary `golab`, Go 1.27.5, `CGO_ENABLED=0`),
 > enabling `go install github.com/20Youssef10/golab/cmd/golab@latest`; the
 > `github.com/<owner>/colab-go` placeholder in ADR-001 (§9) is historical.
 > **ADR-014 is now fully implemented:** GoReleaser (`.goreleaser.yaml`) builds

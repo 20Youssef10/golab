@@ -1,6 +1,6 @@
 module github.com/20Youssef10/golab
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/JohannesKaufmann/html-to-markdown v1.6.0

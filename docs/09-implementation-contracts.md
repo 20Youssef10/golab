@@ -24,7 +24,7 @@
 > Dated: 2026-11-26. This file is the **integration contract** between packages.
 > It is intentionally short. The authoritative behaviour specs remain docs/01–08 and
 > the upstream Python source cloned at `/tmp/opencode/google-colab-cli` (HEAD).
-> Module path: `github.com/20Youssef10/golab`. Binary: `golab`. Go 1.27.4,
+> Module path: `github.com/20Youssef10/golab`. Binary: `golab`. Go 1.27.5,
 > `CGO_ENABLED=0`. Current release: `v0.4.0` (last published: `v0.3.0`).
 
 ## Ground rules for every package
