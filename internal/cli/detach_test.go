@@ -103,11 +103,43 @@ func TestRunDetachMountDriveBeforeLauncher(t *testing.T) {
 	if len(execs) != 2 {
 		t.Fatalf("kernel executions = %d, want mount + launcher (%+v)", len(execs), execs)
 	}
-	if !strings.Contains(execs[0].Code, `drive.mount("/content/drive")`) {
+	if !strings.Contains(execs[0].Code, `drive.mount("/content/drive", timeout_ms=330000)`) {
 		t.Fatalf("first execution is not the mount: %q", execs[0].Code)
 	}
 	if !strings.Contains(execs[1].Code, "start_new_session=True") {
 		t.Fatalf("second execution is not the launcher: %q", execs[1].Code)
+	}
+}
+
+// A mount cell error on the detach path warns only (like foreground run):
+// the launcher cell still runs and the detached run is recorded.
+func TestRunDetachMountDriveCellErrorStillLaunches(t *testing.T) {
+	h := newHarness(t)
+	fixDetachSeams(t, h, "run-detmountcellerr")
+	h.kernel.Script(
+		fakekernel.Error("ValueError", "mount failed", []string{"Traceback (most recent call last):\n", "ValueError: mount failed\n"}),
+		fakekernel.Status("idle"),
+		fakekernel.Reply("error", map[string]any{"ename": "ValueError", "evalue": "mount failed", "traceback": []string{"ValueError: mount failed\n"}}),
+	) // mount cell: cell error, Execute itself succeeds
+	h.kernel.Script(fakekernel.Status("idle"), fakekernel.Reply("ok", nil)) // launcher cell
+	script := writeRunScript(t, "print('hello')\n")
+
+	code := h.run(t, "", "run", "--detach", "--ttl", "1h", "--mount-drive", "-s", "detmountcellerr", script)
+	if code != 0 {
+		t.Fatalf("run --detach --mount-drive exit = %d; stderr=%s", code, h.stderr.String())
+	}
+	execs := h.kernel.Executions()
+	if len(execs) != 2 {
+		t.Fatalf("kernel executions = %d, want mount + launcher (%+v)", len(execs), execs)
+	}
+	if !strings.Contains(execs[0].Code, `drive.mount("/content/drive", timeout_ms=330000)`) {
+		t.Fatalf("first execution is not the mount: %q", execs[0].Code)
+	}
+	if !strings.Contains(execs[1].Code, "start_new_session=True") {
+		t.Fatalf("launcher cell did not run after mount cell error: %q", execs[1].Code)
+	}
+	if !strings.Contains(h.stderr.String(), "[colab] --mount-drive:") || !strings.Contains(h.stderr.String(), "drive.mount failed") {
+		t.Fatalf("stderr lacks the cell-error --mount-drive warning: %q", h.stderr.String())
 	}
 }
 

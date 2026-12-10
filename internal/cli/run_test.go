@@ -460,7 +460,7 @@ func TestRunMountDriveBeforeScript(t *testing.T) {
 	if len(execs) != 3 {
 		t.Fatalf("executions = %d (%+v); want mount + prelude + payload", len(execs), execs)
 	}
-	if !strings.Contains(execs[0].Code, `drive.mount("/content/drive")`) {
+	if !strings.Contains(execs[0].Code, `drive.mount("/content/drive", timeout_ms=330000)`) {
 		t.Fatalf("first execution is not the mount: %q", execs[0].Code)
 	}
 	if !strings.Contains(execs[1].Code, "os.makedirs('/content'") {
@@ -498,7 +498,7 @@ func TestRunMountDriveFailureStillExecutesScript(t *testing.T) {
 	if len(execs) != 3 {
 		t.Fatalf("executions = %d (%+v); want mount + prelude + payload", len(execs), execs)
 	}
-	if !strings.Contains(execs[0].Code, `drive.mount("/content/drive")`) {
+	if !strings.Contains(execs[0].Code, `drive.mount("/content/drive", timeout_ms=330000)`) {
 		t.Fatalf("first execution is not the mount: %q", execs[0].Code)
 	}
 	if !strings.Contains(execs[2].Code, "hello-drive") {
@@ -515,5 +515,44 @@ func TestRunMountDriveFailureStillExecutesScript(t *testing.T) {
 		if strings.Contains(errOut, leak) {
 			t.Fatalf("warning leaked credential %q: %q", leak, errOut)
 		}
+	}
+}
+
+// A kernel cell error from the mount cell on foreground `run` behaves like
+// the Execute-failure case above: the failure surfaces in the warn-only
+// warning, the script still executes, and the run exits 0.
+func TestRunMountDriveCellErrorStillExecutesScript(t *testing.T) {
+	h := newHarness(t)
+	h.kernel.Script(
+		fakekernel.Error("ValueError", "mount failed", []string{"Traceback (most recent call last):\n", "ValueError: mount failed\n"}),
+		fakekernel.Status("idle"),
+		fakekernel.Reply("error", map[string]any{"ename": "ValueError", "evalue": "mount failed", "traceback": []string{"ValueError: mount failed\n"}}),
+	) // mount cell: cell error, Execute itself succeeds
+	h.kernel.Script(fakekernel.Status("idle"), fakekernel.Reply("ok", nil))                                               // /content prelude
+	h.kernel.Script(fakekernel.Stream("stdout", "hello-drive\n"), fakekernel.Status("idle"), fakekernel.Reply("ok", nil)) // script payload
+	script := writeRunScript(t, "print('hello-drive')\n")
+
+	if code := h.run(t, "", "run", "--mount-drive", "-s", "runmountcellerr", script); code != 0 {
+		t.Fatalf("exit = %d; stderr=%q", code, h.stderr.String())
+	}
+	execs := h.kernel.Executions()
+	if len(execs) != 3 {
+		t.Fatalf("executions = %d (%+v); want mount + prelude + payload", len(execs), execs)
+	}
+	if !strings.Contains(execs[0].Code, `drive.mount("/content/drive", timeout_ms=330000)`) {
+		t.Fatalf("first execution is not the mount: %q", execs[0].Code)
+	}
+	if !strings.Contains(execs[2].Code, "hello-drive") {
+		t.Fatalf("script payload did not run after mount cell error: %q", execs[2].Code)
+	}
+	if !strings.Contains(h.stdout.String(), "hello-drive") {
+		t.Fatalf("script output lost: stdout=%q stderr=%q", h.stdout.String(), h.stderr.String())
+	}
+	errOut := h.stderr.String()
+	if !strings.Contains(errOut, "[colab] --mount-drive:") || !strings.Contains(errOut, "drive.mount failed") {
+		t.Fatalf("stderr lacks the cell-error --mount-drive warning: %q", errOut)
+	}
+	if !strings.Contains(errOut, "drive.mount failed: ValueError: mount failed") {
+		t.Fatalf("warning lacks the first cell error (ename/evalue): %q", errOut)
 	}
 }

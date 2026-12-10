@@ -16,6 +16,7 @@ import (
 
 	"github.com/20Youssef10/golab/internal/colabapi"
 	"github.com/20Youssef10/golab/internal/history"
+	"github.com/20Youssef10/golab/internal/testutil/fakekernel"
 )
 
 // jsonListArg extracts the Python string passed to json.loads(...) from the
@@ -197,7 +198,7 @@ func TestDriveMountColabReplyRoundTrip(t *testing.T) {
 		t.Fatalf("exit = %d; stderr=%q", code, h.stderr.String())
 	}
 	exec := h.kernel.Executions()[0]
-	if !strings.Contains(exec.Code, `drive.mount("/foo/bar")`) {
+	if !strings.Contains(exec.Code, `drive.mount("/foo/bar", timeout_ms=330000)`) {
 		t.Fatalf("mount snippet = %s", exec.Code)
 	}
 	inputs := waitInputs(t, h, 1)
@@ -237,6 +238,35 @@ func TestDriveMountQuotesPath(t *testing.T) {
 	}
 	if strings.Contains(snippet, "\nimport os;") {
 		t.Fatalf("path spliced as code: %s", snippet)
+	}
+}
+
+// A cell error on the standalone `drivemount` command keeps its legacy
+// semantics: the kernel traceback is rendered, the command still exits 0,
+// and no "drive.mount failed" error is synthesised. Cell-error surfacing
+// (failOnCellError) is reserved for the warn-only creation-time callers
+// (`new`/`run --mount-drive`), which pass true; drivemount passes false.
+func TestDriveMountCellErrorRendersOutputAndExitsZero(t *testing.T) {
+	h := newHarness(t)
+	h.putSession(t, "s1")
+	h.kernel.Script(
+		fakekernel.Error("ValueError", "mount failed", []string{"Traceback (most recent call last):\n", "ValueError: mount failed\n"}),
+		fakekernel.Status("idle"),
+		fakekernel.Reply("error", map[string]any{"ename": "ValueError", "evalue": "mount failed", "traceback": []string{"ValueError: mount failed\n"}}),
+	)
+	code := h.run(t, "", "drivemount", "-s", "s1")
+	if code != 0 {
+		t.Fatalf("exit = %d; stderr=%q", code, h.stderr.String())
+	}
+	exec := h.kernel.Executions()[0]
+	if !strings.Contains(exec.Code, `drive.mount("/content/drive", timeout_ms=330000)`) {
+		t.Fatalf("mount snippet = %s", exec.Code)
+	}
+	if !strings.Contains(h.stderr.String(), "ValueError: mount failed") {
+		t.Fatalf("cell traceback not rendered: %q", h.stderr.String())
+	}
+	if strings.Contains(h.stderr.String(), "drive.mount failed") {
+		t.Fatalf("drivemount command must not synthesise a cell-error failure: %q", h.stderr.String())
 	}
 }
 

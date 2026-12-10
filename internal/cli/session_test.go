@@ -859,7 +859,7 @@ func TestNewMountDriveSuccess(t *testing.T) {
 		t.Fatalf("session not persisted: %v", err)
 	}
 	execs := h.kernel.Executions()
-	if len(execs) != 1 || !strings.Contains(execs[0].Code, `drive.mount("/content/drive")`) {
+	if len(execs) != 1 || !strings.Contains(execs[0].Code, `drive.mount("/content/drive", timeout_ms=330000)`) {
 		t.Fatalf("mount execution = %+v", execs)
 	}
 	errOut := h.stderr.String()
@@ -894,7 +894,7 @@ func TestNewMountDriveFailureWarnsOnly(t *testing.T) {
 		t.Fatalf("session not persisted after mount failure: %v", err)
 	}
 	execs := h.kernel.Executions()
-	if len(execs) != 1 || !strings.Contains(execs[0].Code, `drive.mount("/content/drive")`) {
+	if len(execs) != 1 || !strings.Contains(execs[0].Code, `drive.mount("/content/drive", timeout_ms=330000)`) {
 		t.Fatalf("mount execution = %+v", execs)
 	}
 	errOut := h.stderr.String()
@@ -908,6 +908,92 @@ func TestNewMountDriveFailureWarnsOnly(t *testing.T) {
 		if strings.Contains(errOut, leak) {
 			t.Fatalf("warning leaked credential %q: %q", leak, errOut)
 		}
+	}
+}
+
+// A kernel cell error from the mount cell (the live `ValueError: mount
+// failed` after drive.mount's own timeout expires) must surface in the
+// warn-only creation-time warning, even though Execute itself succeeds:
+// `new` still exits 0 and the session stays persisted.
+func TestNewMountDriveCellErrorWarnsOnly(t *testing.T) {
+	h := newHarness(t)
+	h.kernel.Script(
+		fakekernel.Error("ValueError", "mount failed", []string{"Traceback (most recent call last):\n", "ValueError: mount failed\n"}),
+		fakekernel.Status("idle"),
+		fakekernel.Reply("error", map[string]any{"ename": "ValueError", "evalue": "mount failed", "traceback": []string{"ValueError: mount failed\n"}}),
+	)
+
+	if code := h.run(t, "", "new", "-s", "drive", "--mount-drive"); code != 0 {
+		t.Fatalf("exit = %d; stderr=%q", code, h.stderr.String())
+	}
+	if _, err := h.deps.Store.Get("drive"); err != nil {
+		t.Fatalf("session not persisted after mount cell error: %v", err)
+	}
+	execs := h.kernel.Executions()
+	if len(execs) != 1 || !strings.Contains(execs[0].Code, `drive.mount("/content/drive", timeout_ms=330000)`) {
+		t.Fatalf("mount execution = %+v", execs)
+	}
+	errOut := h.stderr.String()
+	if !strings.Contains(errOut, "[colab] --mount-drive:") || !strings.Contains(errOut, "drive.mount failed") {
+		t.Fatalf("stderr lacks the cell-error --mount-drive warning: %q", errOut)
+	}
+	if !strings.Contains(errOut, "drive.mount failed: ValueError: mount failed") {
+		t.Fatalf("warning lacks the first cell error (ename/evalue): %q", errOut)
+	}
+	if !strings.Contains(errOut, "[colab] Session READY.") {
+		t.Fatalf("stderr lacks READY: %q", errOut)
+	}
+}
+
+// A kernel input_request during a polling (creation-time) mount must never
+// block on local stdin: runAutomation answers it immediately with an empty
+// reply instead of reading a line, so `new --mount-drive` completes with
+// zero stdin reads even though the kernel prompted. (Live v1.0.0 hung here
+// until the user pressed Enter.) The colab_reply for the dfs_ephemeral
+// request still round-trips through the propagation poll.
+func TestNewMountDriveInputRequestDoesNotReadStdin(t *testing.T) {
+	t.Setenv("COLAB_ASSUME_YES", "")
+	t.Setenv("COLAB_TEST_STDIN_TTY", "0")
+	h := newHarness(t)
+	installScriptedPropagation(h, &propagationScript{responses: []propResponse{
+		{success: false, uri: "https://consent.example/auth"}, // initial dry run
+		{success: true}, // first poll flips it
+	}})
+	reply := replyOK()
+	reply.Delay = 700 * time.Millisecond
+	prompt := fakekernel.InputRequest("")
+	prompt.Delay = 50 * time.Millisecond
+	h.kernel.Script(
+		colabRequest("dfs_ephemeral", "cm-newmount-stdin"),
+		prompt,
+		statusIdleAfter(500*time.Millisecond),
+		reply,
+	)
+
+	stdin := &countingStdin{}
+	if code := runWithStdin(h, stdin, "new", "-s", "drive", "--mount-drive"); code != 0 {
+		t.Fatalf("exit = %d; stderr=%q", code, h.stderr.String())
+	}
+	if _, err := h.deps.Store.Get("drive"); err != nil {
+		t.Fatalf("session not persisted: %v", err)
+	}
+	if got := stdin.count(); got != 0 {
+		t.Fatalf("stdin reads = %d; want 0 (polling mount must never read local stdin)", got)
+	}
+	if !strings.Contains(h.stderr.String(), "Credentials propagated") {
+		t.Fatalf("mount success not reported: %q", h.stderr.String())
+	}
+	// The input_request must have been answered with an immediate empty
+	// input_reply (JSON ""), alongside the dfs_ephemeral colab_reply.
+	inputs := waitInputs(t, h, 2)
+	emptyReply := false
+	for _, in := range inputs {
+		if string(in.Value) == `""` {
+			emptyReply = true
+		}
+	}
+	if !emptyReply {
+		t.Fatalf("no immediate empty input_reply for the kernel input_request: %+v", inputs)
 	}
 }
 

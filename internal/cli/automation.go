@@ -43,7 +43,29 @@ type automationSpec struct {
 	code       string
 	path       string
 	allowStdin bool
-	timeout    time.Duration
+	// noLocalStdin, when true, answers a kernel input_request with an
+	// immediate empty reply instead of reading a line from local stdin.
+	// Polling drivemounts (waitForConsent) must never block on local stdin:
+	// there is no interactive prompt in that mode (consent is polled), yet
+	// a kernel input_request would otherwise park the runtime's stdin loop
+	// in a local ReadString until the user happens to press Enter (live
+	// v1.0.0 hang). The runtime does NOT auto-reply when AllowStdin is
+	// false or no hook is set (runtime stdinLoop drops the request), so
+	// the mount keeps allowStdin=true (the colab_reply path is unaffected
+	// either way: SendColabReply bypasses the stdin loop) and this hook
+	// replies "" at once. Interactive specs leave it false.
+	noLocalStdin bool
+	// failOnCellError, when true, converts a cell error (execute_reply
+	// status "error" and/or a first error output, mirroring how
+	// exitCodeFromOutputs in run.go detects failed cells) into a returned
+	// error after the outputs have been rendered and recorded. Only the
+	// creation-time mount callers (`new`/`run --mount-drive`) set it, so
+	// their warn-only path surfaces "drive.mount failed: ..."; the
+	// standalone `drivemount` command leaves it false and keeps its legacy
+	// semantics (traceback rendered, exit code unchanged). install/auth
+	// leave it false as before.
+	failOnCellError bool
+	timeout         time.Duration
 	// hook handles a colab_request. It receives the kernel so it can answer via
 	// SendColabReply; returning true marks the request intercepted.
 	hook func(runtime.Request, runtime.Kernel) bool
@@ -126,6 +148,12 @@ func runAutomation(ctx context.Context, d *app.Deps, spec automationSpec) error 
 	}
 	if spec.allowStdin {
 		opts.StdinHook = func(prompt string) (string, error) {
+			if spec.noLocalStdin {
+				// Polling mount: never read local stdin (see the
+				// automationSpec field comment). Reply "" at once so a
+				// kernel input() returns instead of hanging.
+				return "", nil
+			}
 			writeEvent(d, s.Name, history.EventStdinRequest, map[string]any{"prompt": prompt})
 			fmt.Fprint(d.Stderr, prompt)
 			value, readErr := reader.ReadString('\n')
@@ -154,6 +182,29 @@ func runAutomation(ctx context.Context, d *app.Deps, spec automationSpec) error 
 	writeEvent(d, s.Name, history.EventAutomationResult, map[string]any{
 		"op": spec.op, "outputs": runtimeOutputsAsMaps(res.Outputs),
 	})
+	if spec.failOnCellError {
+		// Cell-error detection mirrors the runtime/execution paths: the
+		// execute_reply status is "error" (runtime/kernel.go synthesises
+		// an error output for it) and/or an output of type "error" is
+		// present (the exitCodeFromOutputs convention in run.go). The
+		// first error output supplies ename/evalue; fall back to "Error"
+		// when a status-only error carries neither.
+		ename, evalue := "", ""
+		cellErr := res.Status == "error"
+		for _, o := range res.Outputs {
+			if o.OutputType == "error" {
+				ename, evalue = o.EName, o.EValue
+				cellErr = true
+				break
+			}
+		}
+		if cellErr {
+			if ename == "" {
+				ename = "Error"
+			}
+			return fmt.Errorf("drive.mount failed: %s: %s", ename, evalue)
+		}
+	}
 	return nil
 }
 
@@ -540,14 +591,36 @@ func reportDriveFailure(d *app.Deps, name string, err error) {
 // validate the session name before calling. Creation-time callers
 // (`new --mount-drive`, `run --mount-drive`) pass waitForConsent=true and
 // treat any returned error as warn-only.
-func mountDrive(ctx context.Context, d *app.Deps, cmd *cobra.Command, name, path string, waitForConsent bool) error {
+//
+// failOnCellError separates the two callers' failure semantics: the
+// standalone `drivemount` command passes false, so a kernel cell error keeps
+// its legacy behaviour (traceback rendered by runAutomation, exit code
+// unchanged); creation-time callers pass true, so a mount cell error comes
+// back as a "drive.mount failed: ..." error for their warn-only warning
+// (Execute itself succeeds on a cell error, so without this the failure is
+// silent). waitForConsent also drives noLocalStdin: a polling mount never
+// reads local stdin, while the interactive standalone path is unchanged.
+func mountDrive(ctx context.Context, d *app.Deps, cmd *cobra.Command, name, path string, waitForConsent, failOnCellError bool) error {
 	s, err := d.ResolveSession(ctx, name)
 	if err != nil {
 		return sessionErr(name, err)
 	}
 	fmt.Fprintf(d.Stderr, "[colab] Mounting Google Drive to '%s' on %s...\n", path, s.Name)
 	// pyRepr keeps a hostile mount path from becoming Python source.
-	code := "from google.colab import drive\ndrive.mount(" + pyRepr(path) + ")"
+	//
+	// Three clocks govern this cell and must stay ordered
+	// poll (300s) < kernel mount timeout (330s) < Execute idle (600s):
+	//   - consentPollTimeout (300s, below): how long the polling hook waits
+	//     for the browser consent to propagate.
+	//   - drive.mount's own timeout_ms (330s here): google.colab's default
+	//     is 120s, which expires while the user is still consenting in the
+	//     browser, killing the mount with ValueError: mount failed before
+	//     propagation can resume it. 330s leaves the 300s poll plus slack
+	//     for the confirm POST and the colab_reply to land.
+	//   - interactiveAutomationTimeout (600s, the spec timeout below): the
+	//     Execute idle bound, which must outlast both so kernel silence
+	//     during consent/mount never trips it first.
+	code := "from google.colab import drive\ndrive.mount(" + pyRepr(path) + ", timeout_ms=330000)"
 
 	// H-05: the consent goroutine derives from the caller's context (not
 	// Background) and is joined before returning, so cancellation cannot
@@ -636,7 +709,8 @@ func mountDrive(ctx context.Context, d *app.Deps, cmd *cobra.Command, name, path
 	// until it signals completion exactly once.
 	err = runAutomation(ctx, d, automationSpec{
 		name: s.Name, op: "drivemount", path: path, code: code,
-		allowStdin: true, timeout: interactiveAutomationTimeout, hook: hook,
+		allowStdin: true, noLocalStdin: waitForConsent, failOnCellError: failOnCellError,
+		timeout: interactiveAutomationTimeout, hook: hook,
 		joinBeforeClose: func() {
 			if driveFired.Load() {
 				<-driveDone
@@ -662,7 +736,10 @@ func driveCommand() *cobra.Command {
 			if len(args) > 0 {
 				path = args[0]
 			}
-			return mountDrive(cmd.Context(), d, cmd, name, path, waitForConsent)
+			// Standalone drivemount passes failOnCellError=false: a cell
+			// error keeps its legacy semantics (rendered traceback, exit
+			// code unchanged). Only creation-time callers surface it.
+			return mountDrive(cmd.Context(), d, cmd, name, path, waitForConsent, false)
 		},
 	}
 	cmd.Flags().StringVarP(&name, "session", "s", "", "Session name")

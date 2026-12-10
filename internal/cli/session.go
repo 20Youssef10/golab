@@ -248,7 +248,7 @@ func newSessionCommand() *cobra.Command {
 			// fails the creation. Polling replaces the Enter prompt; the
 			// --explain path above returns before any of this.
 			if mountDriveRequested {
-				if err := mountDrive(cmd.Context(), d, cmd, name, "/content/drive", true); err != nil {
+				if err := mountDrive(cmd.Context(), d, cmd, name, "/content/drive", true, true); err != nil {
 					fmt.Fprintf(d.Stderr, "[colab] --mount-drive: %s\n", logx.Redact(err.Error()))
 				}
 			}

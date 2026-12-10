@@ -452,7 +452,7 @@ func runCommand() *cobra.Command {
 			// the equivalent point (after createSession, before the
 			// launcher cell) in detach.go.
 			if mountDriveRequested {
-				if err := mountDrive(ctx, d, cmd, name, "/content/drive", true); err != nil {
+				if err := mountDrive(ctx, d, cmd, name, "/content/drive", true, true); err != nil {
 					fmt.Fprintf(d.Stderr, "[colab] --mount-drive: %s\n", logx.Redact(err.Error()))
 				}
 			}
