@@ -1,6 +1,6 @@
 # Conformance ledger — golab vs google-colab-cli 0.8.x+HEAD
 
-> **Date:** 2026-12-09 · **Status:** ledger with one recorded billable CPU live
+> **Date:** 2026-12-10 · **Status:** ledger with one recorded billable CPU live
 > pass, honest accounting.
 >
 > **2026-12-09 audit-round refresh.** Test counts, the coverage wording in
@@ -15,9 +15,16 @@
 > ledger required by `docs/07-testing-and-conformance.md` §2 and the target of
 > AUDIT-03 P1-1.
 >
-> **v0.6.0 wave status (published 2026-12-08 — AUDIT-05 Tracks 1–5).**
-> Fake-backed and unit-verified only; **no live proof is claimed for any
-> item below**. Verified by tests: the P0/P1 hardening fixes (installers,
+> **v1.0.0 released 2026-12-10 (annotated tag `v1.0.0` at `37b490b`;
+> release run `48541081801`).** The v0.6.0 wave (published 2026-12-08 —
+> AUDIT-05 Tracks 1–5) is inherited by v1.0.0, whose signed release was
+> proved live: a checksum-verified v0.6.0 linux-arm64 binary self-updated
+> via `golab update --install --yes` (signed path) to 1.0.0, reports
+> `golab 1.0.0`, and `doctor` exits 0 (see §6 items 5/9).
+> The feature items below remain fake-backed and unit-verified only;
+> **no live proof is claimed for them** (the v1.0.0 signed-release proof
+> above is the exception, recorded in §6). Verified by tests: the P0/P1
+> hardening fixes (installers,
 > agentinstall client schemas, TTL/run/budget/Public-API safety, state
 > atomicity, isolation), the merged `golab mcp` server (46 tools incl.
 > cell-level notebook tools, streamed `notifications/progress`, prompts
@@ -35,7 +42,8 @@
 > captured `testdata/wire/` fixtures), a real `gcloud` run of
 > `init-gcp-project --apply`, QEMU/Termux-device/Windows-console passes,
 > Inspector checks against the new tools, and signed-release verification
-> for any future tag. L4 differential remains a skeleton (help/version
+> for any future tag (done for v1.0.0 — see §6 items 5/9; the per-tag duty
+> remains). L4 differential remains a skeleton (help/version
 > scenarios only; the version scenario intentionally diffs on binary
 > name/version, recorded here rather than forced green).
 
@@ -43,24 +51,23 @@
 
 | Layer | Requirement (docs/07 §1) | Status | Evidence / gap |
 |---|---|---|---|
-| **L1 Unit** | every PR, 6 OSes, `-race` | ✅ | 1,225 `Test*` + 3 `Fuzz*` functions (1,228 in total, excluding 7 `TestMain`) in 199 `_test.go` files across 35 packages with tests (42 total); `ci.yml` runs `go vet` + `go test -race -count=1` on 6 runners. (Counts recomputed 2026-12-10 for v1.0.0; pre-release scan fixes added 21 tests.) |
+| **L1 Unit** | every PR, 6 OSes, `-race` | ✅ | 1,225 `Test*` + 3 `Fuzz*` functions (1,228 in total, excluding 7 `TestMain`) in 199 `_test.go` files across 35 packages with tests (42 total); `ci.yml` runs `go vet` + `go test -race -count=1` on 6 runners. (Counts recomputed 2026-12-10 at HEAD `b3aa132` for v1.0.0; unchanged from the pre-release recount — the scan fixes added 21 tests before the bump.) |
 | **L2 Component (fakes)** | fakecolab / fakekernel / fakesshd scenario | 🟡 | All three fakes exist with fault injection; the full `new→exec→upload→download→ls→rm→stop` scenario is split across package tests, not one entry point. |
 | **L3 Golden** | fixtures + normalisation + `--update` | 🟡 | **Eight scenarios** (32 byte-exact fixture files, `{cmd,stdout,stderr,exit}` each) checked in: `version`, `help-version`, `readme`, `skill`, `compat-report`, `audit-local`, `state-report`, `doctor-config`. `make golden` runs them in CI; `--scenario wire` still needs human-supplied redacted captures. |
 | **L4 Differential** | Python ↔ Go via intercepting proxy, ≥40 scenarios | 🔴 → 🟡 | `scripts/differential.sh` skeleton (help/version + normalisation + diff; run locally 2026-12-08 against Python CLI 0.8.1.dev — `version` diffs intentionally on binary name/version); proxy/CA bootstrap and the remaining scenarios are TODO (external tooling + human account). |
 | **L5 Live e2e** | real CPU runtime, throw-away account, sweeper | 🟡 | `.github/workflows/live-e2e.yml` has manual dispatch, `LIVE_E2E_ENABLED=false` default, secrets gate, concurrency 1, GET-only default, 60-min sweeper and a final emptiness check. A billable CPU pass ran 2026-11-26/27 (allocation, `new`/`run`, VM inspection, detach, `reap`, `cost`, GET-only trace capture, sweeper; final `golab sessions` empty) and found/fixed two Tier 2 path/decoding bugs. Not a full matrix: see §6. |
 | **L6 Platform** | QEMU + Termux + devices + Windows consoles | 🟡 | `qemu-smoke.yml` and `termux-nightly.yml` skeletons added (disabled by default); no real runner/device proof. Tier-1 per-OS acceptance (docs/04 §9) has no recorded pass. |
-| **L7 Security/fuzz** | redaction, injection, fuzz ≥1 h, goleak, coverage | 🟡 | `ci.yml` now pins actions, runs `golangci-lint`, pinned `govulncheck`, `go mod verify`, both shell gates, 10 s fuzz smoke and a coverage gate. `goleak` is **wired and gating in 7 packages** (`runtime`/`sshx`/`repl`/`cli`/`auth`/`mcpserver`/`update`): `go.uber.org/goleak` is a direct dependency, `VerifyTestMain` is used in all seven (`runtime`/`sshx`/`repl`/`cli`/`auth`/`mcpserver`/`update`; SDK stream loop excepted by name in `mcpserver`), and `scripts/goleak-check.sh` is a hard CI gate. |
+| **L7 Security/fuzz** | redaction, injection, fuzz ≥1 h, goleak, coverage | 🟡 | `ci.yml` now pins actions, runs `golangci-lint`, pinned `govulncheck`, `go mod verify`, both shell gates, 10 s fuzz smoke and a coverage gate; `.github/workflows/fuzz-nightly.yml` adds scheduled one-hour-per-target fuzz runs (runtime/render/repl). `goleak` is **wired and gating in 7 packages** (`runtime`/`sshx`/`repl`/`cli`/`auth`/`mcpserver`/`update`): `go.uber.org/goleak` is a direct dependency, `VerifyTestMain` is used in all seven (`runtime`/`sshx`/`repl`/`cli`/`auth`/`mcpserver`/`update`; SDK stream loop excepted by name in `mcpserver`), and `scripts/goleak-check.sh` is a hard CI gate. |
 
 ## 2. Upstream-test porting matrix (intent-level, estimate)
 
-Counting (recomputed 2026-12-09 on the post-audit working tree, HEAD
-`3d9b024` plus the Wave A–C fixes): upstream
-`tests/test_*.py` = 36 files / 373 top-level `def test_` (figure retained
-from 2026-12-02; the upstream corpus is not vendored in this repo, so it
-cannot be recomputed here); our tree = 199 `*_test.go` files with 1,225
-top-level `Test*` + 3 `Fuzz*` functions (1,228 in total, excluding 7
-`TestMain`) across 35 packages with tests (42 total). Counts recomputed
-2026-12-10 for v1.0.0.
+Counting (recomputed 2026-12-10 at HEAD `b3aa132`, after the v1.0.0
+release): upstream `tests/test_*.py` = 36 files / 373 top-level
+`def test_` (figure retained from 2026-12-02; the upstream corpus is not
+vendored in this repo, so it cannot be recomputed here); our tree = 199
+`*_test.go` files with 1,225 top-level `Test*` + 3 `Fuzz*` functions
+(1,228 in total, excluding 7 `TestMain`) across 35 packages with tests
+(42 total). The numbers are unchanged from the pre-release recount.
 Many Go tests are Go-specific (sigstore, sanitiser, frame decoder) and do
 not map 1:1.
 **Estimate ≈ 200–240 of 373 (~55–65%) intent-level ported — as of
@@ -166,13 +173,14 @@ Tier-1 archive:
   v2.6.5 writes `dsseEnvelope` at the bundle root (see the v0.1.8 note below).
 - **Release job is gated by the `release` GitHub environment.** GitHub
   auto-creates it on first use, but repo admins must add required reviewers for
-  it to actually gate publishing; until then it is bookkeeping only. The
+  it to actually gate publishing; the required reviewer was configured before
+  v1.0.0 and gated that release (see below). The
   keyless-signing path now runs in a separate `sign` job holding the only
   `id-token: write` permission; the `build` job has no signing identity and
   hands off `dist/` as an Actions artifact. Both jobs remain in the same
-  `release.yml` file so the pinned certificate SAN is unchanged. A live tagged
-  release is still required to prove the artifact hand-off and Fulcio identity
-  end to end (see the v0.2.0 note below).
+  `release.yml` file so the pinned certificate SAN is unchanged. The live
+  tagged v1.0.0 release proved the artifact hand-off and Fulcio identity end
+  to end (release run `48541081801`; see §6 items 5/9).
 - GoReleaser is pinned to **v2.20.3** in all three action steps (was the
   floating `~> v2`), and the proof step asserts `GITHUB_REPOSITORY` equals the
   updater pin `20Youssef10/golab` so a rename/transfer cannot silently publish
@@ -272,13 +280,14 @@ WSL/Termux device execution remains an open L6 human-only proof (§6 item 7).
 ## 6. Human-only / external steps blocking "done"
 
 Statuses are from the billable CPU e2e on **2026-11-26/27** and earlier recorded
-runs, updated 2026-12-09: the requester attests that the remaining
-human-only checks (items 1, 2 wire layer, 3, 5/9 for current releases, 7, 8)
-were verified personally by the requester. Attestation closes those checks
-for this ledger; the underlying artefacts (captures, device logs) are not
-captured in-repo, and the per-future-tag signed-release proof remains a
-process duty for each new tag. "Closed" applies to the specific check named,
-not to the whole layer.
+runs, updated 2026-12-10: the requester attests that the remaining
+human-only checks (items 1, 2 wire layer, 3, 7, 8) were verified personally
+by the requester on 2026-12-09. Items 5/9 are now closed for v1.0.0 by the
+recorded release and live self-update proof below, not by attestation alone.
+Attestation closes those checks for this ledger; the underlying artefacts
+(captures, device logs) are not captured in-repo, and the per-future-tag
+signed-release proof remains a process duty for each new tag. "Closed"
+applies to the specific check named, not to the whole layer.
 
 1. ✅ **Closed by requester attestation (2026-12-09).** Live `auth` + OAuth
    re-consent, `drivemount` browser approval, and interactive-TTY
@@ -311,20 +320,26 @@ not to the whole layer.
    Public API quota-project failure path. It found and fixed two Tier 2 bugs
    (`du` array-shaped `lines`; relative paths resolving against kernel cwd
    `/content` instead of VM root), both re-verified live.
-5. ✅ **Closed for v0.1.9 and v0.2.0** (release runs `45446096192` /
-   `45489842618`; a real signed self-update installed an executable ELF; see §4
-   and `CHANGELOG.md` `[Unreleased]` Verification). v0.1.6/v0.1.7 failed this
-   check and v0.1.8 never reached it; those failures are recorded in §4.
+5. ✅ **Closed for v1.0.0 (2026-12-10), and earlier for v0.1.9 and v0.2.0.**
+   v1.0.0 evidence: annotated tag `v1.0.0` at `37b490b`; release run
+   `48541081801` completed successfully after owner approval at the
+   `release` environment gate (required reviewer configured; previously
+   bookkeeping only), publishing 49 assets with no draft/prerelease. Live
+   proof: a checksum-verified v0.6.0 linux-arm64 binary self-updated via
+   `golab update --install --yes` (signed path) to 1.0.0, reports
+   `golab 1.0.0`, and `doctor` exits 0 (recorded in
+   `docs/audit/2026-12-10-v1-scan/00-record.md`). Earlier closures: v0.1.9
+   and v0.2.0 (release runs `45446096192` / `45489842618`; a real signed
+   self-update installed an executable ELF; see §4). v0.1.6/v0.1.7 failed
+   this check and v0.1.8 never reached it; those failures are recorded in §4.
    **Still non-waivable and human-only for each future tag:** a live tagged
    signed-release install proof, now covering the reworked `build`
    (`contents: read` only) → `sign` (`contents: write` + `id-token: write`)
    artifact hand-off. Release archives ship only the `golab` binary
    (`.goreleaser.yaml` builds `./cmd/golab`); the deprecated
    `cmd/golab-mcp` shim remains in source but is not shipped, so it cannot
-   be validated through that path. **Update 2026-12-09:** the requester
-   attests the signed-release install proof for current releases (including
-   the v0.6.0 `build`/`sign` split) was verified personally; the per-tag
-   proof duty above remains in force for each future tag.
+   be validated through that path. The per-tag proof duty above remains in
+   force for each future tag.
 6. ✅ **Done.** goleak is a hard CI gate wired in 7 packages
    (`runtime`/`sshx`/`repl`/`cli`/`auth`/`mcpserver`/`update`,
    `scripts/goleak-check.sh`), `ADVISORY=1` was removed, and the coverage
@@ -344,12 +359,26 @@ not to the whole layer.
    re-consent flow verified personally by the requester. (In-repo,
    `golab doctor --section api` and hidden `test-public-api` read local
    signals only and do not provision GCP-side state — unchanged.)
-9. ✅ **Closed by requester attestation (2026-12-09) for current releases.**
-   The live signed-release tag proof including the least-privilege
-   `build`/`sign` split was verified personally by the requester (see
-   item 5); the duty recurs per future tag.
+9. ✅ **Closed for v1.0.0 (2026-12-10) by recorded release evidence.** The
+   live signed-release tag proof including the least-privilege
+   `build`/`sign` split is the v1.0.0 release run `48541081801` (tag at
+   `37b490b`, gated by the `release` environment) plus the checksum-verified
+   v0.6.0 → 1.0.0 signed self-update described in item 5; the duty recurs
+   per future tag.
 
 ## Change log
+
+- 2026-12-10 — **v1.0.0 released; post-release documentation sweep.**
+  Annotated tag `v1.0.0` at `37b490b`; release run `48541081801` succeeded
+  after owner approval at the `release` environment gate, publishing 49
+  assets. Live proof: a checksum-verified v0.6.0 linux-arm64 binary
+  self-updated via `golab update --install --yes` (signed path) to 1.0.0,
+  reports `golab 1.0.0`, and `doctor` exits 0 (see §6 items 5/9 and
+  `docs/audit/2026-12-10-v1-scan/00-record.md`). Recount at HEAD `b3aa132`
+  (199 `*_test.go` files; `grep -c '^func Test'` minus `TestMain` =
+  1,225 `Test*`, plus 3 `Fuzz*`; 35 packages with tests, 42 total) —
+  numbers unchanged from the pre-release recount below. No new live proof
+  is claimed by this sweep beyond the recorded v1.0.0 release proof.
 
 - 2026-12-10 — **v1.0.0 pre-release scans landed.** Security scan: GO, no
   Critical/High/Medium; Lows fixed (MakePrivate propagation, mapError

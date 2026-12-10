@@ -1,4 +1,4 @@
-_comment: Generated from internal/mcpserver/tools.go for v0.6.0 (46 tools; counts guarded by internal/mcpserver/tool_count_test.go).
+_comment: Generated from internal/mcpserver/tools.go for v1.0.0 (46 tools; counts guarded by internal/mcpserver/tool_count_test.go).
 tools:
 - group: Read-only (22)
   items:

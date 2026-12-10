@@ -154,7 +154,7 @@ golab state migrate --dry-run        # report only (the default)
 golab state migrate --apply --json   # stamp schema_version, preserve records
 ```
 
-`config` writes go through the same locked, temp-file + fsync + rename path as other state, and printed values are redacted. Supported keys: `use_public_api`, `enable_update_check` (alias `update_check`), `update_url`, `public_api_supported`, `tunnel_api_supported`, `default_session`. `init` refuses to overwrite existing scaffolding unless `--force` is given.
+`config` writes go through the same locked, temp-file + fsync + rename path as other state, and printed values are redacted. Supported keys: `use_public_api`, `enable_update_check` (alias `update_check`), `update_url`, `public_api_supported`, `tunnel_api_supported`, `default_session`. A legacy PyPI `update_url` carried over from the Python CLI's shared `settings.json` is migrated on load to the golab GitHub releases default (custom URLs are preserved). `init` refuses to overwrite existing scaffolding unless `--force` is given.
 
 `state migrate` adds an additive top-level `schema_version` (currently `1`) to `sessions.json`: a legacy file reads as version `0`, a newer version aborts rather than being downgraded, and `--apply` only stamps the key — session records and any unknown fields are preserved verbatim. `--dry-run` is the default; nothing is deleted.
 
@@ -390,7 +390,7 @@ golab drivemount -s train /content/mydrive
 - `auth` (hidden) runs `google.colab.auth.authenticate_user()` with `USE_AUTH_EPHEM=0`. It is interactive and bounded to a 10-minute idle timeout.
 - `drivemount` runs `drive.mount(PATH)` and intercepts Colab's `dfs_ephemeral` request. It prints and tries to open the consent URL, then waits for you to press Enter before confirming propagation. Failures are reported as a short status plus a sanitised detail string — raw HTML from the server is never echoed. Approving Drive access with a **different** Google account than the one `golab whoami` reports is a common cause of propagation failure.
 - `--wait-for-consent` replaces the Enter prompt with bounded polling of the propagation endpoint (2 s interval, 5 min limit); global `--yes` also skips the prompt. The browser approval itself is still human-only — this only automates the wait.
-- `new --mount-drive` and foreground `run --mount-drive` run this same flow at creation/startup, always with polling; failures there warn only and never fail creation or block the script (see §1).
+- `new --mount-drive`, foreground `run --mount-drive` and detached `run --detach --mount-drive` run this same flow at creation/startup, always with polling; failures there warn only and never fail creation or block the script (see §1).
 
 Both `auth` and `drivemount` are interactive flows that still need a human live verification; see [REMEDIATION.md](REMEDIATION.md).
 

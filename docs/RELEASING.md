@@ -33,7 +33,7 @@
 
 1. Create a release branch off up-to-date `main`.
 2. **Bump the version** in `internal/version/version.go`: update the `Number`
-   constant (e.g. `"0.5.0"` → `"0.5.1"`) and, if needed, `Upstream`. Do not change
+   constant (e.g. `"1.0.0"` → `"1.0.1"`) and, if needed, `Upstream`. Do not change
    `ClientAgent()`'s format — the version suffix is derived from `Number`.
 3. **Update `CHANGELOG.md`**: rename `[Unreleased]` to `[X.Y.Z] - YYYY-MM-DD`
    (Keep a Changelog format), add a fresh empty `[Unreleased]` section above it,
@@ -205,9 +205,11 @@ signed under any other identity are rejected by `golab update --install`.
    predicateType (`https://cyclonedx.org/bom`, from the `cyclonedx` alias) made
    it fail with "unsupported predicate type". Either failure blocks the release
    and requires a **new tag** (assets are immutable). v0.1.8 never reached this
-   check — its workflow failed at the proof guard (run `45428451505`) — and a
-   separate install-path defect is being fixed by another agent, so a working
-   self-update is not claimed for any published release.
+   check — its workflow failed at the proof guard (run `45428451505`). Later
+   releases proved the install path end to end, most recently `v1.0.0`
+   (annotated tag at `37b490b`, release run `48541081801`): a
+   checksum-verified `v0.6.0` binary self-updated through the signed path to
+   `1.0.0` (see [`CONFORMANCE.md` §6](CONFORMANCE.md#6-human-only--external-steps-blocking-done)).
    Confirm it fetches the new release, validates the checksum, signature and
    signed SBOM, and installs the new binary. Then:
    - `golab version` reports the new number and the intended upstream target;

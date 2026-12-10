@@ -12,7 +12,7 @@ go install github.com/20Youssef10/golab/cmd/golab@latest
 
 # 2. Sanity-check that you are running the Go binary, not a stale Python one
 which colab && colab version     # names the Python implementation
-golab version                    # golab 0.6.0 (compatible with google-colab-cli 0.8.x+HEAD)
+golab version                    # golab 1.0.0 (compatible with google-colab-cli 0.8.x+HEAD)
 
 # 3. Your existing sessions should already be visible
 golab sessions
@@ -21,6 +21,14 @@ golab status
 
 A globally installed Python `colab` can shadow binaries on your `PATH`. Always invoke `golab` by its own name (or full path) during the transition; the two tools can coexist.
 
+> **v1.0.0 migration notes.** The MCP `--auth-token` flag is removed
+> (breaking): supply the HTTP bearer token only through the
+> `GOLAB_MCP_AUTH_TOKEN` environment variable on both `golab mcp` and the
+> legacy `golab-mcp` shim; passing the flag is now a usage error (exit 2).
+> `new` and `run` (including detached runs) also gain opt-in
+> `--mount-drive`, which mounts Drive at `/content/drive` with polling and
+> warns only on failure.
+>
 > **v0.6.0 migration notes.** The MCP server is embedded in the `golab`
 > binary as `golab mcp` (46 tools); release archives ship only `golab`.
 > The standalone `cmd/golab-mcp` binary remains in source only as a

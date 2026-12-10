@@ -32,15 +32,23 @@ losing sessions. This is a community port, not a Google product. “Google” an
   confirm-gated) with JSON Schema enums and an optional bearer-token HTTP
   transport — in the same binary as the CLI.
 
-## Status (v0.6.0)
+## Status (v1.0.0)
 
-`v0.6.0` is the current release (2026-12-08). It merges the MCP server into
-the single `golab` binary (`golab mcp`, with argv0 compatibility for legacy
-`golab-mcp` copies), grows the MCP surface to 46 tools with cell-level
-notebook tools, adds `golab init-gcp-project` and structured
-`sessions`/`status`/`jobs --json`, parallel recursive uploads
-(`upload -r -j`, default 4), and closes the AUDIT-05 P0/P1 defect lists
-(installer integrity, spend safety, isolation, atomic writes). The
+`v1.0.0` is the current release (2026-12-10; annotated tag `v1.0.0` at
+`37b490b`, release run `48541081801`). It is the first stable release: it
+inherits the `v0.6.0` single-binary MCP merge (`golab mcp`, with argv0
+compatibility for legacy `golab-mcp` copies), the 46-tool MCP surface with
+cell-level notebook tools, `golab init-gcp-project`, structured
+`sessions`/`status`/`jobs --json` and parallel recursive uploads
+(`upload -r -j`, default 4), and adds the post-`v0.6.0` hardening and
+architecture rounds, opt-in `--mount-drive` on `new`/`run`, and the
+pre-release security and bug scans. One breaking change: the MCP
+`--auth-token` flag is removed — supply the HTTP bearer token only through
+`GOLAB_MCP_AUTH_TOKEN`. The signed self-update was proved live against the
+published release: a checksum-verified `v0.6.0` binary self-updated to
+`1.0.0` through the signed path. The preceding `v0.6.0` (2026-12-08) merged
+the MCP server into the single binary and closed the AUDIT-05 P0/P1 defect
+lists (installer integrity, spend safety, isolation, atomic writes); the
 preceding `v0.5.0` (2026-12-02) remains the hardening/parity release that
 grew MCP from 25 to 42 tools.
 

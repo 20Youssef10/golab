@@ -60,6 +60,9 @@ golab/
 ├── .goreleaser.yaml
 └── .github/workflows/
     ├── ci.yml
+    ├── docker.yml
+    ├── docs.yml
+    ├── fuzz-nightly.yml
     ├── live-e2e.yml
     ├── qemu-smoke.yml
     ├── release.yml
