@@ -51,7 +51,7 @@
 
 | Layer | Requirement (docs/07 §1) | Status | Evidence / gap |
 |---|---|---|---|
-| **L1 Unit** | every PR, 6 OSes, `-race` | ✅ | 1,225 `Test*` + 3 `Fuzz*` functions (1,228 in total, excluding 7 `TestMain`) in 199 `_test.go` files across 35 packages with tests (42 total); `ci.yml` runs `go vet` + `go test -race -count=1` on 6 runners. (Counts recomputed 2026-12-10 at HEAD `b3aa132` for v1.0.0; unchanged from the pre-release recount — the scan fixes added 21 tests before the bump.) |
+| **L1 Unit** | every PR, 6 OSes, `-race` | ✅ | 1,230 `Test*` + 3 `Fuzz*` functions (1,233 in total, excluding 7 `TestMain`) in 199 `_test.go` files across 35 packages with tests (42 total); `ci.yml` runs `go vet` + `go test -race -count=1` on 6 runners. (Counts recomputed 2026-12-11 for v1.0.1; drivemount fixes added 5 tests.) |
 | **L2 Component (fakes)** | fakecolab / fakekernel / fakesshd scenario | 🟡 | All three fakes exist with fault injection; the full `new→exec→upload→download→ls→rm→stop` scenario is split across package tests, not one entry point. |
 | **L3 Golden** | fixtures + normalisation + `--update` | 🟡 | **Eight scenarios** (32 byte-exact fixture files, `{cmd,stdout,stderr,exit}` each) checked in: `version`, `help-version`, `readme`, `skill`, `compat-report`, `audit-local`, `state-report`, `doctor-config`. `make golden` runs them in CI; `--scenario wire` still needs human-supplied redacted captures. |
 | **L4 Differential** | Python ↔ Go via intercepting proxy, ≥40 scenarios | 🔴 → 🟡 | `scripts/differential.sh` skeleton (help/version + normalisation + diff; run locally 2026-12-08 against Python CLI 0.8.1.dev — `version` diffs intentionally on binary name/version); proxy/CA bootstrap and the remaining scenarios are TODO (external tooling + human account). |
@@ -61,13 +61,12 @@
 
 ## 2. Upstream-test porting matrix (intent-level, estimate)
 
-Counting (recomputed 2026-12-10 at HEAD `b3aa132`, after the v1.0.0
-release): upstream `tests/test_*.py` = 36 files / 373 top-level
-`def test_` (figure retained from 2026-12-02; the upstream corpus is not
-vendored in this repo, so it cannot be recomputed here); our tree = 199
-`*_test.go` files with 1,225 top-level `Test*` + 3 `Fuzz*` functions
-(1,228 in total, excluding 7 `TestMain`) across 35 packages with tests
-(42 total). The numbers are unchanged from the pre-release recount.
+Counting (recomputed 2026-12-11 for v1.0.1): upstream
+`tests/test_*.py` = 36 files / 373 top-level `def test_` (figure retained
+from 2026-12-02; the upstream corpus is not vendored in this repo, so it
+cannot be recomputed here); our tree = 199 `*_test.go` files with 1,230
+top-level `Test*` + 3 `Fuzz*` functions (1,233 in total, excluding 7
+`TestMain`) across 35 packages with tests (42 total).
 Many Go tests are Go-specific (sigstore, sanitiser, frame decoder) and do
 not map 1:1.
 **Estimate ≈ 200–240 of 373 (~55–65%) intent-level ported — as of
@@ -75,7 +74,7 @@ not map 1:1.
 
 > **2026-12-09 note (estimate superseded pending re-derivation).** The
 > table below is the 2026-12-02 estimate and was not re-derived against
-> the recomputed 1,228 tests: with the Go test count nearly doubled
+> the recomputed 1,233 tests: with the Go test count nearly doubled
 > since then, the denominator reasoning must be redone per test before
 > the percentage is cited again as a current figure.
 
@@ -367,6 +366,13 @@ applies to the specific check named, not to the whole layer.
    per future tag.
 
 ## Change log
+
+- 2026-12-11 — **v1.0.1: drivemount consent-window fixes.** Kernel
+  `drive.mount` timeout aligned to 330s (was the 120s default expiring
+  before the 300s consent poll), mount cell failures surfaced to
+  creation-time warn-only paths, polling mounts no longer block on
+  local stdin (live-reported hang after propagation). Recount: 1,230
+  `Test*` + 3 `Fuzz*` in 199 files.
 
 - 2026-12-10 — **v1.0.0 released; post-release documentation sweep.**
   Annotated tag `v1.0.0` at `37b490b`; release run `48541081801` succeeded

@@ -32,10 +32,14 @@ losing sessions. This is a community port, not a Google product. “Google” an
   confirm-gated) with JSON Schema enums and an optional bearer-token HTTP
   transport — in the same binary as the CLI.
 
-## Status (v1.0.0)
+## Status (v1.0.1)
 
-`v1.0.0` is the current release (2026-12-10; annotated tag `v1.0.0` at
-`37b490b`, release run `48541081801`). It is the first stable release: it
+`v1.0.1` is the current release (2026-12-11; patch on `v1.0.0` fixing
+drivemount consent timing: the kernel mount timeout now outlasts the
+consent poll, mount cell failures surface to creation-time callers, and
+polling mounts never block on local stdin). `v1.0.0` (2026-12-10;
+annotated tag `v1.0.0` at `37b490b`, release run `48541081801`) was the
+first stable release: it
 inherits the `v0.6.0` single-binary MCP merge (`golab mcp`, with argv0
 compatibility for legacy `golab-mcp` copies), the 46-tool MCP surface with
 cell-level notebook tools, `golab init-gcp-project`, structured

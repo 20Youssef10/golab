@@ -388,7 +388,7 @@ golab drivemount -s train /content/mydrive
 
 - `install` prefers `uv pip install --system` and falls back to `python -m pip`. Package names are embedded as a JSON list decoded remotely, never spliced into generated Python. `-r FILE` uploads a local requirements file to `content/` first.
 - `auth` (hidden) runs `google.colab.auth.authenticate_user()` with `USE_AUTH_EPHEM=0`. It is interactive and bounded to a 10-minute idle timeout.
-- `drivemount` runs `drive.mount(PATH)` and intercepts Colab's `dfs_ephemeral` request. It prints and tries to open the consent URL, then waits for you to press Enter before confirming propagation. Failures are reported as a short status plus a sanitised detail string — raw HTML from the server is never echoed. Approving Drive access with a **different** Google account than the one `golab whoami` reports is a common cause of propagation failure.
+- `drivemount` runs `drive.mount(PATH, timeout_ms=330000)` (the extended kernel-side timeout outlasts the 5-minute consent poll below, so slow browser consent no longer fails the mount at the kernel's 120s default) and intercepts Colab's `dfs_ephemeral` request. It prints and tries to open the consent URL, then waits for you to press Enter before confirming propagation. Failures are reported as a short status plus a sanitised detail string — raw HTML from the server is never echoed. Approving Drive access with a **different** Google account than the one `golab whoami` reports is a common cause of propagation failure.
 - `--wait-for-consent` replaces the Enter prompt with bounded polling of the propagation endpoint (2 s interval, 5 min limit); global `--yes` also skips the prompt. The browser approval itself is still human-only — this only automates the wait.
 - `new --mount-drive`, foreground `run --mount-drive` and detached `run --detach --mount-drive` run this same flow at creation/startup, always with polling; failures there warn only and never fail creation or block the script (see §1).
 
@@ -409,7 +409,7 @@ Both `auth` and `drivemount` are interactive flows that still need a human live 
 | `golab readme` / `golab skill` | Print the bundled project README / agent skill text. Uppercase aliases are hidden. |
 | `golab help [COMMAND]` | Help for a command; unknown names exit 2. |
 | `golab completion bash\|zsh\|fish\|powershell` | Generate shell completion scripts. |
-| `golab version` | `golab 1.0.0 (compatible with google-colab-cli 0.8.x+HEAD)`. |
+| `golab version` | `golab 1.0.1 (compatible with google-colab-cli 0.8.x+HEAD)`. |
 | `golab update [--install] [--verify-only PATH]` | Check GitHub Releases; with `--install`, verify checksums, cosign signature and signed SBOM before replacing the binary. `--verify-only PATH` verifies a **local** artifact (checksum + cosign + SBOM; `--checksums`, `--signature`, `--sbom` override the sibling defaults) without installing anything. |
 | `golab logout` | Clear the local OAuth token, cached proxy tokens and capability probes so you can switch accounts. Under `--auth=adc`, print `gcloud auth application-default revoke` guidance instead. |
 | `golab test-public-api` | *(hidden)* Probe Public and Tunnel API reachability and cache the result. |

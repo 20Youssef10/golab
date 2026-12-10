@@ -10,6 +10,22 @@ on-disk schema or persisted token format (per AGENTS.md).
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-11
+
+### Fixed
+
+- **Drive mount no longer fails slow browser consent.** `drive.mount`
+  now passes `timeout_ms=330000`: the kernel-side default (120s) expired
+  before our 300s consent poll completed, failing mounts whenever
+  consent took over two minutes (`ValueError: mount failed`). Mount
+  cell failures are now also surfaced to `new`/`run --mount-drive`
+  warn-only output instead of passing silently.
+- **Polling mounts never block on local stdin.** After credential
+  propagation, a kernel `input_request` could park the mount on a
+  terminal line-read; polling/creation-time mounts now answer prompts
+  immediately without reading stdin (standalone interactive
+  `drivemount` prompt behaviour unchanged).
+
 ## [1.0.0] - 2026-12-10
 
 First stable release. Hardening and architecture rounds since 0.6.0:
