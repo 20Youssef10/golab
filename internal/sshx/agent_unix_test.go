@@ -168,3 +168,42 @@ func TestAgentSignersCloseThenResolveRedials(t *testing.T) {
 		t.Fatalf("accepts after close+resolve = %d; want 2 dials", got)
 	}
 }
+
+// P3-7 regression: agentSigners hands out a COPY of the cached slice.
+// Mutating the returned slice (here: nil-ing its element) must not affect
+// the cache — a second call still returns the original signer. (Element
+// values still share the agent connection; concurrent close remains the
+// caller's contract, documented on CloseAgentSigners.)
+func TestAgentSignersReturnsCopyOfCache(t *testing.T) {
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyring := agent.NewKeyring()
+	if err := keyring.Add(agent.AddedKey{PrivateKey: priv}); err != nil {
+		t.Fatal(err)
+	}
+	sock, _ := startFakeAgentListener(t, func(conn net.Conn) {
+		_ = agent.ServeAgent(keyring, conn)
+	})
+	t.Setenv("SSH_AUTH_SOCK", sock)
+	resetAgentCacheForTest(t)
+
+	signers := agentSigners()
+	if len(signers) != 1 {
+		t.Fatalf("agent signers = %d; want 1", len(signers))
+	}
+	want := signers[0]
+	signers[0] = nil // caller-side mutation must not reach the cache
+
+	again := agentSigners()
+	if len(again) != 1 {
+		t.Fatalf("cached signers after caller mutation = %d; want 1", len(again))
+	}
+	if again[0] == nil || again[0] != want {
+		t.Fatalf("cache corrupted by caller mutation: got %v, want the original signer", again[0])
+	}
+	if &again[0] == &signers[0] {
+		t.Fatal("agentSigners returned the cache backing array; want a copy")
+	}
+}

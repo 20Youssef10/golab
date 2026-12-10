@@ -21,7 +21,13 @@
 # linux/arm64, CGO_ENABLED=0; the CI quality-gates job runs the same command
 # on ubuntu-latest): platform 40.6%, app 73.7%, state 77.8%, sshx 79.1%,
 # cli 80.8%, update 80.2%, auditsec 81.0%, agentinstall 83.0%, mcpserver
-# 85.7%, budget 88.6%, detach 76.6%, doctorfix 79.1%. Wave-2 (AUDIT-05
+# 85.7%, budget 88.6%, detach 76.6%, doctorfix 79.1%. Item I (2026-12-10):
+# the awk aggregation now buckets by internal/<first segment>, so the cli
+# row sums internal/cli PLUS its B-12 subpackages (shared/compatcmd/
+# auditcmd/logoutcmd) — previously keyed cli/<sub> and invisible to the
+# gate. The Dec 9 CI run (48410656793, old basis) measured cli 80.30%
+# (4552/5669) and, newly gated here, contents 67.6% — hence the contents
+# ratchet at 65 (just below measured, same convention as siblings). Wave-2 (AUDIT-05
 # Track 5) added mcpserver/agentinstall/detach/update/budget/auditsec/
 # doctorfix/cli as ratchets at measured-minus-margin so the expanded gate
 # passes on the tree it lands on under either COVERAGE_MIN=70 (CI) or the
@@ -40,7 +46,7 @@ default_min="${COVERAGE_MIN:-80}"
 # Gate packages from docs/07 §11, the ratcheted platform/app/state/sshx
 # packages, and the Wave-2 additions (AUDIT-05 Track 5 item 2). Extend here
 # as more packages are gated.
-packages=(colabapi runtime state sshx auth platform app mcpserver agentinstall detach update budget auditsec doctorfix cli)
+packages=(colabapi runtime state sshx auth platform app mcpserver agentinstall detach update budget auditsec doctorfix cli contents)
 
 # Aggregate by package directory using statement counts (accurate, not a mean
 # of per-function percentages). Output: "<pkg> <pct> <covered> <total>".
@@ -51,11 +57,20 @@ report="$(awk '
     n = split(loc, a, ":")
     file = a[1]
     m = split(file, parts, "/")
-    # Gate packages are addressed as internal/<pkg>; keep the last two
-    # components so module paths of any depth work.
-    # parts[m] is the filename; parts[m-1] is the package dir (colabapi),
-    # parts[m-2] the parent (internal) -> "internal/colabapi".
-    pkg = (m >= 3 ? parts[m-2] "/" parts[m-1] : file)
+    # Gate packages are addressed as internal/<pkg>. The bucket is
+    # internal/<first component after "internal">, so files in
+    # SUBpackages aggregate into their parent gate package: e.g.
+    # internal/cli/compatcmd/compat.go and internal/cli/shared/*.go count
+    # toward the "cli" bucket (summed covered/total statements across
+    # internal/cli and all its subpackages), not toward escaped
+    # two-component keys like "cli/compatcmd" that no gate row matched
+    # (item I — the old last-two-components keying let the B-12 cli
+    # subpackages escape the ratchet entirely). Files outside internal/
+    # keep their full path as the key and match no gate row.
+    pkg = file
+    for (i = 1; i <= m; i++) {
+      if (parts[i] == "internal" && i < m) { pkg = "internal/" parts[i+1]; break }
+    }
     total[pkg] += stmts
     if (count > 0) covered[pkg] += stmts
   }
@@ -86,6 +101,7 @@ for pkg in "${packages[@]}"; do
     auditsec)      ratchet_min=79 ;;
     doctorfix)     ratchet_min=77 ;;
     cli)           ratchet_min=78 ;;
+    contents)      ratchet_min=65 ;;
     *)             ratchet_min="" ;;
   esac
   if [[ -n "${!var:-}" ]]; then

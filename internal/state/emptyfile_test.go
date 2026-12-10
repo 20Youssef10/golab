@@ -17,7 +17,10 @@ import (
 	"github.com/20Youssef10/golab/internal/logx"
 )
 
-// emptyOrNullBodies are the existing-file contents that carry no JSON value.
+// emptyOrNullBodies are the existing-file contents that carry no usable
+// state value. The `{}` entries are the v1.0.0 pre-release scan item B
+// extension: a literal empty object is corruption for sessions/settings
+// too (matching the known-hosts store), never an empty store/defaults.
 var emptyOrNullBodies = []struct {
 	name string
 	body string
@@ -26,6 +29,8 @@ var emptyOrNullBodies = []struct {
 	{"whitespace only", "  \n"},
 	{"literal null", "null"},
 	{"null with whitespace", " null \n"},
+	{"literal empty object", "{}"},
+	{"empty object with whitespace", " {} \n"},
 }
 
 func TestEmptySessionsFileIsCorrupt(t *testing.T) {
@@ -177,6 +182,46 @@ func TestRefreshBackupSkipsEmptyOrNullFile(t *testing.T) {
 			t.Fatalf(".bak = %q, want untouched %q", got, good)
 		}
 	})
+}
+
+// Item B counterpart: a literal `{}` main file is corruption too — Put
+// must abort with ErrCorrupt and leave the last good .bak (and the main
+// file) untouched, exactly like the zero-length case above.
+func TestEmptyObjectSessionsFileDoesNotClobberBackup(t *testing.T) {
+	s := newTestStore(t)
+	if err := s.Put(Session{Name: "s1", Token: logx.NewSecret("t"), Endpoint: "ep1"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Put(Session{Name: "s2", Token: logx.NewSecret("t"), Endpoint: "ep2"}); err != nil {
+		t.Fatal(err)
+	}
+	bakBefore, err := os.ReadFile(s.Path() + ".bak")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(s.Path(), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Put(Session{Name: "s3", Token: logx.NewSecret("t")}); !errors.Is(err, ErrCorrupt) {
+		t.Fatalf("Put after {} overwrite: expected ErrCorrupt, got %v", err)
+	}
+	if _, err := s.List(); !errors.Is(err, ErrCorrupt) {
+		t.Fatalf("List after {} overwrite: expected ErrCorrupt, got %v", err)
+	}
+	bakAfter, err := os.ReadFile(s.Path() + ".bak")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(bakAfter) != string(bakBefore) {
+		t.Fatalf(".bak was clobbered by the {} main file:\nbefore: %s\nafter:  %s", bakBefore, bakAfter)
+	}
+	mainAfter, err := os.ReadFile(s.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(mainAfter) != "{}" {
+		t.Fatalf("main file after failed Put = %q; want untouched {}", mainAfter)
+	}
 }
 
 // Settings counterpart: a Save over a truncated settings file must not copy

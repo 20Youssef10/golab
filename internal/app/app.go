@@ -181,15 +181,25 @@ func New(ctx context.Context, cfg Config) (*Deps, error) {
 	// file across accounts while settings/history/tokens stay isolated —
 	// a composite nobody configured deliberately. Refuse it loudly; the
 	// default account may still use an explicit override.
+	// P3-4 (whitespace): one trimmed emptiness test for the env override,
+	// shared by the refusal and the derivation below. Previously the
+	// refusal trimmed but the derivation compared the raw value, so a
+	// whitespace-only COLAB_SESSIONS_FILE slipped between them:
+	// sessionsPath stayed empty and state.NewStore("") resolved through
+	// platform.SessionsPath (which trims) to the DEFAULT account's file —
+	// silently shared, the exact composite the refusal exists to prevent.
+	// Trimmed-empty now means "no override" in both branches, so a named
+	// account derives its own store below.
+	sessionsEnvEmpty := strings.TrimSpace(os.Getenv("COLAB_SESSIONS_FILE")) == ""
 	if requested != account.DefaultName &&
-		(cfg.SessionsFile != "" || strings.TrimSpace(os.Getenv("COLAB_SESSIONS_FILE")) != "") {
+		(cfg.SessionsFile != "" || !sessionsEnvEmpty) {
 		return nil, fmt.Errorf("app: a sessions file override (--config / COLAB_SESSIONS_FILE) cannot be combined with named account %q: it would share one sessions file across accounts. Unset the override, or use --account %s", requested, account.DefaultName)
 	}
 
 	// The default account keeps sessions.json (and any --config override).
 	// Named accounts get their own derived store in the same config dir.
 	sessionsPath := cfg.SessionsFile
-	if sessionsPath == "" && os.Getenv("COLAB_SESSIONS_FILE") == "" && requested != account.DefaultName {
+	if sessionsPath == "" && sessionsEnvEmpty && requested != account.DefaultName {
 		sessionsPath = filepath.Join(cfgDir, account.SessionsFileName(requested))
 	}
 	store, err := state.NewStore(sessionsPath)
@@ -345,18 +355,38 @@ func resolveEffectiveAuth(cfg Config, profile *account.Profile, override auth.Au
 	return provider, scopeMode
 }
 
+// logProfileLookupError records a non-NotFound profile-lookup failure at
+// Debug before the caller falls back to invocation-global auth values
+// (P3-12). ErrNotFound (account.ErrNotFound) is the ordinary "no such
+// profile" case and stays silent; corruption or schema errors are logged
+// so the silent downgrade is diagnosable, while the fallback itself is
+// unchanged (no signature or resolution-semantics change).
+func logProfileLookupError(logger *slog.Logger, name string, err error) {
+	if errors.Is(err, account.ErrNotFound) {
+		return
+	}
+	if logger == nil {
+		logger = logx.Logger()
+	}
+	logger.Debug("app: account profile lookup failed; falling back to invocation-global auth values",
+		"account", name, "error", logx.Redact(err.Error()))
+}
+
 // profileFor returns the stored profile for name from this Deps' registry,
 // or nil when no registry is available or the profile cannot be read. It is
 // a best-effort lookup for resolution: a missing profile simply falls back
-// to the invocation-global values.
+// to the invocation-global values. Non-NotFound registry errors are logged
+// at Debug first (logProfileLookupError).
 func (d *Deps) profileFor(name string) *account.Profile {
 	if d == nil || strings.TrimSpace(name) == "" {
 		return nil
 	}
 	if d.Accounts != nil {
-		if p, err := d.Accounts.Get(name); err == nil {
+		p, err := d.Accounts.Get(name)
+		if err == nil {
 			return &p
 		}
+		logProfileLookupError(d.Log, name, err)
 		return nil
 	}
 	if d.ConfigDir != "" {
@@ -367,14 +397,18 @@ func (d *Deps) profileFor(name string) *account.Profile {
 
 // profileForInDir reads name's profile from the registry file in dir. The
 // factory passes its configDir argument explicitly because injected Deps
-// may carry neither a registry nor a ConfigDir.
+// may carry neither a registry nor a ConfigDir. Non-NotFound registry
+// errors are logged at Debug before the silent global fallback
+// (logProfileLookupError).
 func profileForInDir(dir, name string) *account.Profile {
 	reg, err := account.New(filepath.Join(dir, account.FileName))
 	if err != nil {
+		logProfileLookupError(nil, name, err)
 		return nil
 	}
 	p, err := reg.Get(name)
 	if err != nil {
+		logProfileLookupError(nil, name, err)
 		return nil
 	}
 	return &p

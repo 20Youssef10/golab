@@ -36,6 +36,13 @@ func urlCommand() *cobra.Command {
 			if err := validateSessionName(name); err != nil {
 				return err
 			}
+			// Validate --host before any session work or interpolation: the
+			// value lands verbatim in a browser-opened URL (twice), so a
+			// crafted scheme/path/query/userinfo must never reach it.
+			hostClean, err := validateURLHost(host)
+			if err != nil {
+				return err
+			}
 			resolved, err := resolveSessionName(cmd.Context(), d, name)
 			if err != nil {
 				return sessionErr(name, err)
@@ -44,7 +51,6 @@ func urlCommand() *cobra.Command {
 			if err != nil {
 				return sessionErr(resolved, err)
 			}
-			hostClean := strings.TrimRight(host, "/")
 			backendPath := "/tun/m/" + s.Endpoint
 			connect := fmt.Sprintf("%s/notebooks/empty.ipynb?dbu=%s#datalabBackendUrl=%s%s",
 				hostClean, url.QueryEscape(backendPath), hostClean, backendPath)
@@ -59,6 +65,100 @@ func urlCommand() *cobra.Command {
 	cmd.Flags().StringVar(&host, "host", defaultFrontendHost, "Colab frontend origin")
 	cmd.Flags().BoolVar(&open, "open", false, "Also open the URL in a browser")
 	return cmd
+}
+
+// validateURLHost validates a user-supplied --host value before it is
+// interpolated into the browser-opened connect URL. Accepted shapes: a
+// bare hostname[:port], optionally prefixed with the exact frontend
+// scheme "https://" (the compiled-in default and the documented custom
+// origin form both carry it) and optionally followed only by slashes,
+// which are trimmed. Everything else is a usage error: another scheme
+// ("://" anywhere else), a path, query or fragment, userinfo ("@"),
+// whitespace/control characters, or malformed hostname labels/port.
+// Hostname labels are alphanumerics and hyphens (no leading/trailing
+// hyphen); the port, when present, is numeric and in range. The returned
+// value is the normalized origin to interpolate (scheme preserved when
+// supplied, trailing slashes trimmed).
+func validateURLHost(host string) (string, error) {
+	invalid := func() (string, error) {
+		return "", usagef("[colab] Invalid --host %q: want a bare hostname[:port] or https://hostname[:port].", host)
+	}
+	if host == "" {
+		return invalid()
+	}
+	for i := 0; i < len(host); i++ {
+		if host[i] <= ' ' || host[i] == 0x7f {
+			return invalid()
+		}
+	}
+	prefix := ""
+	rest := host
+	if strings.HasPrefix(rest, "https://") {
+		prefix = "https://"
+		rest = strings.TrimPrefix(rest, prefix)
+	}
+	if strings.Contains(rest, "://") {
+		return invalid()
+	}
+	rest = strings.TrimRight(rest, "/")
+	if rest == "" || strings.ContainsAny(rest, "/\\?#@") {
+		return invalid()
+	}
+	hostPart := rest
+	if i := strings.LastIndexByte(rest, ':'); i >= 0 {
+		// At most one colon, introducing a numeric in-range port. (A
+		// second colon would leave one inside the hostname part, whose
+		// label charset then rejects it.)
+		hostPart = rest[:i]
+		port := rest[i+1:]
+		if port == "" || !validPort(port) {
+			return invalid()
+		}
+	}
+	if !validHostname(hostPart) {
+		return invalid()
+	}
+	return prefix + rest, nil
+}
+
+// validPort reports whether port is a decimal TCP port in [1, 65535].
+func validPort(port string) bool {
+	n := 0
+	for i := 0; i < len(port); i++ {
+		c := port[i]
+		if c < '0' || c > '9' {
+			return false
+		}
+		n = n*10 + int(c-'0')
+		if n > 65535 {
+			return false
+		}
+	}
+	return n >= 1
+}
+
+// validHostname reports whether host is dot-separated labels of
+// alphanumerics and hyphens, each 1-63 bytes, neither starting nor ending
+// with a hyphen, at most 253 bytes overall.
+func validHostname(host string) bool {
+	if host == "" || len(host) > 253 {
+		return false
+	}
+	for _, label := range strings.Split(host, ".") {
+		if label == "" || len(label) > 63 {
+			return false
+		}
+		if label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for i := 0; i < len(label); i++ {
+			c := label[i]
+			if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '-' {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func logCommand() *cobra.Command {

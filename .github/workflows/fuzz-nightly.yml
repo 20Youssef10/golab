@@ -1,0 +1,50 @@
+name: fuzz-nightly
+
+# Nightly long-run fuzzing (item K, requester re-prioritisation 2026-12-10).
+# This reverses the earlier documented decision that the 10s smokes in
+# ci.yml / `make fuzz` were the entire fuzz gate ("no nightly long-run
+# workflow" — see the Makefile fuzz comment): the smokes still run on
+# every PR in ci.yml, and this workflow adds one scheduled hour per fuzz
+# target (runtime/render/repl) so deeper corpus exploration happens
+# without slowing the PR gate.
+#
+# Failure visibility: a scheduled failure surfaces in this workflow's run
+# list the next day; `workflow_dispatch` starts an ad-hoc run at any time
+# (e.g. to re-run after a fix or to fuzz a suspect change for an hour).
+# The three targets run SEQUENTIALLY in one job (60m each = 180m plus
+# setup), inside GitHub's 360-minute job cap with timeout-minutes: 240.
+# A fuzz failure writes its failing input under
+# testdata/fuzz/<package>/<func>/ in the workspace; the run log name and
+# `go test` output identify the target. No secrets are used and the job
+# needs no write permission.
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz-nightly
+  cancel-in-progress: false
+
+env:
+  CGO_ENABLED: "0"
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Fuzz runtime frame decoder (1h)
+        run: go test ./internal/runtime -run='^$' -fuzz=FuzzDecodeFrame -fuzztime=60m
+      - name: Fuzz render sanitizer (1h)
+        run: go test ./internal/render -run='^$' -fuzz=FuzzSanitize -fuzztime=60m
+      - name: Fuzz repl sanitizer (1h)
+        run: go test ./internal/repl -run='^$' -fuzz=FuzzSanitize -fuzztime=60m

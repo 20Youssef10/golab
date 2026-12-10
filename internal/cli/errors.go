@@ -135,6 +135,14 @@ func mapError(err error) error {
 	}
 	var ee *exitError
 	if errors.As(err, &ee) {
+		// N-03: direct exitf/usagef sites bypass the generic case's
+		// redaction via this passthrough. Redact the message here — the
+		// single choke point every command error reaches — preserving
+		// code and cause. Sites that pre-redact are unaffected (Redact is
+		// idempotent on already-redacted text).
+		if ee.Msg != "" {
+			return &exitError{Code: ee.Code, Msg: logx.Redact(ee.Msg), Cause: ee.Cause}
+		}
 		return ee
 	}
 	var missing *sessionNotFoundError

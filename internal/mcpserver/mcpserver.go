@@ -374,6 +374,26 @@ func isLoopbackAddr(addr string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
+// httpBindWarning returns the startup warning for an HTTP bind, or ""
+// when no warning applies (item E). Two cases warn: a tokenless bind on
+// any address (rely on loopback/SDK checks or an authenticating proxy),
+// and ANY non-loopback bind — including token-authenticated ones, which
+// previously warned only when the token was empty. A token over plaintext
+// HTTP on a LAN address can be sniffed in transit, token or not, so the
+// operator must be told to put a TLS-terminating proxy in front. The
+// token-required refusal for non-loopback binds is unchanged (callers
+// reach this helper only after it). Factored out of Serve so the decision
+// is unit-testable without capturing the process-wide slog logger.
+func httpBindWarning(addr, authToken string) string {
+	if authToken == "" {
+		return "golab-mcp: HTTP transport has no auth token; keep it on loopback or put it behind an authenticating reverse proxy"
+	}
+	if !isLoopbackAddr(addr) {
+		return "golab-mcp: serving over plaintext HTTP on a non-loopback address; the auth token can be sniffed in transit — put the server behind a TLS-terminating proxy"
+	}
+	return ""
+}
+
 // Serve runs the server over stdio or streamable HTTP until ctx is cancelled.
 // In stdio mode nothing but SDK JSON-RPC is written to stdout; logx must be
 // configured by the caller with a stderr sink (see cmd/golab-mcp).
@@ -401,8 +421,8 @@ func Serve(ctx context.Context, cfg Config, transport, addr string) error {
 		if !isLoopbackAddr(addr) && cfg.AuthToken == "" {
 			return fmt.Errorf("refusing to bind %q without authentication: set GOLAB_MCP_AUTH_TOKEN for a non-loopback MCP listener", addr)
 		}
-		if cfg.AuthToken == "" {
-			logx.Logger().Warn("golab-mcp: HTTP transport has no auth token; keep it on loopback or put it behind an authenticating reverse proxy", "addr", addr)
+		if msg := httpBindWarning(addr, cfg.AuthToken); msg != "" {
+			logx.Logger().Warn(msg, "addr", addr)
 		}
 		srv := &http.Server{
 			Addr:              addr,

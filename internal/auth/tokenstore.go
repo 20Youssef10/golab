@@ -63,13 +63,46 @@ func withStringTimeout(timeout time.Duration, fn func() (string, error)) (string
 	}
 }
 
-func withErrorTimeout(timeout time.Duration, fn func() error) error {
+// withKeyringWriteTimeout bounds a blocking keyring write (Set/Delete)
+// and serialises it against every other keyring write on this store
+// (P3-6). go-keyring accepts no context, so the call runs on a goroutine
+// that cannot be cancelled once started; a timed-out write therefore
+// still lands eventually. To stop that late write resurrecting a
+// superseded or deleted credential, ownership of writeMu transfers to
+// the goroutine on timeout: the caller returns errKeyringTimeout (and
+// Save/Delete fall back to the file tier), but the mutex stays held
+// until fn actually returns, so a subsequent Save/Delete blocks at its
+// own withKeyringWriteTimeout until the late write settles and the
+// operations land in initiation order. Exactly one unlock happens — by
+// the caller when fn completes inside the timeout, otherwise by the
+// goroutine when fn settles — guarded by unlockOnce. A permanently
+// wedged keyring therefore blocks later writes for the process lifetime;
+// that is deliberate (the first write's file fallback has already
+// landed), and single-shot CLI processes exit regardless.
+//
+// Lock ordering: writeMu is acquired here, before any keyring I/O, and
+// probeMu is never held while acquiring it. probe() and the probe-cache
+// helpers take probeMu only (released before any writeMu acquisition),
+// and Save/Delete take probeMu (clear) only before acquiring writeMu or
+// after this call returns — so the order is writeMu -> probeMu at most
+// and never inverted. Load's keyring read (withStringTimeout) is not
+// serialised: reads cannot resurrect anything, and the probe-cache
+// invalidation in Save/Delete keeps them honest.
+func (s *tieredStore) withKeyringWriteTimeout(fn func() error) error {
+	s.writeMu.Lock()
+	var unlockOnce sync.Once
+	unlock := func() { unlockOnce.Do(func() { s.writeMu.Unlock() }) }
 	ch := make(chan error, 1)
-	go func() { ch <- fn() }()
-	t := time.NewTimer(timeout)
+	go func() {
+		err := fn()
+		ch <- err // buffered: never blocks, even after a timeout return
+		unlock()  // goroutine owns the unlock when the write settles late
+	}()
+	t := time.NewTimer(s.timeout)
 	defer t.Stop()
 	select {
 	case err := <-ch:
+		unlock()
 		return err
 	case <-t.C:
 		return errKeyringTimeout
@@ -100,6 +133,13 @@ type tieredStore struct {
 	probeMu    sync.Mutex
 	probeData  []byte
 	noticeOnce sync.Once
+	// writeMu serialises keyring writes (Set/Delete) across Save, Delete
+	// and ClearToken. It is held by withKeyringWriteTimeout; on a timeout
+	// the abandoned goroutine keeps holding it until its write settles, so
+	// contradicting operations initiated meanwhile block and then land in
+	// order (P3-6). Lock order: writeMu before probeMu, never inverted;
+	// probe() takes probeMu only. See withKeyringWriteTimeout.
+	writeMu sync.Mutex
 }
 
 // takeProbeData returns and clears the probe-cached bytes.
@@ -195,7 +235,7 @@ func (s *tieredStore) Load() ([]byte, error) {
 func (s *tieredStore) Save(data []byte) error {
 	s.probe()
 	if s.available {
-		err := withErrorTimeout(s.timeout, func() error {
+		err := s.withKeyringWriteTimeout(func() error {
 			return s.kr.Set(KeyringService, s.keyringUser(), string(data))
 		})
 		if err == nil {
@@ -220,7 +260,7 @@ func (s *tieredStore) Delete() error {
 	s.clearProbeData()
 	var firstErr error
 	if s.available {
-		firstErr = withErrorTimeout(s.timeout, func() error {
+		firstErr = s.withKeyringWriteTimeout(func() error {
 			return s.kr.Delete(KeyringService, s.keyringUser())
 		})
 		if errors.Is(firstErr, keyring.ErrNotFound) {

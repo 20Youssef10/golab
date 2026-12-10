@@ -5,7 +5,9 @@ package app
 // building the session store, without moving or rewriting legacy files.
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +15,7 @@ import (
 
 	"github.com/20Youssef10/golab/internal/account"
 	"github.com/20Youssef10/golab/internal/auth"
+	"github.com/20Youssef10/golab/internal/logx"
 	"github.com/20Youssef10/golab/internal/state"
 )
 
@@ -278,6 +281,42 @@ func TestAppNewRefusesSessionsOverrideForNamedAccount(t *testing.T) {
 	}
 }
 
+// P3-4 (whitespace): a whitespace-only COLAB_SESSIONS_FILE is no override
+// (one trimmed emptiness test shared by the refusal and the derivation).
+// Before the fix it slipped between the trimmed refusal test and the raw
+// derivation test, so a named account silently landed on the default
+// account's sessions file. It must now derive the named account's own
+// store. (The scan's fix direction — "one trimmed emptiness test for both
+// branches" — makes whitespace equivalent to unset; it does not make it a
+// refused override. The store-path assertion pins exactly that.)
+func TestAppNewWhitespaceSessionsEnvExtractsNamedStore(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("GOLAB_ACCOUNT", "")
+	reg, err := account.New(filepath.Join(dir, account.FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reg.Ensure(); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.Add(account.Profile{Name: "alice"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.SetActive("alice"); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("COLAB_SESSIONS_FILE", "   ")
+	d, err := New(context.Background(), Config{ConfigDir: dir})
+	if err != nil {
+		t.Fatalf("whitespace COLAB_SESSIONS_FILE with a named account refused: %v; want it treated as no override", err)
+	}
+	want := filepath.Join(dir, account.SessionsFileName("alice"))
+	if got := d.Store.Path(); got != want {
+		t.Fatalf("named-account store path = %q, want derived %q (whitespace env must not fall through to the default account's sessions.json)", got, want)
+	}
+}
+
 func TestAppNewUnknownAccountAborts(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("COLAB_CONFIG_DIR", dir)
@@ -384,5 +423,50 @@ func TestCurrentAccountNameAndEffectiveResolutionBranches(t *testing.T) {
 	}
 	if got := bare.EffectiveScopeMode("alice"); got != auth.ScopeModeMinimal {
 		t.Fatalf("stored profile scopes = %q, want minimal", got)
+	}
+}
+
+// P3-12: a corrupt registry must be visible, not silently swallowed —
+// profileFor logs non-NotFound lookup errors at Debug before falling back
+// to invocation-global values, while ErrNotFound (no such profile) stays
+// silent. The fallback result itself is unchanged (nil profile).
+func TestProfileForLogsCorruptRegistryButNotMissingProfile(t *testing.T) {
+	dir := t.TempDir()
+	goodReg, err := account.New(filepath.Join(dir, account.FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := goodReg.Ensure(); err != nil {
+		t.Fatal(err)
+	}
+
+	var logs bytes.Buffer
+	logger := slog.New(logx.NewHandler(&logs, true))
+
+	// Missing profile: silent fallback, no log line.
+	missing := &Deps{Accounts: goodReg, Log: logger}
+	if p := missing.profileFor("ghost"); p != nil {
+		t.Fatalf("missing profile = %+v, want nil fallback", p)
+	}
+	if logs.Len() != 0 {
+		t.Fatalf("missing profile logged %q; want silence for ErrNotFound", logs.String())
+	}
+
+	// Corrupt registry: still nil fallback, but the failure is logged.
+	badPath := filepath.Join(t.TempDir(), account.FileName)
+	if err := os.WriteFile(badPath, []byte("not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	badReg, err := account.New(badPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	corrupt := &Deps{Accounts: badReg, Log: logger}
+	if p := corrupt.profileFor("alice"); p != nil {
+		t.Fatalf("corrupt-registry profile = %+v, want nil fallback", p)
+	}
+	out := logs.String()
+	if !strings.Contains(out, "profile lookup failed") || !strings.Contains(out, "alice") {
+		t.Fatalf("corrupt registry produced no Debug log: %q", out)
 	}
 }

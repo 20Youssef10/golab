@@ -50,7 +50,9 @@ func NewAt(dir, name string) (*Logger, error) {
 	}
 	for _, entry := range entries {
 		if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".jsonl") {
-			_ = platform.MakePrivate(filepath.Join(dir, entry.Name()))
+			if err := platform.MakePrivate(filepath.Join(dir, entry.Name())); err != nil {
+				return nil, fmt.Errorf("history: make private %s: %w", entry.Name(), err)
+			}
 		}
 	}
 	return &Logger{dir: dir, name: name, path: filepath.Join(dir, name+".jsonl")}, nil

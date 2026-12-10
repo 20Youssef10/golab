@@ -18,9 +18,15 @@ die() {
   exit 1
 }
 
-# 1. TLS verification disabled — never acceptable, in any file type.
+# 1. TLS verification disabled — never acceptable, in any file type. Both
+# the YAML/JSON colon form and the assignment (=) form are gated: Go struct
+# literals in documentation and YAML-shaped fixtures use the colon, while
+# ordinary Go assignments and shell/config snippets use `= true`.
 if grep -RInE "${EX[@]}" 'InsecureSkipVerify[[:space:]]*:[[:space:]]*true' .; then
   die "InsecureSkipVerify enabled"
+fi
+if grep -RInE "${EX[@]}" 'InsecureSkipVerify[[:space:]]*=[[:space:]]*true' .; then
+  die "InsecureSkipVerify enabled (assignment form)"
 fi
 
 # 2. Quoted bearer / runtime-proxy token literals.

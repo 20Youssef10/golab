@@ -51,6 +51,16 @@ func (r *Runner) RunWithKey(ctx context.Context, prefetched *KeyMaterial) (int, 
 }
 
 func (r *Runner) run(ctx context.Context, prefetched *KeyMaterial) (int, error) {
+	// P3-9: re-arm the terminal-restore gate for this run. Without this a
+	// sequentially reused Runner's second interactive session would have
+	// its restore fired immediately by set() (the gate was spent by the
+	// first run), restoring the terminal at session start. reset joins
+	// any still-in-flight restore from a previous run first. A fresh
+	// Runner per command remains the norm (see the proxy-abandon contract
+	// on Run); the residual root-watcher os.Exit(130) race documented
+	// below is unchanged.
+	r.terminalRestore.reset()
+
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 

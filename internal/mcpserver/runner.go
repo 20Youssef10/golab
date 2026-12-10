@@ -85,6 +85,27 @@ func (r *Runner) resolve() (string, error) {
 	return path, nil
 }
 
+// subprocessEnv returns this process's environment for the golab child
+// process (item F): everything passes through — the child needs the usual
+// auth/config variables — except GOLAB_MCP_AUTH_TOKEN, the MCP server's
+// OWN bearer token. The child is the plain golab CLI; it has no use for
+// the MCP transport credential, and handing it over would let any
+// env-echoing behaviour in the child (or a substituted binary) disclose
+// the token that protects this server. Key matching is case-insensitive
+// so the scrub also holds on Windows, where env keys fold case.
+func subprocessEnv() []string {
+	env := os.Environ()
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		key, _, _ := strings.Cut(kv, "=")
+		if strings.EqualFold(key, "GOLAB_MCP_AUTH_TOKEN") {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return out
+}
+
 func (r *Runner) buildCmd(ctx context.Context, bin string, inv invocation, outputFormat string) *exec.Cmd {
 	argv := make([]string, 0, 2+len(inv.flags)+len(inv.positional)+2)
 	argv = append(argv, "--output", outputFormat, inv.command)
@@ -94,7 +115,7 @@ func (r *Runner) buildCmd(ctx context.Context, bin string, inv invocation, outpu
 		argv = append(argv, inv.positional...)
 	}
 	cmd := exec.CommandContext(ctx, bin, argv...)
-	cmd.Env = os.Environ() // pass auth/credentials through; never dump them
+	cmd.Env = subprocessEnv() // pass auth/credentials through; never dump them
 	if inv.stdin != "" {
 		cmd.Stdin = strings.NewReader(inv.stdin)
 	}

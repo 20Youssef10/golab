@@ -37,8 +37,9 @@ func NewCompatCommand() *cobra.Command {
 	var asJSON bool
 	var snapshotPath string
 	report := &cobra.Command{
-		Use:   "report",
-		Short: "Report added/missing commands and flags against a snapshot",
+		Use:         "report",
+		Annotations: map[string]string{shared.NoTTLEnforcementAnnotation: "true"},
+		Short:       "Report added/missing commands and flags against a snapshot",
 		Long: "Report deltas against the embedded self-snapshot, or against an explicit " +
 			"--snapshot FILE (e.g. one produced by `compat refresh --out FILE`). " +
 			"A snapshot is never live upstream truth.",
@@ -95,8 +96,9 @@ func NewCompatCommand() *cobra.Command {
 	var out string
 	var ref string
 	refresh := &cobra.Command{
-		Use:   "refresh",
-		Short: "Fetch the official upstream CLI surface into a provenance-tagged snapshot",
+		Use:         "refresh",
+		Annotations: map[string]string{shared.NoTTLEnforcementAnnotation: "true"},
+		Short:       "Fetch the official upstream CLI surface into a provenance-tagged snapshot",
 		Long: "Fetch the upstream Typer CLI source from the official GitHub raw host at a pinned " +
 			"ref and write a conservatively parsed, provenance-tagged snapshot. " +
 			"Dry-run by default: nothing is written unless --out is given. " +

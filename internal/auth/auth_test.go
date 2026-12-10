@@ -45,9 +45,14 @@ type memKeyring struct {
 	setErr   error
 	delErr   error
 	blockGet chan struct{}
-	gets     int
-	sets     int
-	dels     int
+	// blockSet, when non-nil, parks Set until the channel is closed
+	// (P3-6 late-write tests). setEntered, when non-nil, receives a
+	// non-blocking signal each time Set is entered.
+	blockSet   chan struct{}
+	setEntered chan struct{}
+	gets       int
+	sets       int
+	dels       int
 }
 
 func (m *memKeyring) Get(service, user string) (string, error) {
@@ -72,11 +77,25 @@ func (m *memKeyring) Get(service, user string) (string, error) {
 
 func (m *memKeyring) Set(service, user, value string) error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	m.sets++
-	if m.setErr != nil {
-		return m.setErr
+	setErr := m.setErr
+	block := m.blockSet
+	entered := m.setEntered
+	m.mu.Unlock()
+	if entered != nil {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
 	}
+	if setErr != nil {
+		return setErr
+	}
+	if block != nil {
+		<-block // wedged keyring: the write lands late, when released (P3-6)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if m.data == nil {
 		m.data = make(map[string]string)
 	}

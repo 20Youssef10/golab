@@ -18,8 +18,11 @@ losing sessions. This is a community port, not a Google product. “Google” an
 - **Real cross-platform support.** First-class Windows (console handling,
   in-place self-update) and Termux (DNS/CA shim) alongside Linux and macOS —
   upstream officially supports only Linux and macOS.
-- **Signed updates, not PyPI.** Releases are checked against published
-  checksums, a cosign keyless signature and a signed SBOM before installation.
+- **Signed updates, not PyPI.** `golab update --install` checks published
+  checksums, a cosign keyless signature and a signed SBOM before replacing
+  the binary; the `install.sh`/`install.ps1` scripts verify the checksum
+  and signature (SBOM attestation verification is via `golab update` or
+  manual cosign — see Install).
 - **Safe to pipe.** Program output goes to stdout; every `[colab] …` status line
   goes to stderr. `golab exec < code.py`, `golab ssh -- CMD` and
   `--output json|ndjson` produce clean, byte-exact streams.
@@ -83,7 +86,10 @@ Windows, the archive contains `golab.exe`). The MCP server is the
 `golab mcp` subcommand of that same binary (a copy named `golab-mcp` still
 dispatches to it). Every release archive also carries both Agent Skills;
 `install.sh` / `install.ps1` install the binary and, unless opted out, the
-skills (`--no-skills` / `-NoSkills`, `--skills-dir` / `-SkillsDir`). A
+skills (`--no-skills` / `-NoSkills`, `--skills-dir` / `-SkillsDir`). The
+install scripts verify the download's SHA-256 checksum and cosign
+signature before installing; verifying the signed SBOM attestation is
+done by `golab update --install` (or manually with cosign). A
 distroless image is published at `ghcr.io/20youssef10/golab`.
 
 To verify a release manually, see
@@ -178,9 +184,11 @@ session file with `--config` / `COLAB_SESSIONS_FILE`. Temporary files prefer
 files are 0600, symlink/FIFO/TOCTOU-refusing, keyring-first with a file
 fallback, and written with temp + fsync + rename + parent-dir fsync. SSH uses
 per-runtime TOFU host-key pinning (`--accept-host-key` strengthens verification,
-it never bypasses it). Every release is verified by SHA-256 → cosign keyless
-(Fulcio + Rekor + SCT) → signed CycloneDX SBOM → strict extraction before
-install. Redaction is enforced by sentinel tests across runtime, contents,
+it never bypasses it). Self-update (`golab update --install`) verifies
+SHA-256 → cosign keyless (Fulcio + Rekor + SCT) → signed CycloneDX SBOM →
+strict extraction before replacing the binary; the install scripts
+verify checksum + signature and extract strictly, with SBOM attestation
+verification available via `golab update` or manual cosign. Redaction is enforced by sentinel tests across runtime, contents,
 colabapi, sshx, history and the MCP runner. Report issues privately through
 [GitHub Security Advisories](https://github.com/20Youssef10/golab/security/advisories/new);
 the full policy is [SECURITY.md](SECURITY.md).

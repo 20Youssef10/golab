@@ -325,6 +325,104 @@ func TestRestoreGateExactlyOnce(t *testing.T) {
 	}
 }
 
+// P3-9 regression: reset re-arms a spent gate so the same Runner value can
+// run again — the second cycle's set+restore fires its function once more
+// (restore count 2), instead of set() firing immediately against the
+// spent gate and restore() becoming a no-op.
+func TestRestoreGateResetRearms(t *testing.T) {
+	var gate restoreGate
+	var calls atomic.Int32
+	gate.set(func() { calls.Add(1) })
+	gate.restore()
+	gate.restore()
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("first-cycle restore calls = %d; want 1", got)
+	}
+
+	gate.reset()
+	gate.set(func() { calls.Add(1) })
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("second-cycle set() fired immediately (%d calls); want deferred until restore", got)
+	}
+	gate.restore()
+	gate.restore()
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("restore calls after reset+second cycle = %d; want 2 (once per cycle)", got)
+	}
+}
+
+// P3-9: a restore still in flight when reset is called is joined by reset
+// before the gate re-arms, and concurrent restore callers racing the
+// reset still observe exactly-once for the cycle they raced — the restore
+// function runs once, never concurrently across cycles.
+func TestRestoreGateResetJoinsInFlightRestore(t *testing.T) {
+	var gate restoreGate
+	var calls atomic.Int32
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	gate.set(func() {
+		calls.Add(1)
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		<-release // hold the restore in flight
+	})
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		gate.restore()
+	}()
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("restore function was never entered")
+	}
+
+	resetDone := make(chan struct{})
+	go func() {
+		defer close(resetDone)
+		gate.reset()
+	}()
+	// Concurrent restore callers race the reset: they must wait on the
+	// same finished channel and return without re-firing.
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			gate.restore()
+		}()
+	}
+	select {
+	case <-resetDone:
+		t.Fatal("reset returned while a restore was still in flight; want it to join the cycle")
+	case <-time.After(100 * time.Millisecond):
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("restore calls during reset race = %d; want exactly 1 for the cycle", got)
+	}
+
+	close(release)
+	select {
+	case <-resetDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("reset did not return after the in-flight restore finished")
+	}
+	wg.Wait()
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("restore calls = %d; want exactly 1 for the raced cycle", got)
+	}
+
+	// The re-armed gate fires once more for the next cycle.
+	gate.set(func() { calls.Add(1) })
+	gate.restore()
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("restore calls after reset cycle = %d; want 2 (once per cycle)", got)
+	}
+}
+
 func TestInstallTerminationSignalsStopIsIdempotent(t *testing.T) {
 	stop := InstallTerminationSignals(func(os.Signal) {})
 	stop()

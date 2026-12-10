@@ -437,6 +437,16 @@ var agentSignersCache struct {
 // internal seam for tests and future embedders: the CLI keeps the
 // process-lifetime default and does not call it. Safe to call when
 // nothing is cached and safe to call repeatedly.
+//
+// No-concurrent-close contract (P3-7): signers handed out by agentSigners
+// are copies of the cache slice, but the signer values themselves still
+// share the one cached agent connection. Callers must therefore not call
+// CloseAgentSigners while any holder may still sign — closing under a
+// live holder breaks its subsequent Sign calls — and holders must not
+// sign after a close. Quiesce all holders first (tests and embedders own
+// this lifecycle; the CLI never closes). The copy returned by
+// agentSigners protects the cache slice from caller mutation; it does
+// not make concurrent close safe.
 func CloseAgentSigners() {
 	agentSignersCache.mu.Lock()
 	closer := agentSignersCache.closer
@@ -463,21 +473,27 @@ func suppressAgentForTest() bool {
 
 func agentSigners() []ssh.Signer {
 	if agentSignersHook != nil {
-		return agentSignersHook()
+		return append([]ssh.Signer(nil), agentSignersHook()...)
 	}
 	if suppressAgentForTest() {
 		return nil
 	}
 	agentSignersCache.mu.Lock()
 	defer agentSignersCache.mu.Unlock()
+	// P3-7: hand out a copy of the slice, never the cache's own backing
+	// array — a caller mutating (sorting, nil-ing, appending into spare
+	// capacity) the returned slice must not corrupt the process-lifetime
+	// cache other holders see. The signer values still share the cached
+	// agent connection; see CloseAgentSigners for the no-concurrent-close
+	// contract that copy alone cannot provide.
 	if agentSignersCache.loaded {
-		return agentSignersCache.signers
+		return append([]ssh.Signer(nil), agentSignersCache.signers...)
 	}
 	signers, closer := dialAgentSigners()
 	agentSignersCache.signers = signers
 	agentSignersCache.closer = closer
 	agentSignersCache.loaded = true
-	return signers
+	return append([]ssh.Signer(nil), signers...)
 }
 
 // dialAgentSigners dials the system agent once and filters to supported

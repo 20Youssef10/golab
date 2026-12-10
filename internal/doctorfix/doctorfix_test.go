@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/gofrs/flock"
 )
 
 type recordFS struct {
@@ -187,6 +189,54 @@ func TestApplyRefusesLegacyWithoutGoTokenStore(t *testing.T) {
 		if strings.Contains(r[0], "token.json") {
 			t.Fatalf("legacy token renamed without proof of Go token store: %v", r)
 		}
+	}
+}
+
+// P3-1 regression: DefaultFS().TryLock must be time-bounded. Before the fix
+// it passed context.Background() to TryLockContext, whose duration argument
+// is only the retry interval, so a held lock blocked the probe until the
+// holder released (or forever). A real flock holder (a second open file
+// description in this process stands in for another process) must report
+// held=true promptly; an unheld lock must report held=false promptly.
+func TestDefaultFSTryLockIsBoundedWhenHeld(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "sessions.json.lock")
+
+	holder := flock.New(path)
+	ok, err := holder.TryLock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ok {
+		t.Fatal("test setup: could not acquire the holder lock")
+	}
+	defer func() { _ = holder.Unlock() }()
+
+	start := time.Now()
+	held, err := DefaultFS().TryLock(path)
+	if err != nil {
+		t.Fatalf("TryLock on held lock: %v", err)
+	}
+	if !held {
+		t.Fatal("TryLock on a held lock = false, want held=true")
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("TryLock on held lock took %v; want the bounded probe (~200ms), not a wait for release", elapsed)
+	}
+
+	if err := holder.Unlock(); err != nil {
+		t.Fatal(err)
+	}
+	start = time.Now()
+	held, err = DefaultFS().TryLock(path)
+	if err != nil {
+		t.Fatalf("TryLock on free lock: %v", err)
+	}
+	if held {
+		t.Fatal("TryLock on a free lock = true, want held=false")
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("TryLock on free lock took %v; want prompt acquisition", elapsed)
 	}
 }
 

@@ -298,7 +298,11 @@ func clientErrorEname(err error) string {
 		name = name[i+1:]
 	}
 	name = strings.TrimPrefix(name, "*")
-	if name == "" || name == "errorString" || name == "exitError" {
+	// P3-5: the carrier type moved to the shared leaf (exitError is an
+	// alias of shared.ExitError), so %T now yields "ExitError" rather than
+	// the pre-move "exitError". Both spellings are carrier types that must
+	// present as RuntimeError, never verbatim.
+	if name == "" || name == "errorString" || name == "exitError" || name == "ExitError" {
 		return "RuntimeError"
 	}
 	return name

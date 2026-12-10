@@ -670,8 +670,11 @@ legacy client requesting `2025-06-18`.
 
 **Packaging:** `.goreleaser.yaml` builds only `golab` and ships it plus the
 two Agent Skills in every signed archive. `install.sh` / `install.ps1`
-install the binary and the skills (skip with `--no-skills` / `-NoSkills`);
-the GHCR image carries the same binary (`golab mcp --help` smoke test).
+install the binary and the skills (skip with `--no-skills` / `-NoSkills`)
+after verifying the download's SHA-256 checksum and cosign signature;
+they do not verify the SBOM attestation — that check is performed by
+`golab update --install` (or manually with cosign). The GHCR image
+carries the same binary (`golab mcp --help` smoke test).
 `golab update --install` therefore upgrades the CLI and MCP server together.
 Tool behaviour is covered
 by fake-backed tests and argv-level regression tests; that is not a claim of

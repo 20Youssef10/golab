@@ -68,6 +68,15 @@ type conn struct {
 	colabHook  func(Request) bool
 	hookCh     chan hookTask
 	hookCancel context.CancelFunc
+	// hookAlive reports whether the single hook worker goroutine is still
+	// running (P3-2). It is set before the worker launches and cleared by
+	// the worker as it exits (Attach-context cancellation or connection
+	// close). readLoop consults it so a colab_request arriving after the
+	// worker died falls through to iopub instead of being queued for a
+	// worker that will never run it. It stays true while a hook call is in
+	// flight: hooks receive no context, so an in-flight hook cannot be
+	// interrupted and the worker only exits between tasks.
+	hookAlive atomic.Bool
 
 	activeMu sync.RWMutex
 	active   activeExec
@@ -135,6 +144,7 @@ func newConn(ctx context.Context, ws wsConn, logger *slog.Logger, observer ...fu
 	// still cancels it via hookCancel.
 	hookCtx, hookCancel := context.WithCancel(ctx)
 	c.hookCancel = hookCancel
+	c.hookAlive.Store(true)
 	go c.hookWorker(hookCtx)
 	for _, name := range []string{"shell", "iopub", "stdin", "control", "hb"} {
 		c.channels[name] = make(chan *Message, channelBuffer)
@@ -266,7 +276,14 @@ func (c *conn) readLoop(ctx context.Context, ws wsConn, lost chan struct{}) {
 			c.hookMu.RLock()
 			hook := c.colabHook
 			c.hookMu.RUnlock()
-			if hook != nil {
+			// P3-2: only intercept while the hook worker is alive. After
+			// the Attach context cancels (worker exits between tasks),
+			// intercepting would queue the request for a dead worker —
+			// dropped with a Warn while the kernel hangs waiting for a
+			// reply. Falling through delivers it to iopub, so the kernel
+			// stays usable and the request is handled (or surfaced) by
+			// the normal path.
+			if hook != nil && c.hookAlive.Load() {
 				req := requestFromMessage(msg)
 				// The hook may wait for a human: never run it on the reader
 				// goroutine and never fork one goroutine per frame. Hand it to
@@ -292,8 +309,13 @@ func (c *conn) readLoop(ctx context.Context, ws wsConn, lost chan struct{}) {
 // hookWorker drains colab_request hooks one at a time. The queue is bounded so
 // a flood cannot spawn unbounded goroutines, and the worker exits when the
 // connection closes so no hook outlives the socket. Cancellation is checked
-// before each task so requests queued before close are abandoned.
+// before each task so requests queued before close are abandoned. Exiting
+// clears hookAlive, after which readLoop stops intercepting colab_requests
+// and delivers them to iopub instead (P3-2). A hook already in flight is not
+// interrupted — hooks receive no context — so the worker exits only after
+// that call returns.
 func (c *conn) hookWorker(ctx context.Context) {
+	defer c.hookAlive.Store(false)
 	for {
 		select {
 		case <-ctx.Done():

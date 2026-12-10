@@ -110,7 +110,7 @@ func readRawSessions(p string) (map[string]json.RawMessage, error) {
 	if isEmptyOrNullState(b) {
 		// B-02: an existing but empty/null file is corrupt, never an empty
 		// store. Only a missing file (handled above) means empty.
-		return nil, fmt.Errorf("%w: %s: empty or null state file", ErrCorrupt, p)
+		return nil, fmt.Errorf("%w: %s: empty, null or {} state file", ErrCorrupt, p)
 	}
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(b, &raw); err != nil {
@@ -119,7 +119,7 @@ func readRawSessions(p string) (map[string]json.RawMessage, error) {
 	if raw == nil {
 		// Unreachable after the check above (`null` is the only input that
 		// decodes to a nil map), but abort rather than reset if it happens.
-		return nil, fmt.Errorf("%w: %s: empty or null state file", ErrCorrupt, p)
+		return nil, fmt.Errorf("%w: %s: empty, null or {} state file", ErrCorrupt, p)
 	}
 	return raw, nil
 }

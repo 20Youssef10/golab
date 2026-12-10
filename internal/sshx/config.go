@@ -88,7 +88,10 @@ type Runner struct {
 	// terminalRestore is the exactly-once gate for interactive raw-mode
 	// (and Windows VT) restoration, shared by runInteractive's defer and
 	// the second-signal escalation path (E1/P2-2). A value field: the
-	// zero value is ready, and a Runner is never copied after New.
+	// zero value is ready, and a Runner is never copied after New. It is
+	// re-armed (reset) at the start of every run, so sequential reuse of
+	// one Runner does not strand the gate spent (P3-9); concurrent runs
+	// on one Runner remain unsupported.
 	terminalRestore restoreGate
 }
 

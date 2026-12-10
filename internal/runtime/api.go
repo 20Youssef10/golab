@@ -209,6 +209,9 @@ func (r Request) DefaultReplyBody() map[string]any {
 
 // Runtime attaches kernels on a runtime proxy.
 type Runtime interface {
+	// Attach's ctx must outlive the returned Kernel's use: it parents the
+	// colab_request hook worker (see the Attach implementation for the
+	// full contract, including that in-flight hooks cannot be interrupted).
 	Attach(ctx context.Context, target Target, opts AttachOptions) (Kernel, error)
 }
 

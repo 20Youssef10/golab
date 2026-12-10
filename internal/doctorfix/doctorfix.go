@@ -61,7 +61,18 @@ func DefaultFS() FS {
 		Rename: platform.ReplaceAtomic,
 		TryLock: func(p string) (bool, error) {
 			lock := flock.New(p)
-			ok, err := lock.TryLockContext(context.Background(), 50*time.Millisecond)
+			// P3-1: bound the probe. TryLockContext's 50ms argument is the
+			// retry interval, not a timeout — it retries until the context
+			// is done — so a Background context would block until a live
+			// holder released (or forever). A 200ms deadline maps to
+			// "held": at probe time we cannot distinguish a held lock from
+			// one that frees a moment later, and skipping is the safe side.
+			ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+			defer cancel()
+			ok, err := lock.TryLockContext(ctx, 50*time.Millisecond)
+			if errors.Is(err, context.DeadlineExceeded) {
+				return true, nil // still held at the deadline: a live holder exists
+			}
 			if err != nil {
 				return false, err
 			}

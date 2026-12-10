@@ -483,3 +483,72 @@ func TestTTYRunWaitsForExecutionAfterContextCancel(t *testing.T) {
 		t.Fatal("Run did not return after execution finished")
 	}
 }
+
+// P3-8 regression: an execution that ignores its cancelled ctx past
+// execJoinTimeout is abandoned — Run returns (bounded) and logs the
+// abandonment to errOut instead of silently dropping the goroutine.
+func TestTTYRunLogsAndAbandonsExecutionAfterJoinTimeout(t *testing.T) {
+	t.Setenv("COLAB_TEST_TTY", "0")
+	t.Setenv("COLAB_TEST_STDIN_TTY", "0")
+	t.Setenv("COLAB_CONFIG_DIR", t.TempDir())
+
+	oldTimeout := execJoinTimeout
+	execJoinTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { execJoinTimeout = oldTimeout })
+
+	pipeR, pipeW := io.Pipe()
+	defer func() { _ = pipeW.Close(); _ = pipeR.Close() }()
+	out := &lockedBuffer{}
+	var errOut lockedBuffer
+	f, err := NewTTY(pipeR, out, &errOut)
+	if err != nil {
+		t.Fatalf("NewTTY: %v", err)
+	}
+	tf := f.(*ttyFrontend)
+	tf.rawEnabled = true // synthetic raw input; no real TTY involved
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	released := false
+	defer func() {
+		if !released {
+			close(release)
+		}
+	}()
+	k := &fakeKernel{fn: func(_ context.Context, _ string, _ ExecOptions) (Result, error) {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		<-release // ignore ctx entirely: forces the abandon path
+		return Result{}, nil
+	}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runErr := make(chan error, 1)
+	go func() { runErr <- f.Run(ctx, k) }()
+	if _, err := io.WriteString(pipeW, "x\r"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("kernel Execute was never entered")
+	}
+	cancel()
+	select {
+	case err := <-runErr:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Run error = %v, want context.Canceled", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Run did not return after execJoinTimeout; want bounded abandonment")
+	}
+	if !strings.Contains(errOut.String(), "abandoning it") {
+		t.Fatalf("stderr = %q, want an abandonment log line", errOut.String())
+	}
+	// Let the abandoned goroutine finish (buffered execDone send) so no
+	// goroutine outlives the suite.
+	released = true
+	close(release)
+	time.Sleep(100 * time.Millisecond)
+}

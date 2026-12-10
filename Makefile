@@ -2,15 +2,28 @@ GO ?= go
 GOLANGCI_LINT ?= golangci-lint
 export CGO_ENABLED=0
 
-.PHONY: all build test vet lint check cross cross-smoke coverage coverage-gate goleak-check fuzz golden redaction paths clean
+.PHONY: all build test vet lint check check-ci cross cross-smoke coverage coverage-gate goleak-check fuzz golden redaction paths clean
 
 all: check build
 
 build:
 	$(GO) build -trimpath -o golab ./cmd/golab
 
+# The race detector is unavailable on windows/arm64, so (mirroring CI's
+# windows-11-arm TEST_FLAGS in ci.yml) the test target drops -race there
+# when GOOS/GOARCH name that target. Everywhere else -race -count=1 stands.
+ifeq ($(GOOS),windows)
+ifeq ($(GOARCH),arm64)
+TEST_FLAGS ?= -count=1
+else
+TEST_FLAGS ?= -race -count=1
+endif
+else
+TEST_FLAGS ?= -race -count=1
+endif
+
 test:
-	$(GO) test -race -count=1 ./...
+	$(GO) test $(TEST_FLAGS) ./...
 
 vet:
 	$(GO) vet ./...
@@ -27,6 +40,17 @@ paths:
 	bash scripts/check-paths.sh
 
 check: vet test lint redaction paths
+
+# check-ci adds the remaining CHEAP CI gates (ci.yml quality-gates job) on
+# top of the fast PR gate: the goleak wiring check and the golden
+# regression net (golden rebuilds ./golab via its own build dependency).
+# Deliberately NOT here: coverage (make coverage re-runs the whole suite
+# under a profile, and the coverage gate is its own CI step) and fuzz
+# smokes (a separate CI step; long runs are the nightly workflow). Both
+# stay out of `make check` so it remains the fast every-PR gate; reach
+# for `make check-ci` when you want the closest local mirror of CI
+# without the slow reruns.
+check-ci: check goleak-check golden
 
 # Full cross matrix. Output lives in ./dist so it works on a clean CI runner
 # (P0-4); cross-smoke validates the artifacts and executes the host binary.
@@ -58,8 +82,9 @@ golden: build
 goleak-check:
 	bash scripts/goleak-check.sh
 
-# 10s fuzz smokes for all three targets. There is no nightly long-run
-# workflow; these smokes are the entire fuzz gate (also run by ci.yml).
+# 10s fuzz smokes for all three targets (also run by ci.yml). Long
+# one-hour-per-target runs live in .github/workflows/fuzz-nightly.yml
+# (scheduled daily), not in this fast gate.
 fuzz:
 	$(GO) test ./internal/runtime -run='^$$' -fuzz=FuzzDecodeFrame -fuzztime=10s
 	$(GO) test ./internal/render -run='^$$' -fuzz=FuzzSanitize -fuzztime=10s

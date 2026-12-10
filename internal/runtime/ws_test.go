@@ -174,3 +174,51 @@ func TestHookWorkerStopsOnParentContextCancel(t *testing.T) {
 		t.Fatalf("hook invoked %d times after parent cancel; want only the one already in flight", got)
 	}
 }
+
+// P3-2 regression: after the Attach context cancels and the hook worker
+// exits, the connection stays usable (the socket generation is not tied to
+// the parent ctx) and new colab_requests fall through to iopub instead of
+// being intercepted for a dead worker — previously they were queued and
+// silently dropped with a Warn, hanging hook-gated executions. The hook
+// must not be invoked for the fallthrough frame.
+func TestColabRequestFallsThroughToIopubAfterParentCancel(t *testing.T) {
+	ws := &fakeWS{events: make(chan wsEvent, 256), closed: make(chan struct{})}
+	parent, cancelParent := context.WithCancel(context.Background())
+	c := newConn(parent, ws, logx.Logger())
+	defer c.close()
+
+	var invoked atomic.Int64
+	c.setColabHook(func(Request) bool {
+		invoked.Add(1)
+		return true
+	})
+
+	cancelParent()
+	// Wait for the worker to observe the cancellation and exit (it checks
+	// ctx between tasks; no task is in flight here).
+	deadline := time.Now().Add(2 * time.Second)
+	for c.hookAlive.Load() && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if c.hookAlive.Load() {
+		t.Fatal("hook worker still alive after parent cancel")
+	}
+
+	ws.pushFrame(t, colabRequestFrame(t))
+	select {
+	case msg := <-c.ch("iopub"):
+		if msg.Header.MsgType != "colab_request" {
+			t.Fatalf("iopub msg_type = %q, want colab_request fallthrough", msg.Header.MsgType)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("colab_request did not fall through to iopub after hook worker exit")
+	}
+	if got := invoked.Load(); got != 0 {
+		t.Fatalf("hook invoked %d times after worker exit; want 0 (fallthrough, not interception)", got)
+	}
+	select {
+	case <-c.done:
+		t.Fatal("connection closed on parent cancel; want the kernel still usable")
+	default:
+	}
+}

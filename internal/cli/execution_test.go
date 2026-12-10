@@ -1111,6 +1111,19 @@ func TestExecJSONTimeoutRecord(t *testing.T) {
 	}
 }
 
+// P3-5 regression: the exit-error carrier moved to shared.ExitError in the
+// B-12 extraction, so %T yields "ExitError" (capital E) where the denylist
+// only had the pre-move unexported "exitError". A *ExitError reaching
+// cell-error rendering must still present as "RuntimeError", never verbatim.
+func TestClientErrorEnameMapsExitErrorToRuntimeError(t *testing.T) {
+	if got := clientErrorEname(exitf(1, "carrier failure")); got != "RuntimeError" {
+		t.Fatalf("clientErrorEname(*ExitError) = %q, want RuntimeError", got)
+	}
+	if got := clientErrorEname(errors.New("plain failure")); got != "RuntimeError" {
+		t.Fatalf("clientErrorEname(plain error) = %q, want RuntimeError", got)
+	}
+}
+
 // Ports upstream tests/test_exec_json.py::test_exec_json_lost_session_keeps_stdout_clean.
 func TestExecJSONLostSessionCleanStdout(t *testing.T) {
 	h := newHarness(t)

@@ -46,6 +46,16 @@ func New(cfg Config) (Runtime, error) {
 // Attach resolves the effective kernel id (creating a replacement when a
 // cached id is stale), dials the channels socket and returns a Kernel.
 // OnKernelStarted always receives the effective id (ADR-009.4).
+//
+// Context lifetime (P3-2): ctx parents the colab_request hook worker, so
+// it must outlive the returned Kernel's use — cancel it only after
+// Kernel.Close. Cancelling ctx mid-use stops the worker between tasks
+// (queued requests are abandoned); subsequent colab_requests then fall
+// through to iopub unintercepted rather than being handled by a hook, so
+// executions still proceed but hook-gated flows (drivemount consent,
+// authType replies) are no longer answered. Cancellation does not
+// interrupt a hook call already in flight: hooks receive no context, so a
+// hook blocked on a human runs until it returns.
 func (r *runtimeImpl) Attach(ctx context.Context, target Target, opts AttachOptions) (Kernel, error) {
 	if target.URL == "" {
 		return nil, errors.New("runtime target has no URL")

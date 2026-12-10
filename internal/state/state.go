@@ -314,7 +314,7 @@ func (s *SettingsStore) loadLocked() (Settings, error) {
 	if isEmptyOrNullState(b) {
 		// B-02: an existing but empty/null file is corrupt, never
 		// defaults. Only a missing file (handled above) means defaults.
-		return out, fmt.Errorf("%w: %s: empty or null settings file", ErrCorrupt, s.path)
+		return out, fmt.Errorf("%w: %s: empty, null or {} settings file", ErrCorrupt, s.path)
 	}
 	if err := json.Unmarshal(b, &out); err != nil {
 		return out, fmt.Errorf("%w: %s: %w", ErrCorrupt, s.path, err)
@@ -462,7 +462,7 @@ func readSessions(p string) (map[string]Session, error) {
 	if isEmptyOrNullState(b) {
 		// B-02: an existing but empty/null file is corrupt, never an empty
 		// store. Only a missing file (handled above) means empty.
-		return nil, fmt.Errorf("%w: %s: empty or null state file", ErrCorrupt, p)
+		return nil, fmt.Errorf("%w: %s: empty, null or {} state file", ErrCorrupt, p)
 	}
 	// tier6 hunk: decode the additive schema_version key without treating it
 	// as a session. The version type itself lives in schema.go.
@@ -476,14 +476,21 @@ func readSessions(p string) (map[string]Session, error) {
 	return file.Sessions, nil
 }
 
-// isEmptyOrNullState reports whether b carries no JSON value at all: zero
-// length, whitespace only, or the literal `null` (B-02). For an EXISTING
-// state file any of these is corruption (ErrCorrupt), never an empty store
-// or defaults — "a corrupt file aborts, never resets". A missing file is
-// handled by callers before this check and alone means empty/defaults.
+// isEmptyOrNullState reports whether b carries no usable state value:
+// zero length, whitespace only, the literal `null`, or the literal empty
+// object `{}` (B-02, extended by the v1.0.0 pre-release scan item B). For
+// an EXISTING state file any of these is corruption (ErrCorrupt), never
+// an empty store or defaults — "a corrupt file aborts, never resets". A
+// missing file is handled by callers before this check and alone means
+// empty/defaults. Neither sessions nor settings files are ever written
+// as `{}` by golab (the sessions file always carries its schema/sessions
+// keys; settings always marshal enable_update_check), matching the
+// known-hosts store, which has always rejected `{}` the same way;
+// extending this helper also extends refreshBackup's guard, so a `{}`
+// main file can no longer overwrite the last good .bak.
 func isEmptyOrNullState(b []byte) bool {
 	t := strings.TrimSpace(string(b))
-	return t == "" || t == "null"
+	return t == "" || t == "null" || t == "{}"
 }
 
 // syncParentDir flushes the directory entry created by os.Rename. Without it
@@ -500,8 +507,8 @@ func syncParentDir(dir string) error {
 
 // refreshBackup replaces bak with a copy of the file currently at p.
 //
-// Defence in depth (B-02): if p is missing, unreadable, empty or `null`, the
-// existing backup is left untouched — the good .bak must never be overwritten
+// Defence in depth (B-02): if p is missing, unreadable, empty, `null` or
+// `{}`, the existing backup is left untouched — the good .bak must never be overwritten
 // by a truncated file (e.g. on the SettingsStore.Save path, which writes
 // without reading first).
 //
@@ -524,13 +531,17 @@ func refreshBackup(p, bak string) {
 	_ = os.Remove(tmpBak)
 	if err := os.Link(p, tmpBak); err == nil {
 		if err := platform.ReplaceAtomic(tmpBak, bak); err == nil {
-			_ = platform.MakePrivate(bak)
+			if err := platform.MakePrivate(bak); err != nil {
+				logx.Logger().Debug("state: MakePrivate on backup failed", "error", err)
+			}
 			return
 		}
 		_ = os.Remove(tmpBak)
 	}
 	if err := platform.WriteFileAtomic(bak, data, 0o600); err == nil {
-		_ = platform.MakePrivate(bak)
+		if err := platform.MakePrivate(bak); err != nil {
+			logx.Logger().Debug("state: MakePrivate on backup failed", "error", err)
+		}
 	}
 }
 
@@ -576,7 +587,13 @@ func writeJSONWithDirSync(p string, v any, syncDir func(string) error) error {
 	if err := platform.ReplaceAtomic(tmp, p); err != nil {
 		return err
 	}
-	_ = platform.MakePrivate(p)
+	// Owner-only perms are part of the write contract (the file holds
+	// runtime tokens): surface a MakePrivate failure instead of silently
+	// leaving the state file at whatever mode the temp file inherited
+	// (security scan N-01).
+	if err := platform.MakePrivate(p); err != nil {
+		return err
+	}
 	// Best effort: the data file is already durable, and some filesystems
 	// (notably on Windows) refuse to fsync a directory handle. A failure here
 	// must not turn an otherwise successful write into an error.

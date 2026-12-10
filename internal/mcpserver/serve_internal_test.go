@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -104,6 +105,40 @@ func TestResolveAuthToken(t *testing.T) {
 	t.Setenv("GOLAB_MCP_AUTH_TOKEN", "")
 	if got := resolveAuthToken(); got != "" {
 		t.Errorf("no env: got %q, want empty", got)
+	}
+}
+
+// Item E: a token-authenticated non-loopback bind must still warn that the
+// token travels over plaintext HTTP (previously the warning fired only for
+// tokenless binds). Loopback with a token stays silent; tokenless binds
+// keep the original warning; the token-required refusal is unchanged
+// (covered by TestHTTPWildcardRefusal in mcpserver_test.go).
+func TestHTTPBindWarning(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		addr  string
+		token string
+		want  string // substring; "" means no warning
+	}{
+		{"token-set specific LAN address warns", "192.0.2.10:8080", "tok", "plaintext HTTP"},
+		{"token-set wildcard warns", "0.0.0.0:8080", "tok", "plaintext HTTP"},
+		{"token-set loopback silent", "127.0.0.1:8080", "tok", ""},
+		{"token-set localhost silent", "localhost:8080", "tok", ""},
+		{"tokenless loopback warns no-token", "127.0.0.1:8080", "", "no auth token"},
+		{"tokenless LAN warns no-token", "192.0.2.10:8080", "", "no auth token"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := httpBindWarning(tc.addr, tc.token)
+			if tc.want == "" {
+				if got != "" {
+					t.Fatalf("httpBindWarning(%q, token=%q) = %q; want no warning", tc.addr, tc.token, got)
+				}
+				return
+			}
+			if !strings.Contains(got, tc.want) {
+				t.Fatalf("httpBindWarning(%q, token=%q) = %q; want it to contain %q", tc.addr, tc.token, got, tc.want)
+			}
+		})
 	}
 }
 

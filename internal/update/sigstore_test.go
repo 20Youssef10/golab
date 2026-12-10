@@ -165,6 +165,28 @@ func TestVerifySignatureRejectsWrongWorkflow(t *testing.T) {
 	}
 }
 
+// Item C: the predicate allowlist is exact, not familial.
+func TestIsSBOMPredicateTypeExact(t *testing.T) {
+	for _, tc := range []struct {
+		predicate string
+		want      bool
+	}{
+		{"https://cyclonedx.org/schema/bom-1.5", true},
+		{"https://cyclonedx.org/schema/bom", true},
+		{"https://cyclonedx.org/schema/bom-1.6", false},
+		{"https://cyclonedx.org/schema/bom-1.5 ", false},
+		{"https://cyclonedx.org/schema/bom2", false},
+		{"https://spdx.dev/Document", false},
+		{"https://spdx.org/spdx", false},
+		{"https://slsa.dev/provenance/v1", false},
+		{"", false},
+	} {
+		if got := isSBOMPredicateType(tc.predicate); got != tc.want {
+			t.Errorf("isSBOMPredicateType(%q) = %v, want %v", tc.predicate, got, tc.want)
+		}
+	}
+}
+
 func TestVerifySBOM(t *testing.T) {
 	artifact := []byte("fake binary contents")
 
@@ -175,10 +197,31 @@ func TestVerifySBOM(t *testing.T) {
 		}
 	})
 
-	t.Run("valid spdx attestation", func(t *testing.T) {
-		bundle := makeSBOMBundle(t, artifact, sbomPredicateSPDX)
+	// Item C: predicate acceptance is now exact — CycloneDX bom-1.5 (what
+	// the pipeline emits since the v0.1.7 fix) plus the legacy unversioned
+	// bom. The former SPDX/family acceptance is gone; SPDX attestations
+	// and future bom-* versions now fail until pipeline and allowlist are
+	// updated together. This subtest previously asserted SPDX was valid.
+	t.Run("spdx attestation rejected", func(t *testing.T) {
+		bundle := makeSBOMBundle(t, artifact, "https://spdx.dev/Document")
+		err := verifySBOM(context.Background(), fakeConfig(nil), artifact, bundle)
+		if !errors.Is(err, ErrInvalidSignature) {
+			t.Fatalf("expected ErrInvalidSignature for SPDX predicate, got %v", err)
+		}
+	})
+
+	t.Run("legacy cyclonedx attestation accepted", func(t *testing.T) {
+		bundle := makeSBOMBundle(t, artifact, sbomPredicateCycloneDXLegacy)
 		if err := verifySBOM(context.Background(), fakeConfig(nil), artifact, bundle); err != nil {
-			t.Fatalf("valid SPDX attestation rejected: %v", err)
+			t.Fatalf("legacy unversioned CycloneDX attestation rejected: %v", err)
+		}
+	})
+
+	t.Run("future cyclonedx family rejected", func(t *testing.T) {
+		bundle := makeSBOMBundle(t, artifact, "https://cyclonedx.org/schema/bom-1.6")
+		err := verifySBOM(context.Background(), fakeConfig(nil), artifact, bundle)
+		if !errors.Is(err, ErrInvalidSignature) {
+			t.Fatalf("expected ErrInvalidSignature for bom-1.6 predicate, got %v", err)
 		}
 	})
 

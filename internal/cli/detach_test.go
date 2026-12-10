@@ -414,6 +414,14 @@ func TestRunDetachManifestFailureTearsDownVM(t *testing.T) {
 	if !strings.Contains(h.stderr.String(), "orphaned billable VM") {
 		t.Fatalf("stderr must explain the teardown, got: %s", h.stderr.String())
 	}
+	// P3-11: mapError adds the "[colab] " prefix — the returned error must
+	// not carry its own, or the diagnostic double-prefixes.
+	if strings.Contains(h.stderr.String(), "[colab] [colab]") {
+		t.Fatalf("stderr double-prefixes [colab]: %s", h.stderr.String())
+	}
+	if !strings.Contains(h.stderr.String(), "[colab] detached run run-manifestfail") {
+		t.Fatalf("stderr lacks the single-prefixed detached-run diagnostic: %s", h.stderr.String())
+	}
 	if _, err := h.deps.Store.Get("det1"); !errors.Is(err, state.ErrNotFound) {
 		t.Fatalf("session det1 still tracked after manifest failure (err=%v): VM would be orphaned", err)
 	}

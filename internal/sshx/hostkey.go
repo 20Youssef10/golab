@@ -301,7 +301,9 @@ func (s *FileHostKeyStore) write(pins map[string]string) error {
 	if err := platform.ReplaceAtomic(tmp, s.path); err != nil {
 		return err
 	}
-	_ = platform.MakePrivate(s.path)
+	if err := platform.MakePrivate(s.path); err != nil {
+		return err
+	}
 	// Best effort via the shared parent-dir sync (some filesystems refuse
 	// to fsync a directory handle); errors do not fail the write.
 	_ = platform.SyncParentDir(dir)

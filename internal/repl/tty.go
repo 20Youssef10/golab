@@ -26,12 +26,15 @@ const (
 	// maxHistoryEntries bounds the persisted REPL history. The in-memory list
 	// used to grow without limit for the lifetime of a session.
 	maxHistoryEntries = 1000
-	// execJoinTimeout bounds how long Run waits, after cancelling, for a
-	// running execution goroutine to finish before returning. It exceeds
-	// the runtime's default 2s graceful-cancel window so a well-behaved
-	// execution is normally joined rather than abandoned.
-	execJoinTimeout = 5 * time.Second
 )
+
+// execJoinTimeout bounds how long Run waits, after cancelling, for a
+// running execution goroutine to finish before returning. It exceeds the
+// runtime's default 2s graceful-cancel window so a well-behaved execution
+// is normally joined rather than abandoned; on expiry Run logs the
+// abandonment to errOut and returns anyway (P3-8). It is a var (not a
+// const) purely as a test seam — production code never reassigns it.
+var execJoinTimeout = 5 * time.Second
 
 // ttyFrontend implements P1: a raw-mode, multi-line Python REPL with history,
 // chroma highlighting and interrupt handling. It is kept entirely behind the
@@ -93,6 +96,16 @@ type execOutcome struct{ err error }
 // Run drives the interactive loop. Raw mode is enabled on entry and restored on
 // every exit path, including SIGINT/SIGTERM (via signal.NotifyContext) and
 // context cancellation.
+//
+// Abandonment (P3-8): on cancellation with an execution running, Run
+// cancels it and waits up to execJoinTimeout for the goroutine to finish.
+// An execution that ignores its cancelled context past that bound is
+// abandoned — Run logs the abandonment to errOut and returns, and the
+// goroutine may still render into out/errOut afterwards (its completion
+// send is buffered, so it terminates once rendering finishes, but late
+// output can appear after Run has returned and the terminal was restored).
+// Callers/embedders must not assume the writers go quiet at Run return on
+// that path; the shipped CLI bounds the harm by process exit.
 func (f *ttyFrontend) Run(ctx context.Context, k Kernel) error {
 	f.armRawMode()
 	defer f.disarmRawMode()
@@ -141,6 +154,11 @@ func (f *ttyFrontend) Run(ctx context.Context, k Kernel) error {
 				select {
 				case <-execDone:
 				case <-timer.C:
+					// P3-8: the execution ignored its cancelled ctx
+					// past the join bound. Record the abandonment —
+					// the goroutine may still render into
+					// out/errOut after Run returns (see Run godoc).
+					fmt.Fprintf(f.errOut, "[colab] REPL execution did not finish within %s after cancellation; abandoning it (late output may follow)\n", execJoinTimeout)
 				}
 				timer.Stop()
 			}

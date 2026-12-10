@@ -719,7 +719,10 @@ func (m Model) ContentPresent() bool { return m.contentPresent }
 // content field (string for files, array of models for directories, and a JSON
 // value for notebooks).
 func (m *Model) UnmarshalJSON(data []byte) error {
-	parsed, err := decodeModel(bytes.NewReader(data), nil)
+	// P3-10: the exact variant rejects trailing non-whitespace data after
+	// the closing brace, matching encoding/json.Unmarshal (the previous
+	// implementation), which `{"name":"a"}garbage` violated silently.
+	parsed, err := decodeModelExact(bytes.NewReader(data), nil)
 	if err != nil {
 		return err
 	}
@@ -795,6 +798,18 @@ func newJSONDecoder(r io.Reader) *json.Decoder {
 // wins (the previous decoder applied the last). Jupyter's Contents API
 // never emits duplicate keys.
 func decodeModel(r io.Reader, dst io.Writer) (*Model, error) {
+	return decodeModelMode(r, dst, false)
+}
+
+// decodeModelExact is decodeModel plus a post-object EOF check: after the
+// closing brace only whitespace may remain (P3-10). Used by UnmarshalJSON
+// only — the streaming HTTP paths keep their existing one-object-per-body
+// behaviour, where trailing bytes are the transport's concern.
+func decodeModelExact(r io.Reader, dst io.Writer) (*Model, error) {
+	return decodeModelMode(r, dst, true)
+}
+
+func decodeModelMode(r io.Reader, dst io.Writer, requireEOF bool) (*Model, error) {
 	s := &modelScanner{r: bufio.NewReaderSize(r, 32<<10)}
 	m := &Model{}
 	if err := s.skipWS(); err != nil {
@@ -820,6 +835,11 @@ func decodeModel(r io.Reader, dst io.Writer) (*Model, error) {
 		return nil, err
 	} else if b == '}' {
 		_, _ = s.nextByte()
+		if requireEOF {
+			if err := s.ensureEOF(); err != nil {
+				return nil, err
+			}
+		}
 		return m, nil
 	}
 objectLoop:
@@ -914,7 +934,25 @@ objectLoop:
 			return nil, err
 		}
 	}
+	if requireEOF {
+		if err := s.ensureEOF(); err != nil {
+			return nil, err
+		}
+	}
 	return m, nil
+}
+
+// ensureEOF reports whether only whitespace remains in the scanner
+// (P3-10, UnmarshalJSON exact path). A clean EOF is success; any other
+// byte — or a non-EOF read error, preserved for errors.Is — is an error.
+func (s *modelScanner) ensureEOF() error {
+	if err := s.skipWS(); err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		return err
+	}
+	return errors.New("contents: trailing data after JSON object")
 }
 
 // streamStringContent writes unescaped string content (r positioned just
@@ -1142,6 +1180,12 @@ func (s *modelScanner) readLiteral() (string, error) {
 			return "", err
 		}
 		tok = append(tok, c)
+		if len(tok) > 8192 {
+			// Legitimate JSON scalars (numbers/bools/null) are short;
+			// an unbounded token from a hostile endpoint would retain
+			// the whole literal in memory (security scan N-02).
+			return "", errors.New("contents: JSON literal too long")
+		}
 	}
 	return string(tok), nil
 }
@@ -1388,7 +1432,7 @@ func (s *modelScanner) captureRawValue() ([]byte, error) {
 		for {
 			c, err := s.nextByte()
 			if err != nil {
-				return nil, errors.New("contents: truncated JSON string")
+				return nil, wrapTruncated("contents: truncated JSON string", err)
 			}
 			buf.WriteByte(c)
 			switch {
@@ -1401,12 +1445,17 @@ func (s *modelScanner) captureRawValue() ([]byte, error) {
 			}
 		}
 	case '{', '[':
-		depth := 0
+		// P3-10: track a stack of bracket TYPES, not a bare depth count.
+		// `[1,2}` previously terminated the capture early at the
+		// mismatched closer and failed later, misattributed, in
+		// applyContent's stdlib decode; a mismatched closer now errors
+		// immediately at the capture site.
+		var stack []byte
 		inString, escaped := false, false
 		for {
 			c, err := s.nextByte()
 			if err != nil {
-				return nil, errors.New("contents: truncated JSON value")
+				return nil, wrapTruncated("contents: truncated JSON value", err)
 			}
 			buf.WriteByte(c)
 			if inString {
@@ -1424,14 +1473,18 @@ func (s *modelScanner) captureRawValue() ([]byte, error) {
 			case '"':
 				inString = true
 			case '{', '[':
-				depth++
+				stack = append(stack, c)
 			case '}', ']':
-				depth--
-				if depth == 0 {
-					return buf.Bytes(), nil
-				}
-				if depth < 0 {
+				if len(stack) == 0 {
 					return nil, errors.New("contents: malformed JSON value")
+				}
+				open := stack[len(stack)-1]
+				if (open == '{' && c != '}') || (open == '[' && c != ']') {
+					return nil, errors.New("contents: malformed JSON value")
+				}
+				stack = stack[:len(stack)-1]
+				if len(stack) == 0 {
+					return buf.Bytes(), nil
 				}
 			}
 		}
@@ -1448,13 +1501,26 @@ func (s *modelScanner) captureRawValue() ([]byte, error) {
 	}
 }
 
+// wrapTruncated builds the truncation error for a premature end of a
+// JSON string/value (P3-10). The underlying read error is preserved with
+// %w so context.DeadlineExceeded from the 2-minute request window still
+// reaches callers through errors.Is — EXCEPT io.EOF, which stays bare:
+// wrapping EOF would let io.Copy in the streaming-string paths mistake a
+// truncated string for a clean end-of-string and silently accept it.
+func wrapTruncated(msg string, err error) error {
+	if errors.Is(err, io.EOF) {
+		return errors.New(msg)
+	}
+	return fmt.Errorf("%s: %w", msg, err)
+}
+
 // readHex4 consumes the four hex digits of a \u escape.
 func (s *modelScanner) readHex4() (uint32, error) {
 	var raw [4]byte
 	for i := range raw {
 		c, err := s.r.ReadByte()
 		if err != nil {
-			return 0, errors.New("contents: truncated \\u escape in JSON string content")
+			return 0, wrapTruncated("contents: truncated \\u escape in JSON string content", err)
 		}
 		raw[i] = c
 	}
@@ -1530,7 +1596,7 @@ func (r *jsonStringStreamReader) next() error {
 	}
 	chunk, err := r.s.peekChunk()
 	if err != nil {
-		return errors.New("contents: truncated JSON string")
+		return wrapTruncated("contents: truncated JSON string", err)
 	}
 	idx := bytes.IndexAny(chunk, "\"\\")
 	end := len(chunk)
@@ -1564,7 +1630,7 @@ func (r *jsonStringStreamReader) next() error {
 func (r *jsonStringStreamReader) nextEscape() error {
 	esc, err := r.s.r.ReadByte()
 	if err != nil {
-		return errors.New("contents: truncated escape in JSON string content")
+		return wrapTruncated("contents: truncated escape in JSON string content", err)
 	}
 	switch esc {
 	case '"', '\\', '/':

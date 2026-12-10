@@ -370,6 +370,110 @@ func TestTieredStoreConcurrentSaveLoadDelete(t *testing.T) {
 	}
 }
 
+// P3-6 regression: a keyring Set that blocks past the timeout is abandoned
+// by Save (file fallback), but its goroutine owns writeMu until the Set
+// actually returns. A Delete initiated meanwhile must block until the late
+// Set(A) lands, then proceed — final state deleted, no resurrection.
+func TestTieredStoreLateSetCannotResurrectAfterDelete(t *testing.T) {
+	block := make(chan struct{})
+	release := sync.OnceFunc(func() { close(block) })
+	defer release()
+	kr := &memKeyring{
+		data:       map[string]string{},
+		blockSet:   block,
+		setEntered: make(chan struct{}, 1),
+	}
+	st, _ := newTestTieredStore(t, kr, io.Discard)
+
+	// Save(A) times out against the wedged keyring and falls back to file.
+	if err := st.Save([]byte("A")); err != nil {
+		t.Fatalf("Save(A) after keyring timeout: %v; want file fallback success", err)
+	}
+	select {
+	case <-kr.setEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("keyring Set was never entered")
+	}
+	if b, err := st.file.Load(); err != nil || string(b) != "A" {
+		t.Fatalf("file fallback = %q, %v; want A", b, err)
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- st.Delete() }()
+	select {
+	case err := <-done:
+		t.Fatalf("Delete completed (%v) before the late Set(A) settled; want it to block behind the abandoned write", err)
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	release()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Delete after late Set settled: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Delete did not complete after the late Set settled")
+	}
+	if got := kr.value(); got != "" {
+		t.Fatalf("keyring value = %q after Delete; want deleted (late Set resurrected it)", got)
+	}
+	if _, err := st.Load(); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Load after Delete = %v; want no credential in either tier", err)
+	}
+}
+
+// P3-6 regression (ordering): Save(B) initiated while an earlier Save(A)'s
+// keyring write is still abandoned-blocked must wait for A to settle and
+// then land after it — final keyring value B, never A overwritten late.
+func TestTieredStoreLateSetDoesNotRunAfterLaterSave(t *testing.T) {
+	block := make(chan struct{})
+	release := sync.OnceFunc(func() { close(block) })
+	defer release()
+	kr := &memKeyring{
+		data:       map[string]string{},
+		blockSet:   block,
+		setEntered: make(chan struct{}, 1),
+	}
+	st, _ := newTestTieredStore(t, kr, io.Discard)
+
+	if err := st.Save([]byte("A")); err != nil {
+		t.Fatalf("Save(A) after keyring timeout: %v; want file fallback success", err)
+	}
+	select {
+	case <-kr.setEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("keyring Set was never entered")
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- st.Save([]byte("B")) }()
+	select {
+	case err := <-done:
+		t.Fatalf("Save(B) completed (%v) before the late Set(A) settled; want it to block behind the abandoned write", err)
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	release()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Save(B) after late Set settled: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Save(B) did not complete after the late Set settled")
+	}
+	if got := kr.value(); got != "B" {
+		t.Fatalf("keyring value = %q; want B (late Set(A) must not overwrite the ordered Save(B))", got)
+	}
+	kr.mu.Lock()
+	sets := kr.sets
+	kr.mu.Unlock()
+	if sets != 2 {
+		t.Fatalf("keyring Sets = %d; want 2 (A settled, then B)", sets)
+	}
+}
+
 // A symlinked token file must be refused (§4.10): following it would let a
 // planted link redirect the token read to attacker-controlled content.
 func TestFileStoreLoadRejectsSymlink(t *testing.T) {

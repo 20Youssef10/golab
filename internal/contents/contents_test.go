@@ -713,3 +713,103 @@ func TestModelJSONRoundTrip(t *testing.T) {
 		t.Fatalf("round-trip model = %+v", back)
 	}
 }
+
+// P3-10(a): UnmarshalJSON rejects trailing non-whitespace data after the
+// object (encoding/json.Unmarshal parity), including after an empty
+// object; trailing whitespace stays valid.
+func TestModelUnmarshalRejectsTrailingData(t *testing.T) {
+	for _, raw := range []string{
+		`{"name":"a"}garbage`,
+		`{}garbage`,
+		`{"name":"a"} {"name":"b"}`,
+	} {
+		var m Model
+		err := json.Unmarshal([]byte(raw), &m)
+		if err == nil {
+			t.Errorf("Unmarshal(%q) succeeded; want trailing-data rejection", raw)
+		} else if !strings.Contains(err.Error(), "trailing data") {
+			t.Errorf("Unmarshal(%q) error = %v; want trailing-data error", raw, err)
+		}
+	}
+	var ok Model
+	if err := json.Unmarshal([]byte("{\"name\":\"a\"} \n\t"), &ok); err != nil {
+		t.Fatalf("Unmarshal with trailing whitespace: %v; want success", err)
+	}
+	if ok.Name != "a" {
+		t.Fatalf("model = %+v, want name a", ok)
+	}
+}
+
+// P3-10(b): captureRawValue matches bracket types with a stack — a
+// mismatched closer errors immediately at capture, while correctly
+// nested values (including brackets inside strings) still decode.
+func TestDecodeModelMismatchedBracketsErrorAtCapture(t *testing.T) {
+	for _, body := range []string{
+		`{"name":"f","content":[1,2},"type":"file"}`,
+		`{"name":"f","content":{"a":[1,2}},"type":"file"}`,
+	} {
+		if _, err := decodeModel(strings.NewReader(body), nil); err == nil {
+			t.Errorf("decodeModel(%s) succeeded; want mismatched-bracket error", body)
+		} else if !strings.Contains(err.Error(), "malformed JSON value") {
+			t.Errorf("decodeModel(%s) error = %v; want malformed JSON value", body, err)
+		}
+	}
+
+	// Valid nesting, with bracket characters inside a string value.
+	body := `{"name":"f","type":"notebook","content":{"cells":[{"source":"} ] {"}]}}`
+	m, err := decodeModel(strings.NewReader(body), nil)
+	if err != nil {
+		t.Fatalf("decodeModel valid nested brackets: %v", err)
+	}
+	if len(m.Raw) == 0 {
+		t.Fatalf("valid nested content not captured as Raw: %+v", m)
+	}
+}
+
+// deadlineThenReader yields data once, then fails every later read with
+// err — a stand-in for a request context expiring mid-stream (P3-10c).
+type deadlineThenReader struct {
+	data []byte
+	err  error
+}
+
+func (r *deadlineThenReader) Read(p []byte) (int, error) {
+	if len(r.data) > 0 {
+		n := copy(p, r.data)
+		r.data = r.data[n:]
+		return n, nil
+	}
+	return 0, r.err
+}
+
+// P3-10(c): truncation by a non-EOF read error (here the request context
+// deadline) preserves the error chain through errors.Is, while keeping
+// the "truncated" message prefix — in both the string-stream path and
+// the \u-escape path. (A plain EOF truncation must NOT wrap io.EOF, or
+// io.Copy would mistake it for a clean end of string; that behaviour is
+// pinned by the existing truncated-stream tests.)
+func TestDecodeModelTruncationPreservesDeadlineChain(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+		want string
+	}{
+		{"string stream", `{"format":"text","content":"abc`, "contents: truncated JSON string"},
+		{"unicode escape", `{"format":"text","content":"a\u00`, "truncated \\u escape"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &deadlineThenReader{data: []byte(tc.body), err: context.DeadlineExceeded}
+			var dst bytes.Buffer
+			_, err := decodeModel(r, &dst)
+			if err == nil {
+				t.Fatalf("decodeModel(%s) succeeded truncated; want deadline error", tc.body)
+			}
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("error = %v; want errors.Is(err, context.DeadlineExceeded)", err)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error = %v; want message containing %q", err, tc.want)
+			}
+		})
+	}
+}

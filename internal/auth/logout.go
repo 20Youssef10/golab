@@ -103,7 +103,10 @@ func (p *oauth2Provider) ClearToken(ctx context.Context) (ClearTokenResult, erro
 			if errors.Is(getErr, errKeyringTimeout) {
 				record(fmt.Errorf("auth: OS keyring timed out; skipped keyring delete: %w", errKeyringTimeout))
 			} else {
-				err := withErrorTimeout(ts.timeout, func() error {
+				// Serialised with Save/Delete (P3-6): a late Set from an
+				// earlier timed-out Save must settle before this Delete
+				// lands, or the credential would resurrect after logout.
+				err := ts.withKeyringWriteTimeout(func() error {
 					return ts.kr.Delete(KeyringService, ts.keyringUser())
 				})
 				if err != nil && !errors.Is(err, keyring.ErrNotFound) {

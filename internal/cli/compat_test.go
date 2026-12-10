@@ -41,6 +41,25 @@ func runCompatCommand(t *testing.T, h *testHarness, args ...string) int {
 	return ee.Code
 }
 
+// P3-3 regression: the root PersistentPreRunE receives the executed leaf
+// command and shared.Suppressed reads only that command's annotations, so
+// annotating the `compat` parent alone left `compat report` and
+// `compat refresh` running expired-session enforcement (which stop-action
+// sessions before a nominally local-only report). Both leaves must carry
+// the annotation themselves, exactly as the executed command resolves.
+func TestCompatChildrenCarryTTLSuppression(t *testing.T) {
+	parent := compatcmd.NewCompatCommand()
+	for _, name := range []string{"report", "refresh"} {
+		leaf, _, err := parent.Find([]string{name})
+		if err != nil {
+			t.Fatalf("compat %s not found: %v", name, err)
+		}
+		if !suppressed(leaf) {
+			t.Fatalf("compat %s (executed leaf) must carry the no-TTL-enforcement annotation", name)
+		}
+	}
+}
+
 func TestCompatReportJSON(t *testing.T) {
 	h := newHarness(t)
 	if code := runCompatCommand(t, h, "compat", "report", "--json"); code != 0 {

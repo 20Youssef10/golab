@@ -64,13 +64,16 @@ func (t *Teardown) Run(ctx context.Context) error {
 // restoreGate is an exactly-once holder for a cleanup function (the
 // interactive terminal restore): it is invoked either by runInteractive's
 // defer on normal return or by the second-signal escalation path,
-// whichever happens first, and never twice. Registering after the gate
-// has already fired runs the function immediately, so a late registration
-// cannot leak a restore; restoring with nothing registered is a no-op
-// that does not consume the gate. The zero value is ready. All methods
-// are safe for concurrent use (the Windows console-close callback and
-// the deferred restore can race). The registered function must not call
-// back into the gate.
+// whichever happens first, and never twice per armed cycle. Registering
+// after the gate has already fired (in the current cycle) runs the
+// function immediately, so a late registration cannot leak a restore;
+// restoring with nothing registered is a no-op that does not consume the
+// gate. reset re-arms the gate for a new cycle (Runner.run calls it at
+// entry, so a sequentially reused Runner's next interactive session gets
+// a working gate instead of a spent one — P3-9). The zero value is
+// ready. All methods are safe for concurrent use (the Windows
+// console-close callback and the deferred restore can race). The
+// registered function must not call back into the gate.
 type restoreGate struct {
 	mu       sync.Mutex
 	fn       func()
@@ -120,6 +123,49 @@ func (g *restoreGate) restore() {
 	g.mu.Unlock()
 	defer close(finished)
 	fn()
+}
+
+// reset re-arms the gate for a new cycle: it clears the fired state so a
+// later set+restore fires exactly once again (P3-9, Runner reuse). If a
+// restore from the current cycle is still in flight, reset joins it —
+// waits for its finished channel — before clearing, so two cycles'
+// restore functions never run concurrently and a concurrent restore
+// caller still observes exactly-once for the cycle it raced. A reset
+// that loses a race with another reset (the finished channel it waited
+// on is no longer the gate's) re-checks the new state and clears that
+// cycle instead; reset is a start-of-run operation and callers must not
+// race it with set for a new cycle they care about. The registered
+// function must not call reset (it would join itself).
+func (g *restoreGate) reset() {
+	for {
+		g.mu.Lock()
+		if !g.done {
+			g.fn = nil
+			g.finished = nil
+			g.mu.Unlock()
+			return
+		}
+		finished := g.finished
+		if finished == nil {
+			g.done = false
+			g.fn = nil
+			g.mu.Unlock()
+			return
+		}
+		g.mu.Unlock()
+		<-finished // join the in-flight restore of this cycle
+		g.mu.Lock()
+		if g.finished == finished {
+			g.fn = nil
+			g.done = false
+			g.finished = nil
+			g.mu.Unlock()
+			return
+		}
+		// Another reset re-armed and a new cycle claimed the gate while
+		// we waited; loop and clear (joining that cycle if in flight).
+		g.mu.Unlock()
+	}
 }
 
 // InstallTerminationSignals routes SIGHUP/SIGTERM/SIGINT (and, on Windows,

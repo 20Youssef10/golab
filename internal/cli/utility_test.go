@@ -54,6 +54,64 @@ func TestURLOpenFlagLaunchesBrowser(t *testing.T) {
 	}
 }
 
+// Item A: --host is interpolated twice into a browser-opened URL, so it is
+// validated before use: bare hostname[:port] (optionally https://-prefixed,
+// the documented frontend-origin shape) passes; crafted scheme/path/query/
+// userinfo/whitespace values are refused with a usage error (exit 2) and
+// print no URL.
+func TestURLHostValidation(t *testing.T) {
+	h := newHarness(t)
+	h.putSession(t, "s1")
+
+	valid := []string{
+		"colab.example.com",
+		"colab.example.com:8443",
+		"https://colab.example.com",
+		"localhost:8080",
+	}
+	for _, host := range valid {
+		h.stdout.Reset()
+		h.stderr.Reset()
+		if code := h.run(t, "", "url", "-s", "s1", "--host", host); code != 0 {
+			t.Fatalf("--host %q exit=%d stderr=%q; want accepted", host, code, h.stderr.String())
+		}
+		trimmed := strings.TrimRight(host, "/")
+		if !strings.Contains(h.stdout.String(), trimmed+"/notebooks/empty.ipynb") {
+			t.Fatalf("--host %q stdout = %q; want the validated origin interpolated", host, h.stdout.String())
+		}
+	}
+
+	invalid := []string{
+		"https://evil/x",
+		"a b",
+		"a@b",
+		"../x",
+		"ho st",
+		"https://evil.com/x?y=1",
+		"evil.com#frag",
+		"http://colab.example.com",
+		"https://user@colab.example.com",
+		"colab.example.com:abc",
+		"colab.example.com:99999",
+		"-bad.example.com",
+		"bad-.example.com",
+		"",
+	}
+	for _, host := range invalid {
+		h.stdout.Reset()
+		h.stderr.Reset()
+		if code := h.run(t, "", "url", "-s", "s1", "--host", host); code != 2 {
+			t.Fatalf("--host %q exit=%d stdout=%q stderr=%q; want usage error (2)", host, code, h.stdout.String(), h.stderr.String())
+		}
+		if !strings.Contains(h.stderr.String(), "--host") {
+			t.Fatalf("--host %q stderr = %q; want a --host usage diagnostic", host, h.stderr.String())
+		}
+		if strings.TrimSpace(h.stdout.String()) != "" {
+			t.Fatalf("--host %q printed a URL %q on refusal; want none", host, h.stdout.String())
+		}
+	}
+}
+
 // Ports the cross-platform intent of utility.py's webbrowser.open: each host
 // gets a launcher that never writes to the command's stdout.
 func TestBrowserLaunchCommandSelection(t *testing.T) {
