@@ -11,19 +11,15 @@
 # Version-tagged bases are digest-pinned (tag@sha256, F-09): refresh by
 # fetching the manifest digest for the tag from its registry and
 # re-verifying with the Docker build (CI docker job runs the verify
-# stage). The distroless runtime base is instead pinned by commit tag
-# (`nonroot-<commit>`: content is immutable per tag). A digest suffix is
-# omitted because buildx index-digest resolution failed in CI
-# (2026-12-09, "not found" despite the registry serving it), and the
-# floating `:nonroot` index digests rotate and get garbage-collected
-# upstream, so a pinned index digest does not survive (verified
-# 2026-12-09: the previously fetched digest no longer resolves; the tag
-# below carries that day's current `nonroot` index digest). Refresh:
-# re-fetch https://gcr.io/v2/distroless/static-debian12/tags/list, take
-# the `nonroot-<commit>` alias for the then-current `nonroot` digest (if
-# several aliases share a digest they carry identical content; the
-# longest-lived alias observed across listings is pinned here), bump
-# the tag below, then verify with `docker build` (CI docker job).
+# stage). The distroless runtime base is deliberately NOT pinned:
+# both a digest pin (`:nonroot@sha256:...`, 2026-12-09) and a commit-tag
+# pin (`:nonroot-<commit>`, 2026-12-10) made buildx fail with
+# "not found" in CI even though the registry serves the index
+# anonymously — only the floating `:nonroot` tag resolves reliably
+# through buildx+GCR. Revisit if/when distroless publishes versioned
+# tags that buildx resolves, or the resolver behaviour changes; the
+# runtime image contains only our checksum/signature-verified binary
+# anyway (see the verify stage).
 FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS builder
 ARG TARGETOS=linux
 ARG TARGETARCH=amd64
@@ -47,7 +43,7 @@ RUN /usr/local/bin/golab --help >/dev/null \
  && test -f /usr/share/golab/skills/golab-operations/SKILL.md \
  && test -f /usr/share/golab/skills/colab-mcp/SKILL.md
 
-FROM gcr.io/distroless/static-debian12:nonroot-4112abb8336a8ce64fc6fb4719232ff45e4028c7 AS runtime
+FROM gcr.io/distroless/static-debian12:nonroot AS runtime
 COPY --from=builder /out/golab /golab
 COPY .agents/skills /usr/share/golab/skills
 ENV GOLAB_SKILLS_DIR=/usr/share/golab/skills
