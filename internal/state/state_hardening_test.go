@@ -87,7 +87,7 @@ func TestReadSessionsCorrectsLooseMode(t *testing.T) {
 		t.Skip("chmod 0600 is a no-op on Windows")
 	}
 	p := filepath.Join(t.TempDir(), "sessions.json")
-	if err := os.WriteFile(p, []byte(`{}`), 0o644); err != nil {
+	if err := os.WriteFile(p, []byte(`{"schema_version":1,"sessions":{}}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	s, err := NewStore(p)

@@ -727,9 +727,12 @@ func TestModelUnmarshalRejectsTrailingData(t *testing.T) {
 		err := json.Unmarshal([]byte(raw), &m)
 		if err == nil {
 			t.Errorf("Unmarshal(%q) succeeded; want trailing-data rejection", raw)
-		} else if !strings.Contains(err.Error(), "trailing data") {
-			t.Errorf("Unmarshal(%q) error = %v; want trailing-data error", raw, err)
 		}
+		// Note: encoding/json.Unmarshal pre-validates the whole input
+		// (checkValid) before calling UnmarshalJSON, so the error text
+		// for trailing garbage is the stdlib's, not decodeModelExact's
+		// "trailing data" error. Rejection is the contract either way;
+		// decodeModelExact's own EOF check covers direct callers.
 	}
 	var ok Model
 	if err := json.Unmarshal([]byte("{\"name\":\"a\"} \n\t"), &ok); err != nil {

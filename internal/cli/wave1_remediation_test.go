@@ -73,8 +73,8 @@ func TestWave1AuditUsesInjectedPaths(t *testing.T) {
 	}
 	h.deps.Store, h.deps.SettingsStore = store, ss
 	for name, body := range map[string]string{
-		"sessions_alice.json":    `{}`,
-		"settings_alice.json":    `{}`,
+		"sessions_alice.json":    `{"schema_version":1,"sessions":{}}`,
+		"settings_alice.json":    `{"enable_update_check":true}`,
 		"oauth_token_alice.json": `{"refresh_token":"x"}`,
 		"known_hosts.json":       `{}`,
 		"accounts.json":          `{}`,
