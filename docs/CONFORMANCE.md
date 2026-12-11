@@ -51,7 +51,7 @@
 
 | Layer | Requirement (docs/07 §1) | Status | Evidence / gap |
 |---|---|---|---|
-| **L1 Unit** | every PR, 6 OSes, `-race` | ✅ | 1,230 `Test*` + 3 `Fuzz*` functions (1,233 in total, excluding 7 `TestMain`) in 199 `_test.go` files across 35 packages with tests (42 total); `ci.yml` runs `go vet` + `go test -race -count=1` on 6 runners. (Counts recomputed 2026-12-11 for v1.0.1; drivemount fixes added 5 tests.) |
+| **L1 Unit** | every PR, 6 OSes, `-race` | ✅ | 1,230 `Test*` + 3 `Fuzz*` functions (1,233 in total, excluding 7 `TestMain`) in 199 `_test.go` files across 35 packages with tests (42 total); `ci.yml` runs `go vet` + `go test -race -count=1` on 6 runners. (Counts recomputed 2026-12-11 for v1.0.2; update-check fixes modified existing tests only, count unchanged from v1.0.1.) |
 | **L2 Component (fakes)** | fakecolab / fakekernel / fakesshd scenario | 🟡 | All three fakes exist with fault injection; the full `new→exec→upload→download→ls→rm→stop` scenario is split across package tests, not one entry point. |
 | **L3 Golden** | fixtures + normalisation + `--update` | 🟡 | **Eight scenarios** (32 byte-exact fixture files, `{cmd,stdout,stderr,exit}` each) checked in: `version`, `help-version`, `readme`, `skill`, `compat-report`, `audit-local`, `state-report`, `doctor-config`. `make golden` runs them in CI; `--scenario wire` still needs human-supplied redacted captures. |
 | **L4 Differential** | Python ↔ Go via intercepting proxy, ≥40 scenarios | 🔴 → 🟡 | `scripts/differential.sh` skeleton (help/version + normalisation + diff; run locally 2026-12-08 against Python CLI 0.8.1.dev — `version` diffs intentionally on binary name/version); proxy/CA bootstrap and the remaining scenarios are TODO (external tooling + human account). |
@@ -366,6 +366,11 @@ applies to the specific check named, not to the whole layer.
    per future tag.
 
 ## Change log
+
+- 2026-12-11 — **v1.0.2: update-check throttle fixes.** Explicit
+  `golab update` bypasses the 24h auto-notice throttle; failed installs
+  no longer stamp `last_check` (retry unfrozen); legacy PyPI
+  `update_url` migration persists on load. Test count unchanged (1,230).
 
 - 2026-12-11 — **v1.0.1: drivemount consent-window fixes.** Kernel
   `drive.mount` timeout aligned to 330s (was the 120s default expiring

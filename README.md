@@ -32,12 +32,16 @@ losing sessions. This is a community port, not a Google product. “Google” an
   confirm-gated) with JSON Schema enums and an optional bearer-token HTTP
   transport — in the same binary as the CLI.
 
-## Status (v1.0.1)
+## Status (v1.0.2)
 
-`v1.0.1` is the current release (2026-12-11; patch on `v1.0.0` fixing
-drivemount consent timing: the kernel mount timeout now outlasts the
-consent poll, mount cell failures surface to creation-time callers, and
-polling mounts never block on local stdin). `v1.0.0` (2026-12-10;
+`v1.0.2` is the current release (2026-12-11; patch fixing the update
+check: explicit `golab update` always re-checks instead of answering
+from the 24h-throttled cache, failed installs no longer stamp
+`last_check`, and the legacy PyPI `update_url` migration persists on
+load). `v1.0.1` (2026-12-11) patched drivemount consent timing (kernel
+mount timeout now outlasts the consent poll, mount cell failures surface
+to creation-time callers, polling mounts never block on stdin).
+`v1.0.0` (2026-12-10;
 annotated tag `v1.0.0` at `37b490b`, release run `48541081801`) was the
 first stable release: it
 inherits the `v0.6.0` single-binary MCP merge (`golab mcp`, with argv0

@@ -10,6 +10,20 @@ on-disk schema or persisted token format (per AGENTS.md).
 
 ## [Unreleased]
 
+## [1.0.2] - 2026-12-11
+
+### Fixed
+
+- **Explicit `golab update` always re-checks.** The hand-run update
+  command inherited the automatic check's 24h throttle, so within a day
+  of any automatic check (or a failed install attempt, which also
+  stamped `last_check`) it answered "up to date" from cached state
+  without querying — hiding a just-published release. Explicit updates
+  now bypass the throttle (the background notice keeps it), and a
+  failed install no longer stamps `last_check`, so retries re-check.
+- **Legacy PyPI `update_url` migration now persists on load**, not only
+  on the next settings write (throttled checks never write back).
+
 ## [1.0.1] - 2026-12-11
 
 ### Fixed
