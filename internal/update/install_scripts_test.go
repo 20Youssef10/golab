@@ -24,7 +24,7 @@ import (
 // manifest pins. It carries the 13 CLI .tar.gz archives and the 3 winget .zip
 // repacks, all signed at the same tag. (v1.0.0 ships one binary: MCP is the
 // `golab mcp` subcommand, so there is no golab-mcp entry to pin.)
-const nextVersion = "1.0.1"
+const nextVersion = "1.0.2"
 
 // cosignBootstrapVersion is the pinned verifier release. Both installers must
 // bootstrap exactly this version when the local cosign is missing or too old:
@@ -50,27 +50,27 @@ var cosignPublishedV265 = map[string]string{
 
 const cosignChecksumsDigest = "4037b3c8d222e970cf0c030147471f44743626323cb0904820e59869e03968ef"
 
-// publishedV101 is an independent transcription of the SIGNED v1.0.1
+// publishedV102 is an independent transcription of the SIGNED v1.0.2
 // checksums.txt (all 16 lines: 13 tar.gz + 3 windows zip), downloaded from
-// https://github.com/20Youssef10/golab/releases/download/v1.0.1/checksums.txt
-// (SHA-256 of that file: 7b271a49d391416f8c5423a04043c5a4869e9963330cc1728851aab5d8f15b78).
-var publishedV101 = map[string]string{
-	"golab_1.0.1_darwin_amd64.tar.gz":  "c097517e4b1d21a1c1d62f7408f51b0c5ae58b2e20d1cb2cac2b07bbf98cef32",
-	"golab_1.0.1_darwin_arm64.tar.gz":  "f5444072c34472aaa73b321ac8dd910112e3a4966c55fd1641a2ba39cd3f1f04",
-	"golab_1.0.1_freebsd_386.tar.gz":   "87c7e84415efe292ca030cec5463e915ea063d14366467c0f318856b8bb12392",
-	"golab_1.0.1_freebsd_amd64.tar.gz": "48f8776f0c2d6caef96ca9a290248aa597f23a3928cef5df2473371b7425832a",
-	"golab_1.0.1_freebsd_arm64.tar.gz": "da2fc3cc8266cd9e780816b265eac8a71c9f8bcdffec3c65faf71ebc7ba27847",
-	"golab_1.0.1_linux_386.tar.gz":     "688c7d1c32b44535b30f2f9043e55ce90282ac738d854e4d771d3ea1b8a36821",
-	"golab_1.0.1_linux_amd64.tar.gz":   "2db54813b091c4e27f79dfe445af06d36f95ed9736f9a26fcef5de7f092f34af",
-	"golab_1.0.1_linux_arm.tar.gz":     "a3cf6d4507c3623f05332225498a6a4f4d43a2fa77e928eb5dc1603049e06bb4",
-	"golab_1.0.1_linux_arm64.tar.gz":   "9f9a31b140f071ab0f3b71723b24bfb1fde13c9dcb100836defbdf472dc21703",
-	"golab_1.0.1_linux_riscv64.tar.gz": "0926cac250ba90692aad5f4b7202efd2e3737751bfadbc86c40da6232f36ee41",
-	"golab_1.0.1_windows_386.tar.gz":   "320718ec815ad9f48fd3ef8cd1ad45957ce2702288a35b168f70869c75a1be8c",
-	"golab_1.0.1_windows_386.zip":      "12755c2ca32decbfc61a964fd388d961240fa0b7be05feef388aa95ce69f0cb6",
-	"golab_1.0.1_windows_amd64.tar.gz": "ea586a3ddfbe2522e5c2113bcd47a110b9203dc2d4bf3890b4cedfb897235b1c",
-	"golab_1.0.1_windows_amd64.zip":    "55117423f5222e3cbd00bf4dd2b2a7737d4139b6238ee9f3471ec3f672bd8014",
-	"golab_1.0.1_windows_arm64.tar.gz": "f397f8ef53914dc59ce4a0697baa9c0646eb66aa78f502d98721fd14879574a0",
-	"golab_1.0.1_windows_arm64.zip":    "cf526fcc991f24d8cdf1b912e4d27728672df9d252fd384c790ebd3549a4f026",
+// https://github.com/20Youssef10/golab/releases/download/v1.0.2/checksums.txt
+// (SHA-256 of that file: 2dc8b8c4698f44b6e608ca43386703580c061a71ef6545424d4996d9b1e0b8e4).
+var publishedV102 = map[string]string{
+	"golab_1.0.2_darwin_amd64.tar.gz":  "e45f8a3d9de9d03e53fea3fc1b234952da1d683f28e78f72277e9ee9362c0894",
+	"golab_1.0.2_darwin_arm64.tar.gz":  "4a3a9f3b2012e536d07319638b6012499411bd790054cb1de1c343ec0457948b",
+	"golab_1.0.2_freebsd_386.tar.gz":   "64d9ddf153bc51adcf29ef9f61eb38ecca505ad90f8db42050962caa678bb2f5",
+	"golab_1.0.2_freebsd_amd64.tar.gz": "8c8dff60b0213791b18af29862ac72d56fe7b1fc30d35a7497c3283b5e470fc3",
+	"golab_1.0.2_freebsd_arm64.tar.gz": "d96cb55dccbd47f8802cae6778abf6a2a2dc99bc7abd88b50d83840df1f2aab4",
+	"golab_1.0.2_linux_386.tar.gz":     "e398bac74c61962d08356b47b8997742dc0c1c4a1534e36ce67de0952dd56356",
+	"golab_1.0.2_linux_amd64.tar.gz":   "bb62b5c139d46010cb8a5750e98d3fa45f01270bf79d8b463d22d1db162fedd4",
+	"golab_1.0.2_linux_arm.tar.gz":     "a8420a4778f8aac3452c22bcb0a90a87139aa0b64af795896cc1d9406e2c7031",
+	"golab_1.0.2_linux_arm64.tar.gz":   "162ad661973982b1da386ab971d9ccc82bfbfa980f664e20261e3f3697653265",
+	"golab_1.0.2_linux_riscv64.tar.gz": "c32aedca750fcc8711deeb41fdf729060c5159ae09f9a4d7cb7eaca3d8215cf4",
+	"golab_1.0.2_windows_386.tar.gz":   "578fcff5342a4713d116a8edc3d3aa0278105fcb645885ec496535f74df506a9",
+	"golab_1.0.2_windows_386.zip":      "c9a0999485bee3a5d05afa0a8f2e6f9200d39d7e47005eb4895bc1baaf48792c",
+	"golab_1.0.2_windows_amd64.tar.gz": "8ed07d81dcf9216a87d27a3b6bae8ff211ba476bf659806c1ea040ac311ccd50",
+	"golab_1.0.2_windows_amd64.zip":    "79654a3ddc195dd1e995b64793223db7abf4869c30fbc0293fb39ecf3d7cd525",
+	"golab_1.0.2_windows_arm64.tar.gz": "b515b527a7724c16f7de102937c19bc01ff1ea63a478139ec4a6a9ddb393d201",
+	"golab_1.0.2_windows_arm64.zip":    "fbbc1000ec04224cb4f900c024e3b7c1bbd8f2da0742cd6c235c5237fa50e095",
 }
 
 // staleV040Hashes are the v0.4.0 digests that used to live in brew/scoop.
@@ -738,7 +738,7 @@ func mustAbsScript(t *testing.T) string {
 // TestPackagingConfigsPinSignedRelease guards the package-channel configs:
 // brew/scoop/nfpm and winget must all pin the PUBLISHED signed release
 // named by nextVersion.
-// Every download hash must equal publishedV101's value for its OWN asset name,
+// Every download hash must equal publishedV102's value for its OWN asset name,
 // so a right-hash/wrong-platform pairing cannot pass. nfpm packages a locally
 // built binary and therefore carries no release hash.
 func TestPackagingConfigsPinSignedRelease(t *testing.T) {
@@ -746,10 +746,10 @@ func TestPackagingConfigsPinSignedRelease(t *testing.T) {
 
 	// Build the valid digest set and the winget zip digests from the fixture,
 	// never from the manifests under test.
-	valid := make(map[string]bool, len(publishedV101))
+	valid := make(map[string]bool, len(publishedV102))
 	tarOnly := make(map[string]bool)
 	publishedZips := make(map[string]string)
-	for asset, sum := range publishedV101 {
+	for asset, sum := range publishedV102 {
 		valid[sum] = true
 		if strings.HasSuffix(asset, ".zip") {
 			publishedZips[asset] = sum
@@ -814,7 +814,7 @@ func TestPackagingConfigsPinSignedRelease(t *testing.T) {
 	for _, pair := range brewPairs {
 		asset := "golab_" + nextVersion + "_" + pair[2] + ".tar.gz"
 		hash := strings.ToLower(pair[3])
-		want, ok := publishedV101[asset]
+		want, ok := publishedV102[asset]
 		if !ok {
 			t.Errorf("brew references unpublished asset %s", asset)
 			continue
@@ -837,7 +837,7 @@ func TestPackagingConfigsPinSignedRelease(t *testing.T) {
 	for _, pair := range scoopPairs {
 		asset := "golab_" + nextVersion + "_" + pair[1] + ".tar.gz"
 		hash := strings.ToLower(pair[2])
-		want, ok := publishedV101[asset]
+		want, ok := publishedV102[asset]
 		if !ok {
 			t.Errorf("scoop references unpublished asset %s", asset)
 			continue

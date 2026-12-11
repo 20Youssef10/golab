@@ -1,21 +1,21 @@
 {
-  "_comment": "Pinned to signed GitHub Release v1.0.1 artifacts. Hashes are copied verbatim from that release's checksums.txt (SHA-256 of each .tar.gz, NOT of the unpacked golab.exe). URLs were verified reachable. Scoop keeps the .tar.gz form it has always used; winget (20Youssef10.golab.installer.yaml) is the channel that uses the .zip repacks, and both forms are published for every Windows target in v1.0.1. BUMP: publish a new annotated vX.Y.Z tag first, then replace every occurrence of the previous version here and copy the three windows_{amd64,arm64,386} .tar.gz hashes from the new checksums.txt; keep internal/version.Number and the brew/winget/nfpm configs on the same version. JSON has no comments, hence this key (Scoop ignores unknown keys).",
-  "version": "1.0.1",
+  "_comment": "Pinned to signed GitHub Release v1.0.2 artifacts. Hashes are copied verbatim from that release's checksums.txt (SHA-256 of each .tar.gz, NOT of the unpacked golab.exe). URLs were verified reachable. Scoop keeps the .tar.gz form it has always used; winget (20Youssef10.golab.installer.yaml) is the channel that uses the .zip repacks, and both forms are published for every Windows target in v1.0.2. BUMP: publish a new annotated vX.Y.Z tag first, then replace every occurrence of the previous version here and copy the three windows_{amd64,arm64,386} .tar.gz hashes from the new checksums.txt; keep internal/version.Number and the brew/winget/nfpm configs on the same version. JSON has no comments, hence this key (Scoop ignores unknown keys).",
+  "version": "1.0.2",
   "description": "Unofficial Go port of the Google Colab CLI",
   "homepage": "https://github.com/20Youssef10/golab",
   "license": "Apache-2.0",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/20Youssef10/golab/releases/download/v1.0.1/golab_1.0.1_windows_amd64.tar.gz",
-      "hash": "ea586a3ddfbe2522e5c2113bcd47a110b9203dc2d4bf3890b4cedfb897235b1c"
+      "url": "https://github.com/20Youssef10/golab/releases/download/v1.0.2/golab_1.0.2_windows_amd64.tar.gz",
+      "hash": "8ed07d81dcf9216a87d27a3b6bae8ff211ba476bf659806c1ea040ac311ccd50"
     },
     "arm64": {
-      "url": "https://github.com/20Youssef10/golab/releases/download/v1.0.1/golab_1.0.1_windows_arm64.tar.gz",
-      "hash": "f397f8ef53914dc59ce4a0697baa9c0646eb66aa78f502d98721fd14879574a0"
+      "url": "https://github.com/20Youssef10/golab/releases/download/v1.0.2/golab_1.0.2_windows_arm64.tar.gz",
+      "hash": "b515b527a7724c16f7de102937c19bc01ff1ea63a478139ec4a6a9ddb393d201"
     },
     "32bit": {
-      "url": "https://github.com/20Youssef10/golab/releases/download/v1.0.1/golab_1.0.1_windows_386.tar.gz",
-      "hash": "320718ec815ad9f48fd3ef8cd1ad45957ce2702288a35b168f70869c75a1be8c"
+      "url": "https://github.com/20Youssef10/golab/releases/download/v1.0.2/golab_1.0.2_windows_386.tar.gz",
+      "hash": "578fcff5342a4713d116a8edc3d3aa0278105fcb645885ec496535f74df506a9"
     }
   },
   "bin": "golab.exe",

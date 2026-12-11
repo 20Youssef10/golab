@@ -1,11 +1,11 @@
-# winget installer manifest for golab, pinned to the PUBLISHED signed v1.0.1
+# winget installer manifest for golab, pinned to the PUBLISHED signed v1.0.2
 # release (winget's InstallerType has no tar.gz form, so these are the .zip
 # repacks). Each .zip contains golab.exe alone (MCP is `golab mcp`), LICENSE/NOTICE/README
 # and the two Agent Skills, built from the very same CGO-free artifacts as the
 # signed .tar.gz archives consumed by install.sh and `golab update --install`.
 #
 # BLOCKER RESOLVED: the three InstallerSha256 values below are copied verbatim
-# from the signed v1.0.1 checksums.txt (SHA-256 of each .zip, NOT of an
+# from the signed v1.0.2 checksums.txt (SHA-256 of each .zip, NOT of an
 # unpacked .exe and NOT of a .tar.gz repack). The URLs are the canonical
 # published release assets; every .zip also has a cosign keyless bundle and a
 # signed CycloneDX SBOM attestation. Ready for a winget-pkgs PR.
@@ -17,7 +17,7 @@
 # all three winget files, and keep internal/version.Number and the
 # brew/scoop/nfpm configs on that version.
 PackageIdentifier: 20Youssef10.golab
-PackageVersion: 1.0.1
+PackageVersion: 1.0.2
 Platform:
 - Windows.Desktop
 MinimumOSVersion: 10.0.17763.0
@@ -29,13 +29,13 @@ NestedInstallerFiles:
   PortableCommandAlias: golab
 Installers:
 - Architecture: x64
-  InstallerUrl: https://github.com/20Youssef10/golab/releases/download/v1.0.1/golab_1.0.1_windows_amd64.zip
-  InstallerSha256: 55117423f5222e3cbd00bf4dd2b2a7737d4139b6238ee9f3471ec3f672bd8014
+  InstallerUrl: https://github.com/20Youssef10/golab/releases/download/v1.0.2/golab_1.0.2_windows_amd64.zip
+  InstallerSha256: 79654a3ddc195dd1e995b64793223db7abf4869c30fbc0293fb39ecf3d7cd525
 - Architecture: arm64
-  InstallerUrl: https://github.com/20Youssef10/golab/releases/download/v1.0.1/golab_1.0.1_windows_arm64.zip
-  InstallerSha256: cf526fcc991f24d8cdf1b912e4d27728672df9d252fd384c790ebd3549a4f026
+  InstallerUrl: https://github.com/20Youssef10/golab/releases/download/v1.0.2/golab_1.0.2_windows_arm64.zip
+  InstallerSha256: fbbc1000ec04224cb4f900c024e3b7c1bbd8f2da0742cd6c235c5237fa50e095
 - Architecture: x86
-  InstallerUrl: https://github.com/20Youssef10/golab/releases/download/v1.0.1/golab_1.0.1_windows_386.zip
-  InstallerSha256: 12755c2ca32decbfc61a964fd388d961240fa0b7be05feef388aa95ce69f0cb6
+  InstallerUrl: https://github.com/20Youssef10/golab/releases/download/v1.0.2/golab_1.0.2_windows_386.zip
+  InstallerSha256: c9a0999485bee3a5d05afa0a8f2e6f9200d39d7e47005eb4895bc1baaf48792c
 ManifestType: installer
 ManifestVersion: 1.12.0
