@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -36,9 +37,13 @@ func (c *countingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return c.rt.RoundTrip(r)
 }
 
-// Ports upstream tests/test_update.py::test_auto_update_skips_when_recent: a
-// throttled check must not make a network call and must not rewrite LastCheck.
-func TestUpdateThrottledNoNetwork(t *testing.T) {
+// Ports upstream tests/test_update.py::test_auto_update_skips_when_recent
+// for the AUTOMATIC path (update.Check itself still honours the throttle;
+// covered in internal/update tests). The explicit `golab update` command
+// bypasses it: a hand-run update must query now and persist fresh state
+// even when LastCheck is recent (user-reported on v1.0.0: explicit update
+// answered "up to date" from cached state within the throttle window).
+func TestUpdateExplicitCommandBypassesThrottle(t *testing.T) {
 	h := newHarness(t)
 	recent := time.Now().Add(-1 * time.Hour)
 	settings, err := h.deps.SettingsStore.Load()
@@ -49,7 +54,23 @@ func TestUpdateThrottledNoNetwork(t *testing.T) {
 	if err := h.deps.SettingsStore.Save(settings); err != nil {
 		t.Fatal(err)
 	}
-	ct := &countingTransport{rt: http.DefaultTransport}
+	asset := "golab_2.0.0_linux_amd64.tar.gz"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.Contains(r.URL.Path, "/releases/latest"):
+			fmt.Fprintf(w, `{"tag_name":"v2.0.0","prerelease":false,"assets":[`+
+				`{"name":"golab_2.0.0_linux_amd64.tar.gz","browser_download_url":"https://github.com/o/r/releases/download/v2.0.0/golab_2.0.0_linux_amd64.tar.gz"},`+
+				`{"name":"golab_2.0.0_linux_amd64.tar.gz.sigstore.json","browser_download_url":"https://github.com/o/r/releases/download/v2.0.0/golab_2.0.0_linux_amd64.tar.gz.sigstore.json"},`+
+				`{"name":"golab_2.0.0_linux_amd64.tar.gz.sbom.sigstore.json","browser_download_url":"https://github.com/o/r/releases/download/v2.0.0/golab_2.0.0_linux_amd64.tar.gz.sbom.sigstore.json"},`+
+				`{"name":"checksums.txt","browser_download_url":"https://github.com/o/r/releases/download/v2.0.0/checksums.txt"}]}`)
+		case strings.Contains(r.URL.Path, "checksums.txt"):
+			fmt.Fprintf(w, "%s  %s\n", strings.Repeat("0", 64), asset)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	ct := &countingTransport{rt: rewriteTransport{base: http.DefaultTransport, to: mustURL(t, server.URL)}}
 	cfg := update.Config{
 		Owner: "o", Repo: "r", AssetPattern: "golab_.*",
 		CurrentVersion: "1.0.0", LastCheck: &recent, Enabled: true,
@@ -57,17 +78,23 @@ func TestUpdateThrottledNoNetwork(t *testing.T) {
 	}
 	setStreams(h)
 	if code := exitCodeOf(t, runUpdate(context.Background(), h.deps, cfg, false)); code != 0 {
-		t.Fatalf("exit = %d", code)
+		t.Fatalf("exit = %d stderr=%q", code, h.stderr.String())
 	}
-	if ct.n != 0 {
-		t.Fatalf("network calls while throttled: %d", ct.n)
+	if ct.n == 0 {
+		t.Fatal("explicit update made no network calls despite recent LastCheck (throttle must not apply)")
+	}
+	if !strings.Contains(h.stdout.String(), "A new version is available: 2.0.0") {
+		t.Fatalf("stdout lacks the offer: %q", h.stdout.String())
 	}
 	settings, err = h.deps.SettingsStore.Load()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if settings.LastCheck == nil || !settings.LastCheck.Equal(recent) {
-		t.Fatalf("LastCheck changed while throttled: %v", settings.LastCheck)
+	if settings.LastCheck == nil || !settings.LastCheck.After(recent) {
+		t.Fatalf("LastCheck not refreshed by explicit update: %v (was %v)", settings.LastCheck, recent)
+	}
+	if settings.LatestVersion != "2.0.0" {
+		t.Fatalf("LatestVersion = %q, want 2.0.0", settings.LatestVersion)
 	}
 }
 
@@ -123,6 +150,15 @@ func TestUpdateVerificationFailureExitNonzero(t *testing.T) {
 	}
 	if errors.Is(err, update.ErrChecksumMismatch) == false {
 		t.Fatalf("error should wrap ErrChecksumMismatch: %v", err)
+	}
+	// A failed install must not stamp LastCheck: the check remains due so
+	// an immediate retry re-checks instead of answering from cache.
+	settings, err2 := h.deps.SettingsStore.Load()
+	if err2 != nil {
+		t.Fatal(err2)
+	}
+	if settings.LastCheck != nil {
+		t.Fatalf("LastCheck stamped despite failed install: %v", settings.LastCheck)
 	}
 }
 

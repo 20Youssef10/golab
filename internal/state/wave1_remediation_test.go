@@ -104,13 +104,26 @@ func TestWave1LegacyPyPIUpdateURLMigratedOnLoad(t *testing.T) {
 		}
 	}
 
-	// The migration is in-memory on load and persists on the next write.
+	// The migration persists on load itself (still under the store
+	// lock): throttled update checks never write settings back, so an
+	// in-memory-only migration would leave the dead PyPI URL on disk
+	// indefinitely (user-reported on v1.0.0).
 	path := filepath.Join(t.TempDir(), "settings.json")
 	body := `{"update_url": "https://pypi.org/pypi/google-colab-cli/json", "enable_update_check": true}`
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	s := newSettingsStoreOn(t, path)
+	if _, err := s.Load(); err != nil {
+		t.Fatal(err)
+	}
+	b0, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b0), DefaultSettings().UpdateURL) || strings.Contains(string(b0), "pypi") {
+		t.Fatalf("migration not persisted on Load: %s", b0)
+	}
 	if err := s.Update(func(st *Settings) { st.DefaultSession = "s1" }); err != nil {
 		t.Fatal(err)
 	}

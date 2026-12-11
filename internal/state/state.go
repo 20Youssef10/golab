@@ -324,9 +324,16 @@ func (s *SettingsStore) loadLocked() (Settings, error) {
 		// shared with the Python CLI, whose settings.json carries its PyPI
 		// update_url default verbatim. That endpoint is dead for this
 		// binary, so normalise the known legacy value(s) to the golab
-		// default. The migration is in-memory only here; it is persisted
-		// on the next Save/Update write. Custom URLs are untouched.
+		// default. Persist immediately (still under the store lock):
+		// throttled update checks never write settings back, so an
+		// in-memory-only migration would leave the dead PyPI URL on disk
+		// indefinitely (user-reported on v1.0.0). Best-effort: a failed
+		// rewrite only logs — the returned settings are already migrated.
+		// Custom URLs are untouched.
 		out.UpdateURL = DefaultSettings().UpdateURL
+		if err := writeJSON(s.path, out); err != nil {
+			logx.Logger().Debug("state: persist legacy update_url migration failed", "error", err)
+		}
 	}
 	return out, nil
 }

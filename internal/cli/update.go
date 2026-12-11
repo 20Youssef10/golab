@@ -37,8 +37,10 @@ func persistUpdateCheck(d *app.Deps, rel *update.Release) {
 // performs the signed self-update. Kept separate from Check so the whole flow
 // can be exercised against a local fake release server in tests.
 func applyUpdate(ctx context.Context, d *app.Deps, cfg update.Config, rel *update.Release, due, doInstall bool) error {
-	if due {
-		persistUpdateCheck(d, rel)
+	persist := func() {
+		if due {
+			persistUpdateCheck(d, rel)
+		}
 	}
 	// Both primary result lines are program output -> stdout, without the
 	// [colab] diagnostic prefix (agentout contract), matching upstream.
@@ -46,17 +48,25 @@ func applyUpdate(ctx context.Context, d *app.Deps, cfg update.Config, rel *updat
 	// stderr.
 	if rel == nil {
 		fmt.Fprintf(d.Stdout, "Colab CLI is up to date (version: %s).\n", cfg.CurrentVersion)
-	} else {
-		fmt.Fprintf(d.Stdout, "A new version is available: %s (current: %s).\n", rel.Version, cfg.CurrentVersion)
-		fmt.Fprintf(d.Stdout, "Run 'golab update --install' to upgrade in place.\n")
+		persist()
+		return nil
 	}
-	if !doInstall || rel == nil {
+	fmt.Fprintf(d.Stdout, "A new version is available: %s (current: %s).\n", rel.Version, cfg.CurrentVersion)
+	fmt.Fprintf(d.Stdout, "Run 'golab update --install' to upgrade in place.\n")
+	if !doInstall {
+		persist()
 		return nil
 	}
 	if err := update.VerifyAndInstall(ctx, cfg, rel); err != nil {
+		// Do NOT persist the throttle stamp on failure: the check was
+		// due and remains due, so an immediate retry re-checks instead
+		// of being throttled by the stamp this failed attempt created
+		// (user-reported on v1.0.1: a timed-out signature download made
+		// the next `golab update` answer "up to date" from cache).
 		return exitCausef(1, err, "[colab] Update verification failed: %s: %s",
 			logx.Redact(err.Error()), strings.Join(updateErrorSentinels(err), ", "))
 	}
+	persist()
 	fmt.Fprintf(d.Stderr, "[colab] Installed version %s.\n", rel.Version)
 	return nil
 }
@@ -84,10 +94,18 @@ func updateErrorSentinels(err error) []string {
 	return out
 }
 
-// runUpdate performs the throttled release check and applies its result. The
+// runUpdate performs the release check and applies its result. The
 // pinned source and current version come from app.UpdateConfig; only the
 // verified LastCheck/LatestVersion state is written back.
+//
+// The explicit `golab update` command always checks now: cfg.LastCheck is
+// cleared so the 24h throttle that governs the automatic notice
+// (update.Check callers in root.go) does not make a hand-run update
+// answer from cached state without any network call. (User-reported on
+// v1.0.0: `golab update` said "up to date (1.0.0)" within a day of the
+// 1.0.1 release because the automatic check had stamped last_check.)
 func runUpdate(ctx context.Context, d *app.Deps, cfg update.Config, doInstall bool) error {
+	cfg.LastCheck = nil
 	rel, due, err := update.Check(ctx, cfg)
 	if err != nil {
 		return errors.New("Update check failed: " + err.Error())
