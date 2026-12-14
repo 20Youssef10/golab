@@ -4,6 +4,10 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Manual re-runs; also dispatched by release.yml's packaging job after it
+  # pushes the post-release pin commit with GITHUB_TOKEN (such pushes do
+  # not trigger workflows by themselves; workflow_dispatch is exempt).
+  workflow_dispatch:
 
 permissions:
   contents: read

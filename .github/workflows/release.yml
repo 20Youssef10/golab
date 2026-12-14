@@ -343,3 +343,72 @@ jobs:
             echo "verified cyclonedx SBOM attestation for $(basename "$artifact")"
           done
           echo "release assets by class:"; cat /tmp/assets.txt
+
+  # --- Post-release packaging pins ------------------------------------------
+  # After `sign` publishes the release, pin brew/scoop/winget/nfpm and the
+  # install-scripts guard fixture to the new checksums.txt on main, so the
+  # per-release manual download -> script -> commit -> wait loop is gone.
+  # No `release` environment here: `sign` already passed the approval gate
+  # and this job cannot run without it (`needs: sign`). It executes only
+  # the first-party pin script from main and never touches signing material
+  # or release assets. The pinned certificate identity is unaffected: the
+  # SAN names this workflow file and the signing job, neither of which
+  # changes.
+  packaging:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: sign
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # push the pin commit to main
+      actions: write # dispatch ci.yml (see below)
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Pin packaging manifests and guard fixture to the published checksums
+        env:
+          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          python3 scripts/update-packaging.py "$version"
+          gofmt -w internal/update/install_scripts_test.go
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git diff --quiet; then
+            echo "packaging already pinned to v${version}; nothing to commit"
+            exit 0
+          fi
+          git add packaging internal/update/install_scripts_test.go
+          git commit -m "chore(packaging): pin winget/brew/scoop/nfpm to v${version}"
+          # main may have advanced since checkout; rebase the pin commit on
+          # top and retry instead of failing the (already published) release.
+          pushed=0
+          for attempt in 1 2 3; do
+            git fetch origin main
+            git rebase origin/main
+            if git push origin HEAD:main; then
+              pushed=1
+              break
+            fi
+            echo "push attempt ${attempt} rejected; retrying"
+            sleep 10
+          done
+          test "$pushed" = 1 || {
+            echo "FAIL: could not push packaging pin commit after 3 attempts" >&2
+            exit 1
+          }
+          # A push made with GITHUB_TOKEN does not trigger further workflow
+          # runs (recursion guard), so dispatch CI on the new HEAD
+          # explicitly; workflow_dispatch is exempt from that guard.
+          gh workflow run ci.yml --ref main
