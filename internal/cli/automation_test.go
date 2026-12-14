@@ -516,12 +516,6 @@ func (s *propagationScript) next() propResponse {
 	return propResponse{success: true}
 }
 
-func (s *propagationScript) count() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.calls
-}
-
 func (s *propagationScript) hasConfirms() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
