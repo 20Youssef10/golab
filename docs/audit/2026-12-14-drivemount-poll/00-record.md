@@ -81,3 +81,36 @@ Verification: no local builds on this host (CI is the verifier);
 step. Rules: British English; no fabricated live claims — the live
 re-proof is the user's own `new --mount-drive` run on the fixed
 binary.
+
+## Outcome (2026-12-14)
+
+- Fix landed in `eb231ae`; first CI red was lint only (now-unused
+  `propagationScript.count`) → removed in `842bf56`, all workflows
+  green. Regression test passes in CI as written.
+- Bump `25e68e4`, CI green; annotated tag `v1.0.3` at `25e68e4`;
+  release run 49202224793 completed success after owner approval
+  (49 assets, no draft/prerelease).
+- **Live proof:** checksum-verified v1.0.2 linux-arm64 binary
+  self-updated via the signed path to 1.0.3 (first attempt hit a
+  network timeout; the immediate retry re-checked and installed —
+  no throttle freeze), reports `golab 1.0.3`, `doctor` exit 0. The
+  requester's installed binary was updated to 1.0.3 the same way.
+- Packaging pins refreshed manually for v1.0.3 in `f724858`
+  (published-checksums hash cross-checked; its ci run lost only the
+  macos-latest job to a runner cancellation, all other jobs green).
+- **Packaging automation added in `b151580`** (requester-suggested):
+  `release.yml` gains a `packaging` job (`needs: sign`, no separate
+  environment gate) that runs the pin script against the
+  just-published `checksums.txt`, commits as `github-actions[bot]`,
+  pushes with rebase retries, and dispatches `ci.yml` on the new
+  HEAD (`workflow_dispatch` trigger added; `GITHUB_TOKEN` pushes do
+  not trigger workflows, and `workflow_dispatch` is exempt from that
+  guard, so no PAT secret is required). `update-packaging.py` now
+  also bumps leftover previous-version packaging comments and
+  regenerates the install-scripts guard fixture, absorbing the
+  former manual `sed` + ad-hoc fixture steps; verified idempotent
+  against v1.0.3 (zero diff). First live exercise is the next
+  release. CI on `b151580`: attempt 1 failed two `internal/runtime`
+  cancellation-timing tests on a loaded macos-15-intel runner
+  (unrelated to the diff); attempt 2 green.
+- This record commit re-verifies on final HEAD.
