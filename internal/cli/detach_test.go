@@ -89,7 +89,7 @@ func TestRunDetachMountDriveBeforeLauncher(t *testing.T) {
 	fixDetachSeams(t, h, "run-detmount")
 	installScriptedPropagation(h, &propagationScript{responses: []propResponse{
 		{success: false, uri: "https://consent.example/auth"},
-		{success: true},
+		{success: true}, // later dry runs unused: polling attempts the real Confirm, which the fake answers success
 	}})
 	driveKernelScript(h, "cm-detmount")                                     // mount cell (consent round-trip)
 	h.kernel.Script(fakekernel.Status("idle"), fakekernel.Reply("ok", nil)) // launcher cell

@@ -10,6 +10,22 @@ on-disk schema or persisted token format (per AGENTS.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Consent polling (`new`/`run --mount-drive`, `drivemount
+  --wait-for-consent`) now attempts the real propagation instead of
+  dry-run probes.** The poll waited for a dry-run POST to report
+  `success=true`, but the control plane's dry-run keeps reporting
+  unauthorized until a `dryrun=false` Confirm consumes the browser
+  consent (the step the interactive Enter flow has always taken). The
+  poll could therefore never observe a completed consent: it burned
+  the full 5-minute budget and failed with "Drive credentials could
+  not be propagated" + `ValueError: mount failed`, even after the
+  user approved Drive access in the browser. Each poll iteration now
+  mints a fresh token and attempts the Confirm, exactly like pressing
+  Enter, so a completed browser consent is picked up within one
+  interval.
+
 ## [1.0.2] - 2026-12-11
 
 ### Fixed

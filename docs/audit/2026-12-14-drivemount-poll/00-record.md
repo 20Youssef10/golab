@@ -1,0 +1,83 @@
+# Drive consent polling live failure — record (2026-12-14)
+
+Orchestrator-owned. Base HEAD: `41f0bcb` (v1.0.2, CI all green).
+
+## Live report (user, 2026-12-14)
+
+`golab new --mount-drive` created session `c5d868`, opened the Drive
+consent page, then after ~5m40s reported:
+
+```text
+[colab] Drive credentials could not be propagated.
+[colab] Server said: context deadline exceeded: last propagation probe failed
+...
+ValueError: mount failed
+[colab] --mount-drive: drive.mount failed: ValueError: mount failed
+```
+
+Immediately afterwards, plain `golab drivemount` on the same session
+succeeded via the interactive path ("Press Enter…" → "Credentials
+propagated. Resuming mount…" → "Mounted at /content/drive").
+
+## Diagnosis
+
+The two paths diverge in `internal/cli/automation.go` (`mountDrive`
+hook goroutine) only in how they wait for browser consent:
+
+- Interactive (works): show URL → wait for Enter → `CredProp.Confirm`
+  (POST `dryrun=false`).
+- Polling (`new`/`run --mount-drive`, `drivemount --wait-for-consent`):
+  show URL → `pollForConsent` repeatedly probing
+  `CredentialsPropagation` — a GET plus a **dry-run** POST
+  (`dryrun=true`) — waiting for `success=true`, then `Confirm`.
+
+A dry-run probe can never observe a completed consent. Upstream
+`google-colab-cli` 0.8.1 `commands/automation.py` (fetched from PyPI
+for this investigation) contains no polling at all: dry-run POST →
+challenge → Enter → `dryrun=false` POST judged by HTTP 200. The
+control plane's dry-run reports whether propagation *would* be
+needed and issues the redirect; the actual authorization state
+change is consumed by the `dryrun=false` Confirm. `fakecolab`
+encodes the same semantics (dry-run always unauthorized when a
+propagate URL is set; `dryrun=false` always success) — but the
+polling tests scripted an invented "dry-run flips to success on
+poll" behaviour, so the suite never modelled the real plane here.
+
+Net effect: the poll burned the full 300s budget, reported failure,
+sent the deferred `colab_reply` unpropagated, and the kernel mount
+died with `ValueError: mount failed` at its 330s timeout.
+
+## Fix (test-first)
+
+- `internal/cli/automation.go`: the polling probe now mints a fresh
+  XSRF token via `CredentialsPropagation` and attempts the real
+  `Confirm` (`dryrun=false`) each iteration — the exact step the
+  interactive path takes after Enter. A refused attempt
+  (`success=false` or a transient error retained by
+  `pollForConsent`) means consent has not landed yet; the first
+  attempt after the browser consent propagates and ends the poll.
+  The trailing `Confirm` is skipped when the poll already propagated
+  (`propagated` flag); interactive/`--yes` paths unchanged.
+- `internal/cli/automation_test.go`: `propagationScript` learns
+  scripted Confirm outcomes (`confirms []bool`, intercepted
+  `dryrun=false` POSTs) and `stickyDryRun` (dry-runs stay
+  unauthorized forever, modelling the real plane).
+  `TestDriveMountWaitForConsentSkipsStdin` rewritten as the
+  regression test: sticky-unauthorized dry-runs, Confirm refused
+  twice then propagated; asserts exit 0, "Credentials propagated",
+  zero stdin reads, no Enter prompt, exactly 3 Confirm attempts, and
+  the `colab_reply` delivered. (On the old code this test cannot
+  pass: the dry-run probe observes unauthorized until the 300s poll
+  deadline, so no propagation message and zero Confirm attempts.)
+- Stale "first poll flips it" comments in the session/run/detach
+  polling tests corrected (scripts unchanged; they still pass
+  because the poll now ignores the dry-run result and the fake
+  answers the Confirm with success).
+- `CHANGELOG.md` `[Unreleased]` entry; `docs/USAGE.md` polling
+  description corrected in the same commit.
+
+Verification: no local builds on this host (CI is the verifier);
+`make check` on the fix commit must be green before any release
+step. Rules: British English; no fabricated live claims — the live
+re-proof is the user's own `new --mount-drive` run on the fixed
+binary.

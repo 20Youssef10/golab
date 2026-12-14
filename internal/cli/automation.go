@@ -350,9 +350,12 @@ func waitForEnter(ctx context.Context, d *app.Deps) {
 
 // Consent in a browser is inherently interactive, so a fully click-free
 // drivemount is impossible. The most we can automate is the *wait*: poll the
-// control plane until it observes that propagation succeeded, instead of
-// asking the user to press Enter. Bound the wait so a headless host cannot
-// hang forever (matches interactiveAutomationTimeout's rationale).
+// control plane until propagation succeeds, instead of asking the user to
+// press Enter. Each poll iteration attempts the real dryrun=false Confirm
+// (see mountDrive): a dry-run probe can never observe a completed consent,
+// because the dry-run POST keeps reporting unauthorized until a Confirm
+// consumes it. Bound the wait so a headless host cannot hang forever
+// (matches interactiveAutomationTimeout's rationale).
 const (
 	consentPollInterval = 2 * time.Second
 	consentPollTimeout  = 5 * time.Minute
@@ -659,6 +662,10 @@ func mountDrive(ctx context.Context, d *app.Deps, cmd *cobra.Command, name, path
 				reportDriveFailure(d, s.Name, err)
 				return
 			}
+			// propagated marks that a dryrun=false Confirm already ran
+			// (the polling branch below), so the trailing Confirm after
+			// this block must not run a second time.
+			propagated := false
 			if !cp.Success {
 				if cp.UnauthorizedRedirectURI == "" {
 					reportDriveFailure(d, s.Name, nil)
@@ -671,24 +678,51 @@ func mountDrive(ctx context.Context, d *app.Deps, cmd *cobra.Command, name, path
 				// plane; --yes skips the prompt too (and goes straight to Confirm).
 				switch {
 				case waitForConsent:
+					// Poll with the real propagation attempt, never
+					// with dry-run probes. The dry-run POST keeps
+					// reporting unauthorized until a dryrun=false
+					// Confirm consumes the browser consent — that
+					// is the only step upstream's automation.py
+					// takes after Enter, and probing dry-run for
+					// success=true can therefore never observe a
+					// completed consent (live v1.0.2: polling
+					// `new --mount-drive` burned the full 300s and
+					// failed, while the interactive Enter->Confirm
+					// `drivemount` succeeded immediately). Each
+					// iteration mints a fresh XSRF token and
+					// attempts the Confirm; a refused attempt
+					// (success=false, or a transient error kept by
+					// pollForConsent) just means consent has not
+					// landed yet.
 					cp, err = pollForConsent(ctx, consentPollTimeout, consentPollInterval,
 						func(c context.Context) (*colabapi.CredProp, error) {
-							return client.CredentialsPropagation(c, s.Endpoint)
+							fresh, err := client.CredentialsPropagation(c, s.Endpoint)
+							if err != nil {
+								return nil, err
+							}
+							return fresh.Confirm(c)
 						})
 					if err != nil {
 						reportDriveFailure(d, s.Name, err)
 						return
 					}
+					propagated = true
 				case assumeYes(cmd):
 					// Non-interactive confirmation already granted.
 				default:
 					waitForEnter(ctx, d)
 				}
 			}
-			final, err := cp.Confirm(ctx)
-			if err != nil {
-				reportDriveFailure(d, s.Name, err)
-				return
+			// The polling branch already propagated via its final
+			// Confirm attempt; the interactive/--yes paths propagate
+			// here, mirroring upstream's post-Enter dryrun=false POST.
+			final := cp
+			if !propagated {
+				final, err = cp.Confirm(ctx)
+				if err != nil {
+					reportDriveFailure(d, s.Name, err)
+					return
+				}
 			}
 			if final.Success {
 				fmt.Fprintln(d.Stderr, "[colab] Credentials propagated. Resuming mount...")

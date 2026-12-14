@@ -847,7 +847,7 @@ func TestNewMountDriveSuccess(t *testing.T) {
 	h := newHarness(t)
 	installScriptedPropagation(h, &propagationScript{responses: []propResponse{
 		{success: false, uri: "https://consent.example/auth"}, // initial dry run
-		{success: true}, // first poll flips it
+		{success: true}, // later dry runs unused: polling attempts the real Confirm, which the fake answers success
 	}})
 	driveKernelScript(h, "cm-newmount")
 
@@ -957,7 +957,7 @@ func TestNewMountDriveInputRequestDoesNotReadStdin(t *testing.T) {
 	h := newHarness(t)
 	installScriptedPropagation(h, &propagationScript{responses: []propResponse{
 		{success: false, uri: "https://consent.example/auth"}, // initial dry run
-		{success: true}, // first poll flips it
+		{success: true}, // later dry runs unused: polling attempts the real Confirm, which the fake answers success
 	}})
 	reply := replyOK()
 	reply.Delay = 700 * time.Millisecond

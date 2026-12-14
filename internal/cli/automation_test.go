@@ -481,12 +481,25 @@ type propResponse struct {
 	uri     string
 }
 
-// propagationScript scripts only the dry-run POST. The XSRF GET still goes to
-// the real fake control plane, so token handling stays exercised.
+// propagationScript scripts the propagation POSTs. The XSRF GET still goes
+// to the real fake control plane, so token handling stays exercised.
+// responses scripts dry-run (dryrun=true) POSTs; confirms scripts the real
+// propagation POSTs (dryrun=false, CredProp.Confirm). An exhausted script
+// defaults to success, matching the fake control plane's own default, unless
+// stickyDryRun is set.
 type propagationScript struct {
 	mu        sync.Mutex
 	responses []propResponse
 	calls     int
+	// stickyDryRun repeats the last scripted dry-run response once the
+	// list is exhausted instead of flipping to success. It models the
+	// real control plane, whose dry-run POST keeps reporting
+	// unauthorized until a dryrun=false Confirm consumes the browser
+	// consent (live v1.0.2 regression: polling dry-runs for success
+	// burned the full 300s consent budget and always failed).
+	stickyDryRun bool
+	confirms     []bool
+	confirmCalls int
 }
 
 func (s *propagationScript) next() propResponse {
@@ -497,6 +510,9 @@ func (s *propagationScript) next() propResponse {
 	if i < len(s.responses) {
 		return s.responses[i]
 	}
+	if s.stickyDryRun && len(s.responses) > 0 {
+		return s.responses[len(s.responses)-1]
+	}
 	return propResponse{success: true}
 }
 
@@ -506,12 +522,53 @@ func (s *propagationScript) count() int {
 	return s.calls
 }
 
+func (s *propagationScript) hasConfirms() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.confirms) > 0
+}
+
+func (s *propagationScript) nextConfirm() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i := s.confirmCalls
+	s.confirmCalls++
+	if i < len(s.confirms) {
+		return s.confirms[i]
+	}
+	return true
+}
+
+func (s *propagationScript) confirmCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.confirmCalls
+}
+
 type scriptedPropagationTransport struct {
 	base   http.RoundTripper
 	script *propagationScript
 }
 
 func (t *scriptedPropagationTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	// Scripted Confirm (dryrun=false) outcomes take precedence when the
+	// script defines any; otherwise the POST reaches the fake control
+	// plane, which answers success (its own default).
+	if req.Method == http.MethodPost &&
+		strings.HasPrefix(req.URL.Path, "/tun/m/credentials-propagation/") &&
+		req.URL.Query().Get("dryrun") == "false" &&
+		t.script.hasConfirms() {
+		body := `{"success":true}`
+		if !t.script.nextConfirm() {
+			body = `{"success":false,"unauthorized_redirect_uri":"https://consent.example/auth"}`
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(body)),
+			Request:    req,
+		}, nil
+	}
 	if req.Method == http.MethodPost &&
 		strings.HasPrefix(req.URL.Path, "/tun/m/credentials-propagation/") &&
 		req.URL.Query().Get("dryrun") == "true" {
@@ -557,18 +614,31 @@ func driveKernelScript(h *testHarness, id string) {
 }
 
 // TestDriveMountWaitForConsentSkipsStdin is the end-to-end form of the issue
-// #258 headless case: the fake control plane reports Success:false on the
-// initial dry run and Success:true on the first poll. The mount must finish
-// with zero stdin reads and never print the interactive Enter prompt.
+// #258 headless case, and the regression test for the live v1.0.2 failure
+// where `golab new --mount-drive` burned the full 300s consent poll and
+// reported "Drive credentials could not be propagated" even though the user
+// had consented in the browser, while a following interactive `drivemount`
+// (Enter -> Confirm) succeeded at once. Root cause: the poll probed with
+// dry-run POSTs waiting for success=true, but the real control plane's
+// dry-run keeps reporting unauthorized until a dryrun=false Confirm consumes
+// the consent — exactly what upstream's automation.py does after Enter, and
+// what fakecolab encodes. So this script keeps every dry-run unauthorized
+// (sticky) and lets only the Confirm attempts progress: refused, refused,
+// then propagated. The mount must finish with zero stdin reads, never print
+// the interactive Enter prompt, and have polled via real Confirm attempts.
 func TestDriveMountWaitForConsentSkipsStdin(t *testing.T) {
 	t.Setenv("COLAB_ASSUME_YES", "")
 	t.Setenv("COLAB_TEST_STDIN_TTY", "0")
 	h := newHarness(t)
 	h.putSession(t, "s1")
-	installScriptedPropagation(h, &propagationScript{responses: []propResponse{
-		{success: false, uri: "https://consent.example/auth"}, // initial dry run
-		{success: true}, // first poll flips it
-	}})
+	script := &propagationScript{
+		responses: []propResponse{
+			{success: false, uri: "https://consent.example/auth"}, // initial dry run
+		},
+		stickyDryRun: true,                       // dry runs never flip to success (real plane)
+		confirms:     []bool{false, false, true}, // poll attempts: consent lands on the 3rd
+	}
+	installScriptedPropagation(h, script)
 	driveKernelScript(h, "cm-258")
 
 	stdin := &countingStdin{}
@@ -588,8 +658,8 @@ func TestDriveMountWaitForConsentSkipsStdin(t *testing.T) {
 	if got := stdin.count(); got != 0 {
 		t.Fatalf("stdin reads = %d; want 0 (poll must not wait for Enter)", got)
 	}
-	if got := h.deps.Auth.(fakeAuth).client.Transport.(*scriptedPropagationTransport).script.count(); got < 2 {
-		t.Fatalf("propagation calls = %d; want >= 2 (initial + poll)", got)
+	if got := script.confirmCount(); got != 3 {
+		t.Fatalf("confirm attempts = %d; want 3 (poll must attempt the real dryrun=false propagation, not dry-run probes)", got)
 	}
 	inputs := waitInputs(t, h, 1)
 	if !strings.Contains(string(inputs[0].Value), `"type":"colab_reply"`) {
