@@ -18,6 +18,14 @@ echo "$PREFIX"          # e.g. /data/data/com.termux/files/usr
 command -v curl tar sha256sum
 ```
 
+> **Shortcut:** the repository's `install.sh` performs the §2–§4
+> download and verification for you and installs into
+> `$HOME/.local/bin` by default — pass `--dir "$PREFIX/bin"` to
+> install onto the Termux `PATH` directly. It bootstraps the pinned
+> cosign itself when absent. This guide's manual steps remain the
+> reference path, and every verification caveat in this document
+> applies to the shortcut equally.
+
 ## 2. Download the latest linux/arm64 release
 
 Termux on ARM devices uses the standard **`linux/arm64`** Go release asset. There is no `GOOS=android` artifact — `.goreleaser.yaml` builds only `linux`, `darwin`, `windows` and `freebsd`, and `arm64` is in the GOARCH matrix. The steps below fetch the **latest** release tag at install time (not a pinned version), so re-running them upgrades you:

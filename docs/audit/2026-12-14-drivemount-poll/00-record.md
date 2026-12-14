@@ -114,3 +114,15 @@ binary.
   cancellation-timing tests on a loaded macos-15-intel runner
   (unrelated to the diff); attempt 2 green.
 - This record commit re-verifies on final HEAD.
+- **Docs pass (same day, requester-prompted):** README Install
+  restructured to document every method with exact commands —
+  verified `install.sh`/`install.ps1` (previously described only in
+  prose, with no fetch+run command anywhere), `go install`, manual
+  archive, Homebrew/Scoop/winget/nfpm from `packaging/` with honest
+  channel status, the GHCR distroless image, source build, and
+  updating; README Status reformatted as a patch list; RELEASING §2
+  job count corrected and §4 rewritten for the automated packaging
+  job; FAQ gained an install/update entry; docs-site distribution
+  lede (was still v1.0.0) and quickstart card refreshed;
+  INSTALL-TERMUX gained the installer shortcut note. No functional
+  changes.

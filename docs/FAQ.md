@@ -19,6 +19,22 @@ Upstream HEAD `0abf82d` — the `v0.8.0` tag plus five commits — analysed on
 `golab version` prints `golab 1.0.3 (compatible with google-colab-cli
 0.8.x+HEAD)`.
 
+## How do I install `golab`, and how do I update it?
+
+The short version is in the README's Install section: the verified
+`install.sh` / `install.ps1` installers (checksum + cosign signature
+checked before anything is extracted; Agent Skills included),
+`go install github.com/20Youssef10/golab/cmd/golab@latest`, a manual
+release archive, the Homebrew/Scoop/winget/nfpm manifests in
+`packaging/`, the distroless `ghcr.io/20youssef10/golab` image, or a
+source build (`make build`). On Termux, see
+[INSTALL-TERMUX.md](INSTALL-TERMUX.md). To update an existing binary,
+run `golab update --install` — it verifies checksums, signature and
+SBOM before replacing the binary and refuses downgrades — or simply
+re-run your installer/package manager. See
+[How do I verify a release?](#how-do-i-verify-a-release) for the
+manual verification commands.
+
 ## What OAuth scopes does `golab` request?
 
 The default (`--scopes full`, also `COLAB_SCOPES=full`) requests the same six

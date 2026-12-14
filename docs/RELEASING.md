@@ -59,9 +59,11 @@ git push origin vX.Y.Z          # never force-push tags; never force-push main
 
 Pushing `v*` triggers [`.github/workflows/release.yml`](../.github/workflows/release.yml)
 (`on: push: tags: - "v*"`). **Do not rename that workflow file** — its path is
-part of the updater's pinned signing identity (§5). The workflow has two
-jobs in the same file, so the pinned certificate
-identity (§5) is unchanged by the split. The `build` job holds only
+part of the updater's pinned signing identity (§5). The workflow's
+`build` and `sign` jobs live in the same file, so the pinned
+certificate identity (§5) is unchanged by the split; a third
+`packaging` job (§4) runs after publishing and holds no signing
+rights. The `build` job holds only
 `contents: read` (no `id-token: write`, no `contents: write`); the `sign`
 job alone holds `contents: write` + `id-token: write`, has no checkout,
 and executes no build code — it only handles the already-built bytes.
@@ -153,19 +155,31 @@ release.
 
 ## 4. Update the distribution pins
 
-After the release workflow publishes `checksums.txt`, pin every external
-channel to the exact signed bytes:
+Automated: after `sign` publishes the release, the workflow's
+`packaging` job runs the pin script against the just-published
+`checksums.txt`, commits any changes to `packaging/` and the
+install-scripts guard fixture to `main` as `github-actions[bot]`
+(with rebase retries if `main` moved), and dispatches CI on that
+commit. No manual step is needed per release; the pin commit appears
+on `main` like any other and is reviewed in the ordinary way.
+
+Manual fallback (identical result):
 
 ```bash
 python3 scripts/update-packaging.py X.Y.Z
+gofmt -w internal/update/install_scripts_test.go
+git add packaging internal/update/install_scripts_test.go
 ```
 
 The script fetches the immutable `checksums.txt`, rewrites
-`packaging/golab.rb` (Homebrew), `packaging/golab.json` (Scoop), the three
-winget manifests and `packaging/nfpm.yaml`. A missing platform is a hard
-error, never a guessed hash. Review the diff, commit it to `main`, and open the
-winget-pkgs PR (winget manifests are submitted upstream; Homebrew/Scoop/nfpm
-consumers read this repository's files).
+`packaging/golab.rb` (Homebrew), `packaging/golab.json` (Scoop), the
+three winget manifests and `packaging/nfpm.yaml`, bumps leftover
+previous-version mentions in packaging comments, and regenerates the
+`publishedV<version>` guard fixture in
+`internal/update/install_scripts_test.go` from the same file. A
+missing platform is a hard error, never a guessed hash. The winget
+manifests are then submitted upstream as a `microsoft/winget-pkgs`
+PR; Homebrew/Scoop/nfpm consumers read this repository's files.
 
 ## 5. Updater identity pin
 
