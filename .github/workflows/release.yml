@@ -492,6 +492,9 @@ jobs:
           "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "title=$title" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "proceed=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          # pwsh otherwise exits with the last native command's code
+          # (the expected gh api 404 above), failing the step.
+          exit 0
 
       - name: Download and verify wingetcreate
         if: steps.meta.outputs.proceed == 'true'
