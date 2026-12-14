@@ -10,6 +10,8 @@ on-disk schema or persisted token format (per AGENTS.md).
 
 ## [Unreleased]
 
+## [1.0.3] - 2026-12-14
+
 ### Fixed
 
 - **Consent polling (`new`/`run --mount-drive`, `drivemount

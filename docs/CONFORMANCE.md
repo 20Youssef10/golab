@@ -51,7 +51,7 @@
 
 | Layer | Requirement (docs/07 §1) | Status | Evidence / gap |
 |---|---|---|---|
-| **L1 Unit** | every PR, 6 OSes, `-race` | ✅ | 1,230 `Test*` + 3 `Fuzz*` functions (1,233 in total, excluding 7 `TestMain`) in 199 `_test.go` files across 35 packages with tests (42 total); `ci.yml` runs `go vet` + `go test -race -count=1` on 6 runners. (Counts recomputed 2026-12-11 for v1.0.2; update-check fixes modified existing tests only, count unchanged from v1.0.1.) |
+| **L1 Unit** | every PR, 6 OSes, `-race` | ✅ | 1,230 `Test*` + 3 `Fuzz*` functions (1,233 in total, excluding 7 `TestMain`) in 199 `_test.go` files across 35 packages with tests (42 total); `ci.yml` runs `go vet` + `go test -race -count=1` on 6 runners. (Counts recomputed 2026-12-11 for v1.0.2; the v1.0.3 consent-poll fix modified existing tests only, count unchanged.) |
 | **L2 Component (fakes)** | fakecolab / fakekernel / fakesshd scenario | 🟡 | All three fakes exist with fault injection; the full `new→exec→upload→download→ls→rm→stop` scenario is split across package tests, not one entry point. |
 | **L3 Golden** | fixtures + normalisation + `--update` | 🟡 | **Eight scenarios** (32 byte-exact fixture files, `{cmd,stdout,stderr,exit}` each) checked in: `version`, `help-version`, `readme`, `skill`, `compat-report`, `audit-local`, `state-report`, `doctor-config`. `make golden` runs them in CI; `--scenario wire` still needs human-supplied redacted captures. |
 | **L4 Differential** | Python ↔ Go via intercepting proxy, ≥40 scenarios | 🔴 → 🟡 | `scripts/differential.sh` skeleton (help/version + normalisation + diff; run locally 2026-12-08 against Python CLI 0.8.1.dev — `version` diffs intentionally on binary name/version); proxy/CA bootstrap and the remaining scenarios are TODO (external tooling + human account). |
@@ -366,6 +366,17 @@ applies to the specific check named, not to the whole layer.
    per future tag.
 
 ## Change log
+
+- 2026-12-14 — **v1.0.3: Drive consent polling fix.** The
+  `--wait-for-consent` poll (used by `new`/`run --mount-drive`) now
+  attempts the real `dryrun=false` Confirm each iteration instead of
+  dry-run probes waiting for `success=true` — the dry-run POST keeps
+  reporting unauthorized until a Confirm consumes the browser
+  consent, so the old poll always burned its full 300s budget and
+  failed (`ValueError: mount failed`) even after the user consented,
+  while the interactive Enter flow succeeded at once. Regression
+  test scripts sticky-unauthorized dry-runs with Confirm
+  refused-then-propagated. Test count unchanged (1,230).
 
 - 2026-12-11 — **v1.0.2: update-check throttle fixes.** Explicit
   `golab update` bypasses the 24h auto-notice throttle; failed installs

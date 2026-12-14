@@ -32,10 +32,14 @@ losing sessions. This is a community port, not a Google product. “Google” an
   confirm-gated) with JSON Schema enums and an optional bearer-token HTTP
   transport — in the same binary as the CLI.
 
-## Status (v1.0.2)
+## Status (v1.0.3)
 
-`v1.0.2` is the current release (2026-12-11; patch fixing the update
-check: explicit `golab update` always re-checks instead of answering
+`v1.0.3` is the current release (2026-12-14; patch fixing Drive
+consent polling: `new`/`run --mount-drive` and `drivemount
+--wait-for-consent` now attempt the real propagation Confirm each
+poll iteration instead of dry-run probes that could never observe a
+completed browser consent). `v1.0.2` (2026-12-11) fixed the update
+check (explicit `golab update` always re-checks instead of answering
 from the 24h-throttled cache, failed installs no longer stamp
 `last_check`, and the legacy PyPI `update_url` migration persists on
 load). `v1.0.1` (2026-12-11) patched drivemount consent timing (kernel

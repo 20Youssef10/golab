@@ -4,7 +4,7 @@ package version
 import "fmt"
 
 // Number is the semantic version of this build.
-const Number = "1.0.2"
+const Number = "1.0.3"
 
 // Upstream is the google-colab-cli release line this build targets. It is
 // deliberately a compatibility range ("0.8.x" plus untagged HEAD), not a
