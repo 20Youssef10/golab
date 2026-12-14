@@ -142,10 +142,11 @@ release automatically (see [docs/RELEASING.md](docs/RELEASING.md) §4):
   (formula in this repository; there is no tap yet).
 - **Scoop** — `scoop install https://raw.githubusercontent.com/20Youssef10/golab/main/packaging/golab.json`
   (manifest in this repository).
-- **winget** — `winget install 20Youssef10.golab` once the submitted
-  manifests are listed in `microsoft/winget-pkgs`; until then, import
-  the local manifests from `packaging/` with winget's `--manifest`
-  option.
+- **winget** — the pinned manifests are submitted to
+  `microsoft/winget-pkgs` automatically on each release; once listed,
+  `winget install 20Youssef10.golab`. Until the first submission is
+  merged, import the local manifests from `packaging/` with winget's
+  `--manifest` option.
 - **nfpm (.deb/.rpm/.apk)** — no packages are published as release
   assets; build one yourself from a release binary with
   `nfpm package -f packaging/nfpm.yaml` (the config deliberately

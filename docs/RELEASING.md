@@ -61,9 +61,10 @@ Pushing `v*` triggers [`.github/workflows/release.yml`](../.github/workflows/rel
 (`on: push: tags: - "v*"`). **Do not rename that workflow file** — its path is
 part of the updater's pinned signing identity (§5). The workflow's
 `build` and `sign` jobs live in the same file, so the pinned
-certificate identity (§5) is unchanged by the split; a third
-`packaging` job (§4) runs after publishing and holds no signing
-rights. The `build` job holds only
+certificate identity (§5) is unchanged by the split; two further
+jobs (the `packaging` pin job and the `winget` submission job, §4)
+run after publishing and hold no signing rights. The `build` job
+holds only
 `contents: read` (no `id-token: write`, no `contents: write`); the `sign`
 job alone holds `contents: write` + `id-token: write`, has no checkout,
 and executes no build code — it only handles the already-built bytes.
@@ -177,9 +178,25 @@ three winget manifests and `packaging/nfpm.yaml`, bumps leftover
 previous-version mentions in packaging comments, and regenerates the
 `publishedV<version>` guard fixture in
 `internal/update/install_scripts_test.go` from the same file. A
-missing platform is a hard error, never a guessed hash. The winget
-manifests are then submitted upstream as a `microsoft/winget-pkgs`
-PR; Homebrew/Scoop/nfpm consumers read this repository's files.
+missing platform is a hard error, never a guessed hash.
+Homebrew/Scoop/nfpm consumers read this repository's files.
+
+**winget submission is automated too.** After the `packaging` job,
+the workflow's `winget` job (windows-latest) stages the three pinned
+manifests and submits them to `microsoft/winget-pkgs` as a PR via
+`wingetcreate submit` (version- and hash-pinned wingetcreate;
+manifests are submitted verbatim after `winget validate`, never
+regenerated). A version already present upstream is skipped. This
+needs a maintainer-owned **classic PAT with only the `public_repo`
+scope** (fine-grained tokens are unsupported by wingetcreate)
+stored as the repository secret `WINGET_TOKEN`; the token reaches
+wingetcreate only via the `WINGET_CREATE_GITHUB_TOKEN` environment
+variable. Until the secret exists the job warns and submits
+nothing. To make the first submission (or retry a failed one),
+dispatch `release.yml` manually from `main` once the secret is set;
+it submits whatever version is currently pinned. Note the PR is
+opened under the token owner's account (a fork of winget-pkgs is
+created if needed) and may attract the winget CLA bot on first use.
 
 ## 5. Updater identity pin
 

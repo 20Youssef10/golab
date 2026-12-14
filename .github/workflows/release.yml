@@ -4,6 +4,11 @@ on:
   push:
     tags:
       - "v*"
+  # Manual re-runs: dispatching from `main` skips build/sign/packaging
+  # (tag-only) and runs just the winget submission job for whatever
+  # version is currently pinned on main. Intended for the initial
+  # submission and for retrying a failed submission.
+  workflow_dispatch:
 
 # Keyless cosign needs the OIDC token. The workflow filename is part of the
 # pinned certificate identity in internal/update/verify.go: the SAN regex is
@@ -412,3 +417,100 @@ jobs:
           # runs (recursion guard), so dispatch CI on the new HEAD
           # explicitly; workflow_dispatch is exempt from that guard.
           gh workflow run ci.yml --ref main
+
+  # --- winget submission ------------------------------------------------------
+  # After `packaging` pins the manifests on main, submit them to
+  # microsoft/winget-pkgs as a PR via wingetcreate's `submit` command
+  # (which submits our pinned manifests verbatim after `winget validate`;
+  # it does not regenerate them). Needs a maintainer-owned classic PAT
+  # (public_repo scope only; fine-grained tokens are unsupported by
+  # wingetcreate) stored as the repo secret WINGET_TOKEN. Until that
+  # secret exists the job succeeds with a warning and submits nothing.
+  # The token is passed only via the WINGET_CREATE_GITHUB_TOKEN env var
+  # (never as a CLI argument, which would log it). wingetcreate itself is
+  # version-pinned and SHA-256-verified below, matching this repo's
+  # pinned-action discipline.
+  winget:
+    needs: packaging
+    if: >-
+      ${{ always() &&
+      (github.event_name == 'workflow_dispatch' ||
+      (startsWith(github.ref, 'refs/tags/v') && needs.packaging.result == 'success')) }}
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read # checkout main's pinned manifests only
+    env:
+      WINGET_CREATE_GITHUB_TOKEN: ${{ secrets.WINGET_TOKEN }}
+      WINGETCREATE_VERSION: "1.28.1.0"
+      WINGETCREATE_SHA256: "63D980BA79E97042395BD6EB5992C2DB9E01E9E7A8A22958A95C288F27310413"
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: main
+
+      - name: Gate on the WINGET_TOKEN secret
+        id: gate
+        shell: pwsh
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:WINGET_CREATE_GITHUB_TOKEN)) {
+            Write-Warning "WINGET_TOKEN secret is not set; skipping winget submission. Create a classic PAT with public_repo scope and store it as repo secret WINGET_TOKEN (see docs/RELEASING.md section 4)."
+            "proceed=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          } else {
+            "proceed=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          }
+
+      - name: Resolve pinned version and submission state
+        id: meta
+        if: steps.gate.outputs.proceed == 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch' -and $env:GITHUB_REF -ne 'refs/heads/main') {
+            throw "manual winget submission must be dispatched from main (got $env:GITHUB_REF)"
+          }
+          $manifest = Get-Content packaging/20Youssef10.golab.yaml -Raw
+          if ($manifest -notmatch 'PackageVersion:\s*(\S+)') { throw "PackageVersion not found in packaging/20Youssef10.golab.yaml" }
+          $version = $Matches[1].Trim()
+          if ($env:GITHUB_EVENT_NAME -eq 'push' -and $env:GITHUB_REF_NAME -ne "v$version") {
+            throw "pinned version $version does not match tag $env:GITHUB_REF_NAME (packaging job commit not visible yet?)"
+          }
+          $pkgPath = "manifests/2/20Youssef10/golab"
+          $verPath = "$pkgPath/$version"
+          gh api "repos/microsoft/winget-pkgs/contents/$verPath" --jq .name *> $null
+          $verExists = $LASTEXITCODE -eq 0
+          if ($verExists) {
+            Write-Warning "20Youssef10.golab $version already exists in microsoft/winget-pkgs; nothing to submit."
+            "proceed=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            exit 0
+          }
+          gh api "repos/microsoft/winget-pkgs/contents/$pkgPath" --jq .name *> $null
+          $pkgExists = $LASTEXITCODE -eq 0
+          if ($pkgExists) { $title = "New version: 20Youssef10.golab version $version" }
+          else { $title = "New package: 20Youssef10.golab version $version" }
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "title=$title" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "proceed=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Download and verify wingetcreate
+        if: steps.meta.outputs.proceed == 'true'
+        shell: pwsh
+        run: |
+          $url = "https://github.com/microsoft/winget-create/releases/download/v$env:WINGETCREATE_VERSION/wingetcreate.exe"
+          Invoke-WebRequest $url -OutFile wingetcreate.exe
+          $hash = (Get-FileHash wingetcreate.exe -Algorithm SHA256).Hash
+          if ($hash -ne $env:WINGETCREATE_SHA256) { throw "wingetcreate.exe SHA256 mismatch: $hash" }
+          Write-Host "wingetcreate v$env:WINGETCREATE_VERSION verified ($hash)"
+
+      - name: Submit pinned manifests to microsoft/winget-pkgs
+        if: steps.meta.outputs.proceed == 'true'
+        shell: pwsh
+        env:
+          PR_TITLE: ${{ steps.meta.outputs.title }}
+        run: |
+          $staging = Join-Path $env:RUNNER_TEMP "winget-manifests"
+          New-Item -ItemType Directory -Force $staging | Out-Null
+          Copy-Item -Path packaging/20Youssef10.golab.yaml, packaging/20Youssef10.golab.installer.yaml, packaging/20Youssef10.golab.locale.en-US.yaml -Destination $staging
+          .\wingetcreate.exe submit --prtitle $env:PR_TITLE --no-open $staging
+          if ($LASTEXITCODE -ne 0) { throw "wingetcreate submit failed with exit code $LASTEXITCODE" }

@@ -126,3 +126,14 @@ binary.
   lede (was still v1.0.0) and quickstart card refreshed;
   INSTALL-TERMUX gained the installer shortcut note. No functional
   changes.
+- **winget submission automation (requester-prompted):** the release
+  workflow gains a `winget` job (windows-latest, `needs: packaging`
+  for tag runs; manual `workflow_dispatch` from `main` for the
+  initial submission/retry) that stages the three pinned manifests
+  and submits them verbatim to `microsoft/winget-pkgs` via
+  `wingetcreate submit` (pinned v1.28.1.0, SHA-256 verified; token
+  via `WINGET_CREATE_GITHUB_TOKEN` env only, never argv). A version
+  already upstream is skipped; the job warns and submits nothing
+  until the maintainer classic PAT (`public_repo` only) exists as
+  repo secret `WINGET_TOKEN`. RELEASING §4/§2, the installer-manifest
+  bump checklist and the README winget bullet updated.

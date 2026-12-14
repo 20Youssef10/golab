@@ -9,13 +9,12 @@
 # unpacked .exe and NOT of a .tar.gz repack). The URLs are the canonical
 # published release assets; every .zip also has a cosign keyless bundle and a
 # signed CycloneDX SBOM attestation. Ready for a winget-pkgs PR.
-# `winget validate` was not available in the authoring environment.
 #
-# BUMP CHECKLIST: publish the annotated v<version> tag first, copy the three
-# windows_{amd64,arm64,386} .zip lines from its checksums.txt into
-# InstallerSha256, replace every occurrence of the previous version across
-# all three winget files, and keep internal/version.Number and the
-# brew/scoop/nfpm configs on that version.
+# BUMP: `scripts/update-packaging.py` rewrites version/URLs/hashes here and
+# bumps leftover version mentions after each release, and CI then submits
+# these files to winget-pkgs automatically (release workflow `winget` job;
+# see docs/RELEASING.md section 4). Keep internal/version.Number and the
+# brew/scoop/nfpm configs on the same version.
 PackageIdentifier: 20Youssef10.golab
 PackageVersion: 1.0.3
 Platform:
