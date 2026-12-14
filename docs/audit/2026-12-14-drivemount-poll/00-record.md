@@ -137,3 +137,17 @@ binary.
   until the maintainer classic PAT (`public_repo` only) exists as
   repo secret `WINGET_TOKEN`. RELEASING §4/§2, the installer-manifest
   bump checklist and the README winget bullet updated.
+- **First winget submission live:** with `WINGET_TOKEN` set by the
+  maintainer, dispatch run 49254697552 exposed a pwsh exit-code trap
+  (`gh api` 404 leaking into the step exit code; fixed in `463dd13`);
+  run 49255169131 then failed `winget validate` ("Schema header not
+  found" on all three manifests; headers added in `da419da`, hash
+  verification of wingetcreate itself passed throughout). Run
+  49256305966 succeeded: **PR
+  https://github.com/microsoft/winget-pkgs/pull/506074** opened
+  ("New package: 20Youssef10.golab version 1.0.3", three manifest
+  files); upstream validation checks were pending at record time and
+  the CLA bot requires the maintainer's own
+  `@microsoft-github-policy-service agree` reply before merge.
+  Subsequent releases submit automatically via the `winget` job.
+  This record commit re-verifies on final HEAD.
