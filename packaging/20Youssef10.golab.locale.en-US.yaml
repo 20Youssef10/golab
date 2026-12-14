@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.12.0.schema.json
 # winget default-locale manifest for golab (metadata only).
 # BUMP: keep PackageVersion in sync with the version/installer manifests;
 # see the resolved-blocker and bump notes in 20Youssef10.golab.installer.yaml.

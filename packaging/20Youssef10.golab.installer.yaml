@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.12.0.schema.json
 # winget installer manifest for golab, pinned to the PUBLISHED signed v1.0.3
 # release (winget's InstallerType has no tar.gz form, so these are the .zip
 # repacks). Each .zip contains golab.exe alone (MCP is `golab mcp`), LICENSE/NOTICE/README
