@@ -17,9 +17,8 @@
   <rect x="392" y="76" width="16" height="10" rx="2" fill="#f0b429"/>
   <text x="414" y="85" class="leg">google-colab-cli (Python 3.12)</text>
 
-  <!-- Chart area: x=160..790 (scale: 600 ms = 600px -> 1px/ms), y=100..394 -->
+  <!-- Chart area: x=160..810, y=98..394 -->
   <rect x="160" y="98" width="650" height="296" fill="#161b22" stroke="#30363d" stroke-width="1"/>
-  <!-- Gridlines every 100 ms -->
   <line x1="260" y1="98" x2="260" y2="394" stroke="#30363d" stroke-dasharray="4 4"/>
   <line x1="360" y1="98" x2="360" y2="394" stroke="#30363d" stroke-dasharray="4 4"/>
   <line x1="460" y1="98" x2="460" y2="394" stroke="#30363d" stroke-dasharray="4 4"/>
@@ -27,49 +26,49 @@
   <line x1="660" y1="98" x2="660" y2="394" stroke="#30363d" stroke-dasharray="4 4"/>
   <line x1="760" y1="98" x2="760" y2="394" stroke="#30363d" stroke-dasharray="4 4"/>
 
-  <!-- Row 1: version (y=112) -->
+  <!-- Row 1: version -->
   <text x="148" y="131" class="lbl">version</text>
   <rect x="160" y="112" width="28.4" height="15" rx="2" fill="#00ADD8"/>
   <text x="196" y="124" class="fast">28.4 ms (17.2× faster)</text>
   <rect x="160" y="129" width="487.8" height="15" rx="2" fill="#f0b429"/>
   <text x="656" y="141" class="val">487.8 ms</text>
 
-  <!-- Row 2: --help (y=153) -->
+  <!-- Row 2: help flag -->
   <text x="148" y="172" class="lbl">--help</text>
   <rect x="160" y="153" width="29.7" height="15" rx="2" fill="#00ADD8"/>
   <text x="198" y="165" class="fast">29.7 ms (17.1× faster)</text>
   <rect x="160" y="170" width="506.3" height="15" rx="2" fill="#f0b429"/>
   <text x="674" y="182" class="val">506.3 ms</text>
 
-  <!-- Row 3: new --help (y=194) -->
+  <!-- Row 3: new help flag -->
   <text x="148" y="213" class="lbl">new --help</text>
   <rect x="160" y="194" width="26.8" height="15" rx="2" fill="#00ADD8"/>
   <text x="195" y="206" class="fast">26.8 ms (18.3× faster)</text>
   <rect x="160" y="211" width="491.9" height="15" rx="2" fill="#f0b429"/>
   <text x="660" y="223" class="val">491.9 ms</text>
 
-  <!-- Row 4: exec --help (y=235) -->
+  <!-- Row 4: exec help flag -->
   <text x="148" y="254" class="lbl">exec --help</text>
   <rect x="160" y="235" width="22.7" height="15" rx="2" fill="#00ADD8"/>
   <text x="191" y="247" class="fast">22.7 ms (22.1× faster)</text>
   <rect x="160" y="252" width="500.0" height="15" rx="2" fill="#f0b429"/>
   <text x="668" y="264" class="val">500.0 ms</text>
 
-  <!-- Row 5: ssh --help (y=276) -->
+  <!-- Row 5: ssh help flag -->
   <text x="148" y="295" class="lbl">ssh --help</text>
   <rect x="160" y="276" width="24.0" height="15" rx="2" fill="#00ADD8"/>
   <text x="192" y="288" class="fast">24.0 ms (20.8× faster)</text>
   <rect x="160" y="293" width="497.9" height="15" rx="2" fill="#f0b429"/>
   <text x="666" y="305" class="val">497.9 ms</text>
 
-  <!-- Row 6: run --help (y=317) -->
+  <!-- Row 6: run help flag -->
   <text x="148" y="336" class="lbl">run --help</text>
   <rect x="160" y="317" width="22.6" height="15" rx="2" fill="#00ADD8"/>
   <text x="191" y="329" class="fast">22.6 ms (22.6× faster)</text>
   <rect x="160" y="334" width="509.8" height="15" rx="2" fill="#f0b429"/>
   <text x="678" y="346" class="val">509.8 ms</text>
 
-  <!-- Row 7: status (empty {} cfg) (y=358) -->
+  <!-- Row 7: status empty cfg -->
   <text x="148" y="370" class="lbl">status</text>
   <text x="148" y="384" class="sub" text-anchor="end" style="font-size:10.5px;">(empty {} cfg)</text>
   <rect x="160" y="358" width="23.5" height="15" rx="2" fill="#00ADD8"/>
