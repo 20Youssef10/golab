@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="390" viewBox="0 0 840 390" role="img" aria-label="golab vs google-colab-cli terminal startup demo">
+  <style>
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace; font-size: 13.5px; }
+    .title { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 12.5px; fill: #8b949e; }
+    .dim { fill: #8b949e; }
+    .text { fill: #e6edf3; }
+    .go { fill: #00ADD8; font-weight: 700; }
+    .py { fill: #f0b429; font-weight: 700; }
+    .ok { fill: #3fb950; font-weight: 700; }
+    .prompt { fill: #58a6ff; font-weight: 700; }
+    .fade1 { opacity: 0; animation: show1 8s infinite; }
+    .fade2 { opacity: 0; animation: show2 8s infinite; }
+    .fade3 { opacity: 0; animation: show3 8s infinite; }
+    .fade4 { opacity: 0; animation: show4 8s infinite; }
+    .fade5 { opacity: 0; animation: show5 8s infinite; }
+    .bar-go { animation: growGo 8s infinite; }
+    .bar-py { animation: growPy 8s infinite; }
+    .cursor { animation: blink 1s step-end infinite; }
+    @keyframes show1 { 0%,4% { opacity:0 } 6%,94% { opacity:1 } 100% { opacity:0 } }
+    @keyframes show2 { 0%,12% { opacity:0 } 14%,94% { opacity:1 } 100% { opacity:0 } }
+    @keyframes show3 { 0%,24% { opacity:0 } 26%,94% { opacity:1 } 100% { opacity:0 } }
+    @keyframes show4 { 0%,44% { opacity:0 } 46%,94% { opacity:1 } 100% { opacity:0 } }
+    @keyframes show5 { 0%,56% { opacity:0 } 58%,94% { opacity:1 } 100% { opacity:0 } }
+    @keyframes growGo { 0%,12% { width: 0 } 14%,94% { width: 22px } 100% { width: 0 } }
+    @keyframes growPy { 0%,24% { width: 0 } 40%,94% { width: 380px } 100% { width: 0 } }
+    @keyframes blink { 50% { opacity: 0; } }
+  </style>
+
+  <rect x="0" y="0" width="840" height="390" rx="12" fill="#0d1117" stroke="#30363d" stroke-width="1.5"/>
+  <path d="M12 0 H828 A12 12 0 0 1 840 12 V38 H0 V12 A12 12 0 0 1 12 0 Z" fill="#161b22"/>
+  <line x1="0" y1="38" x2="840" y2="38" stroke="#30363d" stroke-width="1"/>
+  <circle cx="22" cy="19" r="6" fill="#ff5f56"/>
+  <circle cx="42" cy="19" r="6" fill="#ffbd2e"/>
+  <circle cx="62" cy="19" r="6" fill="#27c93f"/>
+  <text x="420" y="23" text-anchor="middle" class="title">golab v1.0.3 vs google-colab-cli — local CLI startup (Linux x86_64)</text>
+
+  <text x="26" y="72" class="mono fade1">
+    <tspan class="prompt">$</tspan><tspan class="text"> time golab version</tspan>
+  </text>
+  <text x="26" y="96" class="mono fade2">
+    <tspan class="go">golab 1.0.3</tspan><tspan class="dim"> (compatible with google-colab-cli 0.8.x+HEAD)</tspan>
+  </text>
+  <text x="26" y="118" class="mono fade2">
+    <tspan class="ok">real  28.4 ms</tspan><tspan class="dim">  |  RSS: 31.8 MiB  |  1 static binary (32.5 MiB)</tspan>
+  </text>
+  <rect x="26" y="128" width="22" height="10" rx="3" fill="#00ADD8" class="bar-go"/>
+  <text x="58" y="138" class="mono fade2"><tspan class="ok">instant</tspan></text>
+
+  <line x1="26" y1="158" x2="814" y2="158" stroke="#21262d" stroke-width="1"/>
+
+  <text x="26" y="188" class="mono fade3">
+    <tspan class="prompt">$</tspan><tspan class="text"> time colab version</tspan>
+  </text>
+  <text x="26" y="212" class="mono fade4">
+    <tspan class="py">Version: 0.1.dev1+g8ba63ff17</tspan>
+  </text>
+  <text x="26" y="234" class="mono fade4">
+    <tspan class="py">real  487.8 ms</tspan><tspan class="dim">  |  RSS: 72.1 MiB  |  Python 3.12 + 71 pkgs (169.9 MiB)</tspan>
+  </text>
+  <rect x="26" y="244" width="380" height="10" rx="3" fill="#f0b429" class="bar-py"/>
+  <text x="418" y="254" class="mono fade4"><tspan class="py">17.2x slower</tspan></text>
+
+  <line x1="26" y1="276" x2="814" y2="276" stroke="#21262d" stroke-width="1"/>
+
+  <g class="fade5">
+    <text x="26" y="306" class="mono"><tspan class="prompt">$</tspan><tspan class="text"> golab new -s demo --gpu t4</tspan><tspan class="dim">        # Linux, macOS, Windows, Termux</tspan></text>
+    <text x="26" y="330" class="mono"><tspan class="prompt">$</tspan><tspan class="text"> golab mcp --transport stdio</tspan><tspan class="dim">       # 46 built-in MCP tools in 1 binary</tspan></text>
+    <text x="26" y="354" class="mono"><tspan class="prompt">$</tspan><tspan class="text"> golab update --install</tspan><tspan class="dim">            # SHA-256 + cosign keyless + SBOM</tspan></text>
+    <text x="26" y="374" class="mono"><tspan class="prompt">$</tspan><tspan class="text"> </tspan><tspan class="ok cursor">_</tspan></text>
+  </g>
+</svg>

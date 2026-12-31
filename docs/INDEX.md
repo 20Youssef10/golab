@@ -5,10 +5,11 @@
 > generated from these files by `docs-site/generate.py`; canonical prose stays
 > in `docs/*.md`, and the code wins when prose and code disagree.
 
-> **Current release: v0.6.0 (2026-12-08).** Single-binary MCP (`golab mcp`,
-> 46 tools with cell-level notebook tools), `init-gcp-project`, structured
-> `sessions`/`status`/`jobs --json`, parallel uploads, and the AUDIT-05
-> P0/P1 hardening pass. See [CHANGELOG.md](../CHANGELOG.md) and
+> **Current release: v1.0.3 (2026-12-14).** First stable release line with
+> single-binary MCP (`golab mcp`, 46 tools with cell-level notebook tools),
+> `init-gcp-project`, structured `sessions`/`status`/`jobs --json`, parallel
+> uploads, opt-in `--mount-drive`, Drive consent polling fixes, and the
+> AUDIT-05 P0/P1 hardening pass. See [CHANGELOG.md](../CHANGELOG.md) and
 > [CONFORMANCE.md](CONFORMANCE.md). The dated design docs 01–08 describe
 > v0.1.0; use them for rationale, not for current status.
 
@@ -28,7 +29,7 @@ There is no daemon: each command authenticates, does one job and exits.
 Module path: `github.com/20Youssef10/golab`; binary: `golab` (MCP is
 `golab mcp`); Go 1.27.5 with `CGO_ENABLED=0`. See [COMPAT.md](COMPAT.md) for
 the exact drift status and [CHANGELOG.md](../CHANGELOG.md) for what shipped
-in v0.6.0.
+in v1.0.3.
 
 > ⚠️ **Proof status — read before trusting any "done" claim.** Billable CPU-VM
 > live e2e passes have covered the core session, execution, file, SSH and
@@ -43,10 +44,11 @@ in v0.6.0.
 
 1. [README](../README.md) — what golab is, install and quick start.
 2. [USAGE](USAGE.md) — command-by-command guide and common recipes.
-3. [MIGRATION](MIGRATION.md) — switching from the Python `colab` CLI.
-4. [FAQ](FAQ.md) — troubleshooting, platform notes, safety and quotas.
-5. [COMPAT.md](COMPAT.md) — exact upstream drift.
-6. [CHANGELOG.md](../CHANGELOG.md) — release history.
+3. [BENCHMARKS](BENCHMARKS.md) — `golab` vs `google-colab-cli` local CLI overhead.
+4. [MIGRATION](MIGRATION.md) — switching from the Python `colab` CLI.
+5. [FAQ](FAQ.md) — troubleshooting, platform notes, safety and quotas.
+6. [COMPAT.md](COMPAT.md) — exact upstream drift.
+7. [CHANGELOG.md](../CHANGELOG.md) — release history.
 
 ## Track 2 — Contributors (implement and verify)
 

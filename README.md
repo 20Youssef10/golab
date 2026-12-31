@@ -1,23 +1,62 @@
-# golab — the Colab CLI, in Go
+# golab — the Google Colab CLI, in Go
+
+**One static binary. 17×–23× faster startup. Windows, macOS, Linux & Termux. 46 built-in MCP tools.**
+
+[![Release](https://img.shields.io/github/v/release/20Youssef10/golab?sort=semver)](https://github.com/20Youssef10/golab/releases/latest)
+[![Go](https://img.shields.io/badge/Go-1.27.5-00ADD8?logo=go&logoColor=white)](go.mod)
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![Docs](https://img.shields.io/badge/Docs-20youssef10.github.io%2Fgolab-teal)](https://20youssef10.github.io/golab/)
+[![Platforms](https://img.shields.io/badge/Platforms-Linux_%7C_macOS_%7C_Windows_%7C_Termux_%7C_FreeBSD-lightgrey)](docs/04-platform-matrix.md)
 
 `golab` is an **unofficial** Go implementation of Google's
-[`google-colab-cli`](https://github.com/googlecolab/google-colab-cli). It gives
-you one static binary for creating Colab runtimes, executing Python on them,
-moving files, opening SSH sessions and scripting the whole workflow — from
-Linux, macOS, Windows or Termux.
+[`google-colab-cli`](https://github.com/googlecolab/google-colab-cli). Provision
+CPU/GPU/TPU Colab runtimes, run Python scripts or `.ipynb` notebooks, move files,
+open SSH sessions, and expose Colab to AI agents via MCP — with no Python runtime,
+no virtualenv, and no system `ssh` client required.
 
-It targets upstream **`0.8.x+HEAD`** and keeps the same on-disk state format,
-so you can move from the Python `colab` command without re-authenticating or
-losing sessions. This is a community port, not a Google product. “Google” and
-“Colab” are trademarks of Google LLC.
+It targets upstream **`0.8.x+HEAD`** and shares the exact `~/.config/colab-cli/`
+state layout, so you can switch from the Python `colab` CLI without
+re-authenticating or losing sessions. This is a community port, not a Google
+product. “Google” and “Colab” are trademarks of Google LLC.
+
+![golab vs google-colab-cli startup demo](docs/assets/demo.svg)
+
+## Benchmarks (`golab` vs `google-colab-cli`)
+
+Local CLI overhead measured on Linux `x86_64` (2 vCPU, 7.8 GiB RAM, `golab` v1.0.3
+static release binary vs `google-colab-cli` HEAD `8ba63ff17` on Python 3.12.16 via
+`uv`; 30 warm runs for `golab`, 20 for `colab`, `os.wait4()` wall time and peak
+RSS). See [docs/BENCHMARKS.md](docs/BENCHMARKS.md) for full methodology and
+[scripts/bench.py](scripts/bench.py) to reproduce on your machine.
+
+| Metric | `golab` v1.0.3 | `google-colab-cli` (Python 3.12) | Delta |
+| :--- | ---: | ---: | ---: |
+| `version` (median) | **28.36 ms** | 487.78 ms | **17.2× faster** |
+| `--help` (median) | **29.69 ms** | 506.32 ms | **17.1× faster** |
+| `new --help` (median) | **26.83 ms** | 491.88 ms | **18.3× faster** |
+| `exec --help` (median) | **22.66 ms** | 500.03 ms | **22.1× faster** |
+| `ssh --help` (median) | **23.96 ms** | 497.85 ms | **20.8× faster** |
+| `run --help` (median) | **22.59 ms** | 509.75 ms | **22.6× faster** |
+| `status` (empty `{}` cfg, median) | **23.47 ms** | 527.25 ms | **22.5× faster** |
+| Peak RSS (`version`–`status`) | **31.7–32.0 MiB** | 72.1–76.0 MiB | **2.3×–2.4× less RAM** |
+| Total installed footprint | **32.54 MiB** (1 binary) | 169.91 MiB (77.8 MiB venv + 92.1 MiB Python 3.12, 71 packages) | **5.2× smaller** |
+
+![CLI Startup Latency: golab vs google-colab-cli](docs/assets/benchmark-latency.svg)
+
+![Peak Memory Usage and Installed Disk Footprint](docs/assets/benchmark-footprint.svg)
+
+*Scope note:* These figures measure local process startup, flag parsing, memory,
+and disk footprint — not live Colab API or network latency (VM provisioning,
+WebSocket execution, or Drive mounts). Where upstream still wins: first-party
+Google maintenance and a smaller Python codebase (7.2k vs 42.2k prod LOC).
 
 ## Why Go
 
 - **One static binary.** `CGO_ENABLED=0`, no Python runtime, no virtualenv, no
   system `ssh` or `ssh-keygen` to install.
 - **Real cross-platform support.** First-class Windows (console handling,
-  in-place self-update) and Termux (DNS/CA shim) alongside Linux and macOS —
-  upstream officially supports only Linux and macOS.
+  in-place self-update) and Termux (DNS/CA shim) alongside Linux, macOS,
+  FreeBSD and `riscv64` — upstream officially supports only Linux and macOS.
 - **Signed updates, not PyPI.** `golab update --install` checks published
   checksums, a cosign keyless signature and a signed SBOM before replacing
   the binary; the `install.sh`/`install.ps1` scripts verify the checksum
@@ -32,139 +71,71 @@ losing sessions. This is a community port, not a Google product. “Google” an
   confirm-gated) with JSON Schema enums and an optional bearer-token HTTP
   transport — in the same binary as the CLI.
 
-## Status (v1.0.3)
-
-`v1.0.3` is the current release (2026-12-14). Recent patches:
-
-- **v1.0.3** — Drive consent polling: `new`/`run --mount-drive` and
-  `drivemount --wait-for-consent` now attempt the real propagation
-  Confirm each poll iteration instead of dry-run probes that could
-  never observe a completed browser consent.
-- **v1.0.2** (2026-12-11) — update check: explicit `golab update`
-  always re-checks instead of answering from the 24h-throttled cache,
-  failed installs no longer stamp `last_check`, and the legacy PyPI
-  `update_url` migration persists on load.
-- **v1.0.1** (2026-12-11) — drivemount consent timing: the kernel mount
-  timeout now outlasts the consent poll, mount cell failures surface
-  to creation-time callers, and polling mounts never block on stdin.
-
-**v1.0.0** (2026-12-10; annotated tag `v1.0.0` at `37b490b`, release
-run `48541081801`) was the first stable release: it inherits the
-`v0.6.0` single-binary MCP merge (`golab mcp`, with argv0
-compatibility for legacy `golab-mcp` copies), the 46-tool MCP surface
-with cell-level notebook tools, `golab init-gcp-project`, structured
-`sessions`/`status`/`jobs --json` and parallel recursive uploads
-(`upload -r -j`, default 4), and adds the post-`v0.6.0` hardening and
-architecture rounds, opt-in `--mount-drive` on `new`/`run`, and the
-pre-release security and bug scans. One breaking change: the MCP
-`--auth-token` flag is removed — supply the HTTP bearer token only
-through `GOLAB_MCP_AUTH_TOKEN`. The signed self-update was proved live
-against the published release: a checksum-verified `v0.6.0` binary
-self-updated to `1.0.0` through the signed path. The preceding
-`v0.6.0` (2026-12-08) merged the MCP server into the single binary and
-closed the AUDIT-05 P0/P1 defect lists (installer integrity, spend
-safety, isolation, atomic writes); the preceding `v0.5.0` (2026-12-02)
-remains the hardening/parity release that grew MCP from 25 to 42
-tools.
-
-CI, `golangci-lint` and `govulncheck` are green on the release commit. The full
-layered evidence ledger is [docs/CONFORMANCE.md](docs/CONFORMANCE.md); the
-change list is [CHANGELOG.md](CHANGELOG.md).
-
-**Live proof, with its limits.** Billable CPU-VM live e2e passes have covered
-`new`, `status`, `ls`, `exec` (text/JSON/secrets), `run` (script and notebook),
-`ssh`, piped `repl`, upload/download, `install`, `restart-kernel`, `log`,
-`stop --verify` and `resume` error paths, ending with an empty `golab sessions`.
-Those are real end-to-end passes on one machine class — not certification of
-every platform, feature or failure mode.
-
-**Still human-only / not proven:** OAuth re-consent, Drive browser approval,
-interactive-TTY `repl`/`ssh`, real Windows and Termux devices, and induced
-WebSocket-drop recovery. They are tracked in
-[docs/REMEDIATION.md](docs/REMEDIATION.md) and
-[docs/CONFORMANCE.md](docs/CONFORMANCE.md); nothing here is blanket live
-certification.
-
 ## Install
 
 Every method installs the same single **`golab`** binary (on Windows,
 `golab.exe`). Put it on your `PATH`. The MCP server is the `golab mcp`
-subcommand of that same binary — a copy named `golab-mcp` still
-dispatches to it.
+subcommand of that same binary — a copy named `golab-mcp` still dispatches to it.
 
-### Verified installers (recommended)
-
-Download the script from the repository root, inspect it if you like,
-then run it. Both scripts fetch the release archive for your
-platform, verify its SHA-256 checksum and cosign keyless signature
-against the pinned release identity **before** extracting anything
-(cosign v2.6.5+ is bootstrapped from the pinned sigstore release when
-missing or too old), and install the two Agent Skills bundled in
-every archive unless opted out:
+### Quick one-line install
 
 ```bash
-# Linux, macOS, Termux and WSL/Git Bash
-curl -fsSLO https://raw.githubusercontent.com/20Youssef10/golab/main/install.sh
-bash install.sh                  # --version X.Y.Z pins a release
-                                 # --dir, --skills-dir, --no-skills configure the install
+# Linux, macOS, Termux, WSL / Git Bash (verifies SHA-256 + cosign before extracting)
+curl -fsSL https://raw.githubusercontent.com/20Youssef10/golab/main/install.sh | bash
 ```
 
 ```powershell
-# Windows PowerShell (download install.ps1 from the repository root first)
-.\install.ps1                    # -Version X.Y.Z pins a release
-                                 # -InstallDir, -SkillsDir, -NoSkills configure the install
+# Windows PowerShell (verifies SHA-256 + cosign before extracting)
+irm https://raw.githubusercontent.com/20Youssef10/golab/main/install.ps1 | iex
 ```
 
-Verifying the signed SBOM attestation is done by
-`golab update --install` (or manually with cosign — see
-[Verify a release](docs/FAQ.md#how-do-i-verify-a-release)).
+Both scripts fetch the release archive for your platform, verify its SHA-256
+checksum and cosign keyless signature against the pinned release identity
+**before** extracting anything (cosign v2.6.5+ is bootstrapped from the pinned
+sigstore release when missing or too old), and install the two Agent Skills
+bundled in every archive unless opted out.
 
-### Go toolchain
+To inspect the script before running (recommended):
 
 ```bash
-go install github.com/20Youssef10/golab/cmd/golab@latest
+curl -fsSLO https://raw.githubusercontent.com/20Youssef10/golab/main/install.sh
+bash install.sh                  # --version X.Y.Z | --dir DIR | --skills-dir DIR | --no-skills
 ```
+
+```powershell
+Invoke-WebRequest https://raw.githubusercontent.com/20Youssef10/golab/main/install.ps1 -OutFile install.ps1
+.\install.ps1                    # -Version X.Y.Z | -InstallDir DIR | -SkillsDir DIR | -NoSkills
+```
+
+Verifying the signed SBOM attestation is done by `golab update --install` (or
+manually with cosign — see
+[Verify a release](docs/FAQ.md#how-do-i-verify-a-release)).
+
+### Package managers & Go
+
+| Method | Command |
+| :--- | :--- |
+| **Go toolchain** | `go install github.com/20Youssef10/golab/cmd/golab@latest` |
+| **Homebrew** (formula) | `brew install https://raw.githubusercontent.com/20Youssef10/golab/main/packaging/golab.rb` |
+| **Scoop** (Windows) | `scoop install https://raw.githubusercontent.com/20Youssef10/golab/main/packaging/golab.json` |
+| **winget** (Windows) | `winget install 20Youssef10.golab` *(once merged; local manifests live in [`packaging/`](packaging/))* |
+| **Docker** (distroless) | `docker run --rm ghcr.io/20youssef10/golab version` |
+
+Manifests in [`packaging/`](packaging/) track every signed release automatically
+(see [docs/RELEASING.md](docs/RELEASING.md) §4). You can also build `.deb`/`.rpm`/`.apk`
+packages from a release binary with `nfpm package -f packaging/nfpm.yaml` (no
+packages are published as release assets; the config deliberately carries no
+checksum pin). For Docker, mount `~/.config/colab-cli` if the container must see
+your existing sessions; interactive OAuth flows prefer a host terminal.
 
 ### Prebuilt archive (manual)
 
-Download the `.tar.gz` for your OS/arch from GitHub Releases together
+Download the `.tar.gz` (or `.zip` on Windows) for your OS/arch from
+[GitHub Releases](https://github.com/20Youssef10/golab/releases/latest) together
 with `checksums.txt`, the `.sigstore.json` bundle and the
 `*.sbom.sigstore.json` attestation, verify them (see
-[Verify a release](docs/FAQ.md#how-do-i-verify-a-release)), then
-extract `golab` onto your `PATH`.
-
-### Package managers
-
-Manifests live in [`packaging/`](packaging/) and track every signed
-release automatically (see [docs/RELEASING.md](docs/RELEASING.md) §4):
-
-- **Homebrew** — `brew install https://raw.githubusercontent.com/20Youssef10/golab/main/packaging/golab.rb`
-  (formula in this repository; there is no tap yet).
-- **Scoop** — `scoop install https://raw.githubusercontent.com/20Youssef10/golab/main/packaging/golab.json`
-  (manifest in this repository).
-- **winget** — the pinned manifests are submitted to
-  `microsoft/winget-pkgs` automatically on each release; once listed,
-  `winget install 20Youssef10.golab`. Until the first submission is
-  merged, import the local manifests from `packaging/` with winget's
-  `--manifest` option.
-- **nfpm (.deb/.rpm/.apk)** — no packages are published as release
-  assets; build one yourself from a release binary with
-  `nfpm package -f packaging/nfpm.yaml` (the config deliberately
-  carries no checksum pin: it packages the binary you built or
-  downloaded, it does not vouch for it).
-
-### Docker
-
-A distroless image (binary only, no shell) is published at
-`ghcr.io/20youssef10/golab`:
-
-```bash
-docker run --rm ghcr.io/20youssef10/golab version
-```
-
-Interactive flows (OAuth consent, prompts) need a host terminal, so
-prefer a binary install for those; mount `~/.config/colab-cli` if the
-container must see your existing sessions.
+[Verify a release](docs/FAQ.md#how-do-i-verify-a-release)), then extract `golab`
+onto your `PATH`.
 
 ### Build from source
 
@@ -176,10 +147,9 @@ make build   # produces ./golab, CGO_ENABLED=0
 
 ### Updating
 
-`golab update --install` replaces the binary in place after verifying
-checksums, the cosign signature and the signed SBOM (downgrades are
-refused). Re-running an installer or package-manager upgrade works
-too.
+`golab update --install` replaces the binary in place after verifying checksums,
+the cosign signature and the signed SBOM (downgrades are refused). Re-running an
+installer or package-manager upgrade works too.
 
 ## Quick start
 
@@ -264,6 +234,53 @@ session file with `--config` / `COLAB_SESSIONS_FILE`. Temporary files prefer
 `$TMPDIR` (Termux: `$PREFIX/tmp`); caches live in `~/.cache/colab-cli` or
 `$XDG_CACHE_HOME/colab-cli`.
 
+## Status (v1.0.3)
+
+`v1.0.3` is the current release (2026-12-14). Recent patches:
+
+- **v1.0.3** — Drive consent polling: `new`/`run --mount-drive` and
+  `drivemount --wait-for-consent` now attempt the real propagation Confirm each
+  poll iteration instead of dry-run probes that could never observe a completed
+  browser consent.
+- **v1.0.2** (2026-12-11) — update check: explicit `golab update` always
+  re-checks instead of answering from the 24h-throttled cache, failed installs
+  no longer stamp `last_check`, and the legacy PyPI `update_url` migration
+  persists on load.
+- **v1.0.1** (2026-12-11) — drivemount consent timing: the kernel mount timeout
+  now outlasts the consent poll, mount cell failures surface to creation-time
+  callers, and polling mounts never block on stdin.
+
+**v1.0.0** (2026-12-10; annotated tag `v1.0.0` at `37b490b`, release run
+`48541081801`) was the first stable release: it inherits the `v0.6.0`
+single-binary MCP merge (`golab mcp`, with argv0 compatibility for legacy
+`golab-mcp` copies), the 46-tool MCP surface with cell-level notebook tools,
+`golab init-gcp-project`, structured `sessions`/`status`/`jobs --json` and
+parallel recursive uploads (`upload -r -j`, default 4), and adds the
+post-`v0.6.0` hardening and architecture rounds, opt-in `--mount-drive` on
+`new`/`run`, and the pre-release security and bug scans. One breaking change:
+the MCP `--auth-token` flag is removed — supply the HTTP bearer token only
+through `GOLAB_MCP_AUTH_TOKEN`. The signed self-update was proved live against
+the published release: a checksum-verified `v0.6.0` binary self-updated to
+`1.0.0` through the signed path.
+
+CI, `golangci-lint` and `govulncheck` are green on the release commit. The full
+layered evidence ledger is [docs/CONFORMANCE.md](docs/CONFORMANCE.md); the
+change list is [CHANGELOG.md](CHANGELOG.md).
+
+**Live proof, with its limits.** Billable CPU-VM live e2e passes have covered
+`new`, `status`, `ls`, `exec` (text/JSON/secrets), `run` (script and notebook),
+`ssh`, piped `repl`, upload/download, `install`, `restart-kernel`, `log`,
+`stop --verify` and `resume` error paths, ending with an empty `golab sessions`.
+Those are real end-to-end passes on one machine class — not certification of
+every platform, feature or failure mode.
+
+**Still human-only / not proven:** OAuth re-consent, Drive browser approval,
+interactive-TTY `repl`/`ssh`, real Windows and Termux devices, and induced
+WebSocket-drop recovery. They are tracked in
+[docs/REMEDIATION.md](docs/REMEDIATION.md) and
+[docs/CONFORMANCE.md](docs/CONFORMANCE.md); nothing here is blanket live
+certification.
+
 ## Security in one paragraph
 
 `golab` stores refresh tokens only, never access tokens or client secrets. Token
@@ -272,10 +289,11 @@ fallback, and written with temp + fsync + rename + parent-dir fsync. SSH uses
 per-runtime TOFU host-key pinning (`--accept-host-key` strengthens verification,
 it never bypasses it). Self-update (`golab update --install`) verifies
 SHA-256 → cosign keyless (Fulcio + Rekor + SCT) → signed CycloneDX SBOM →
-strict extraction before replacing the binary; the install scripts
-verify checksum + signature and extract strictly, with SBOM attestation
-verification available via `golab update` or manual cosign. Redaction is enforced by sentinel tests across runtime, contents,
-colabapi, sshx, history and the MCP runner. Report issues privately through
+strict extraction before replacing the binary; the install scripts verify
+checksum + signature and extract strictly, with SBOM attestation verification
+available via `golab update` or manual cosign. Redaction is enforced by sentinel
+tests across runtime, contents, colabapi, sshx, history and the MCP runner.
+Report issues privately through
 [GitHub Security Advisories](https://github.com/20Youssef10/golab/security/advisories/new);
 the full policy is [SECURITY.md](SECURITY.md).
 
@@ -285,6 +303,8 @@ the full policy is [SECURITY.md](SECURITY.md).
   responsive, with the full command and MCP surface.
 - [docs/INDEX.md](docs/INDEX.md) — the documentation map.
 - [docs/USAGE.md](docs/USAGE.md) — command-by-command guide and recipes.
+- [docs/BENCHMARKS.md](docs/BENCHMARKS.md) — `golab` vs `google-colab-cli`
+  benchmark methodology, charts, and results.
 - [docs/CONFORMANCE.md](docs/CONFORMANCE.md) — what is proven, faked, or
   human-only.
 - [docs/RELEASING.md](docs/RELEASING.md) — the signed release process and the
