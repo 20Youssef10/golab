@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="440" viewBox="0 0 840 440" role="img" aria-label="CLI Startup Latency: golab vs google-colab-cli">
+  <style>
+    .title { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 19px; font-weight: 700; fill: #e6edf3; }
+    .sub { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 12px; fill: #8b949e; }
+    .lbl { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 12.5px; fill: #e6edf3; text-anchor: end; }
+    .val { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 11.5px; fill: #e6edf3; }
+    .fast { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 11.5px; fill: #3fb950; font-weight: 700; }
+    .axis { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 11px; fill: #8b949e; text-anchor: middle; }
+    .leg { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 12px; fill: #e6edf3; }
+  </style>
+  <rect width="840" height="440" rx="12" fill="#0d1117" stroke="#30363d" stroke-width="1"/>
+  <text x="28" y="38" class="title">CLI Startup Latency: golab vs google-colab-cli</text>
+  <text x="28" y="58" class="sub">Local offline overhead • Linux x86_64 • os.wait4() median (30 runs golab / 20 runs colab, 3 warmups)</text>
+
+  <rect x="160" y="76" width="16" height="10" rx="2" fill="#00ADD8"/>
+  <text x="182" y="85" class="leg">golab v1.0.3 (Go static binary)</text>
+  <rect x="392" y="76" width="16" height="10" rx="2" fill="#f0b429"/>
+  <text x="414" y="85" class="leg">google-colab-cli (Python 3.12)</text>
+
+  <!-- Chart area: x=160..790 (scale: 600 ms = 600px -> 1px/ms), y=100..394 -->
+  <rect x="160" y="98" width="650" height="296" fill="#161b22" stroke="#30363d" stroke-width="1"/>
+  <!-- Gridlines every 100 ms -->
+  <line x1="260" y1="98" x2="260" y2="394" stroke="#30363d" stroke-dasharray="4 4"/>
+  <line x1="360" y1="98" x2="360" y2="394" stroke="#30363d" stroke-dasharray="4 4"/>
+  <line x1="460" y1="98" x2="460" y2="394" stroke="#30363d" stroke-dasharray="4 4"/>
+  <line x1="560" y1="98" x2="560" y2="394" stroke="#30363d" stroke-dasharray="4 4"/>
+  <line x1="660" y1="98" x2="660" y2="394" stroke="#30363d" stroke-dasharray="4 4"/>
+  <line x1="760" y1="98" x2="760" y2="394" stroke="#30363d" stroke-dasharray="4 4"/>
+
+  <!-- Row 1: version (y=112) -->
+  <text x="148" y="131" class="lbl">version</text>
+  <rect x="160" y="112" width="28.4" height="15" rx="2" fill="#00ADD8"/>
+  <text x="196" y="124" class="fast">28.4 ms (17.2× faster)</text>
+  <rect x="160" y="129" width="487.8" height="15" rx="2" fill="#f0b429"/>
+  <text x="656" y="141" class="val">487.8 ms</text>
+
+  <!-- Row 2: --help (y=153) -->
+  <text x="148" y="172" class="lbl">--help</text>
+  <rect x="160" y="153" width="29.7" height="15" rx="2" fill="#00ADD8"/>
+  <text x="198" y="165" class="fast">29.7 ms (17.1× faster)</text>
+  <rect x="160" y="170" width="506.3" height="15" rx="2" fill="#f0b429"/>
+  <text x="674" y="182" class="val">506.3 ms</text>
+
+  <!-- Row 3: new --help (y=194) -->
+  <text x="148" y="213" class="lbl">new --help</text>
+  <rect x="160" y="194" width="26.8" height="15" rx="2" fill="#00ADD8"/>
+  <text x="195" y="206" class="fast">26.8 ms (18.3× faster)</text>
+  <rect x="160" y="211" width="491.9" height="15" rx="2" fill="#f0b429"/>
+  <text x="660" y="223" class="val">491.9 ms</text>
+
+  <!-- Row 4: exec --help (y=235) -->
+  <text x="148" y="254" class="lbl">exec --help</text>
+  <rect x="160" y="235" width="22.7" height="15" rx="2" fill="#00ADD8"/>
+  <text x="191" y="247" class="fast">22.7 ms (22.1× faster)</text>
+  <rect x="160" y="252" width="500.0" height="15" rx="2" fill="#f0b429"/>
+  <text x="668" y="264" class="val">500.0 ms</text>
+
+  <!-- Row 5: ssh --help (y=276) -->
+  <text x="148" y="295" class="lbl">ssh --help</text>
+  <rect x="160" y="276" width="24.0" height="15" rx="2" fill="#00ADD8"/>
+  <text x="192" y="288" class="fast">24.0 ms (20.8× faster)</text>
+  <rect x="160" y="293" width="497.9" height="15" rx="2" fill="#f0b429"/>
+  <text x="666" y="305" class="val">497.9 ms</text>
+
+  <!-- Row 6: run --help (y=317) -->
+  <text x="148" y="336" class="lbl">run --help</text>
+  <rect x="160" y="317" width="22.6" height="15" rx="2" fill="#00ADD8"/>
+  <text x="191" y="329" class="fast">22.6 ms (22.6× faster)</text>
+  <rect x="160" y="334" width="509.8" height="15" rx="2" fill="#f0b429"/>
+  <text x="678" y="346" class="val">509.8 ms</text>
+
+  <!-- Row 7: status (empty {} cfg) (y=358) -->
+  <text x="148" y="370" class="lbl">status</text>
+  <text x="148" y="384" class="sub" text-anchor="end" style="font-size:10.5px;">(empty {} cfg)</text>
+  <rect x="160" y="358" width="23.5" height="15" rx="2" fill="#00ADD8"/>
+  <text x="192" y="370" class="fast">23.5 ms (22.5× faster)</text>
+  <rect x="160" y="375" width="527.3" height="15" rx="2" fill="#f0b429"/>
+  <text x="695" y="387" class="val">527.3 ms</text>
+
+  <!-- X-axis labels -->
+  <text x="160" y="411" class="axis">0</text>
+  <text x="260" y="411" class="axis">100</text>
+  <text x="360" y="411" class="axis">200</text>
+  <text x="460" y="411" class="axis">300</text>
+  <text x="560" y="411" class="axis">400</text>
+  <text x="660" y="411" class="axis">500</text>
+  <text x="760" y="411" class="axis">600</text>
+  <text x="485" y="430" class="sub" text-anchor="middle">Median wall time (ms) — lower is better</text>
+</svg>
