@@ -1,7 +1,9 @@
 # Using the golab MCP server
 
 This server exposes the `golab` CLI as MCP tools over stdio (`--transport stdio`)
-or streamable HTTP (`--transport http --addr :8080`, endpoint `/mcp`). It is
+or streamable HTTP (`--transport http --addr 127.0.0.1:8080`, endpoint `/mcp`; a
+wildcard address such as `:8080` is refused unless `--allow-interfaces` and
+`GOLAB_MCP_AUTH_TOKEN` are both set). It is
 the `golab mcp` subcommand of the single `golab` binary (a copy named
 `golab-mcp` still dispatches to it) and invokes that binary by default
 (override with `--golab-bin`). It exposes **46 tools**.
@@ -49,6 +51,17 @@ the `golab mcp` subcommand of the single `golab` binary (a copy named
 - Cancelling an MCP request cancels the underlying `golab` subprocess.
 - All stdout in stdio mode is reserved for JSON-RPC. Diagnostics go to stderr.
 
+## Accounts and local file access
+
+- **Accounts:** every tool runs the CLI with the server process's default
+  account (`GOLAB_ACCOUNT` / the active profile). No tool takes an `account`
+  argument, so one server serves one account; start a second server with a
+  different `GOLAB_ACCOUNT` to work with another account.
+- **Local files:** the notebook tools (`colab_nb_*`) and the `file`/`script`
+  arguments of `colab_exec`/`colab_run`/`colab_detach` read local paths with
+  the server process's own filesystem permissions. Run the server under a
+  restricted OS user if that scope matters to you.
+
 ## Typical workflow
 
 1. `colab_sessions` — check for an existing runtime.
@@ -77,8 +90,15 @@ Use `mode: "manual"` instead of a write to obtain a pasteable snippet. Use
 ## Result shapes
 
 The 40 subprocess tools return `command`, `exit_code`, `output` (redacted
-stdout) and `diagnostics` (redacted stderr). The two local tools return
-`kind`, `mode`, `dry_run` and a `targets` array with per-target `target`,
-`path`, `outcome` (`snippet` | `would-write` | `written` | `error`) and optional
-`snippet`, `backup` or `error`. Both shapes are exposed as structured content
-and text content; raw argv is never returned.
+stdout) and `diagnostics` (redacted stderr). The six local tools never start a
+subprocess. The two installer tools (`colab_install_mcp`,
+`colab_install_skills`) return `kind`, `mode`, `dry_run` and a `targets` array
+with per-target `target`, `path`, `outcome` (`snippet` | `would-write` |
+`written` | `error`) and optional `snippet`, `backup` or `error`. The four
+notebook cell tools (`colab_nb_list_cells`, `colab_nb_read_cell`,
+`colab_nb_edit_cell`, `colab_nb_insert_cell`) return the notebook `path` plus
+either a `cells` array (with `cell_count` for `colab_nb_list_cells`) or, for
+the two writing tools, the written cell's `index` and `id` (plus `cell_type`
+for `colab_nb_edit_cell`, `cell_count` for `colab_nb_insert_cell`). Every
+shape is exposed as structured content and text content; raw argv is never
+returned.

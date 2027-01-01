@@ -431,6 +431,11 @@ func execCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			// CLI-08: own the kernel handle from the moment it exists. The
+			// close used to be registered further down, after the JSON cell
+			// writer is built, so a writer initialisation failure returned
+			// with the kernel still attached.
+			defer func() { _ = kernel.Close() }()
 			// --json keeps stdout for records only; every [colab] progress line
 			// already goes to stderr. Framing is deliberate (see
 			// newJSONCellWriter): --output json -> one cells document,
@@ -448,7 +453,6 @@ func execCommand() *cobra.Command {
 			isNB := strings.HasSuffix(strings.ToLower(file), ".ipynb")
 			defer func() {
 				setRunning(d, s, nil)
-				_ = kernel.Close()
 				if isNB && notebook != nil {
 					out := strings.TrimSuffix(file, filepath.Ext(file)) + "_output.ipynb"
 					if err := saveNotebookResult(d, notebook, out); err != nil {
@@ -701,6 +705,12 @@ func (k *replKernel) Execute(ctx context.Context, code string, opts repl.ExecOpt
 	})
 	if err != nil {
 		return repl.Result{}, err
+	}
+	// CODE-02: record the prompt on the session like exec/run do, so
+	// `status`/`sessions` report the real last execution for a REPL too
+	// instead of the single "stdin" marker written when the REPL started.
+	if s, gErr := k.d.Store.Get(k.name); gErr == nil {
+		setLastExecution(k.d, s, "repl", nil)
 	}
 	// History gets the sanitised copy (H-09 item 6); the event schema
 	// (execution + code/outputs via runtimeOutputsAsMaps) is unchanged.

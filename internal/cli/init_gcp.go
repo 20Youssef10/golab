@@ -116,10 +116,14 @@ func initGCPProjectCommand() *cobra.Command {
 			if initGCPGCloudRunner == nil {
 				readRunner = doctor.DefaultGCloudRunner
 			}
+			// AUTH-02: resolve provider and scopes for the ACTIVE account, as
+			// whoami does (utility_extra.go); the global config can disagree
+			// with a named profile and misreported the prerequisite checks.
+			activeAccount := d.CurrentAccountName()
 			cfg := doctor.PrerequisiteConfig{
 				Getenv:       os.Getenv,
-				AuthProvider: string(d.Config.AuthProvider),
-				ScopeMode:    string(d.Config.Scopes),
+				AuthProvider: string(d.EffectiveAuthProvider(activeAccount)),
+				ScopeMode:    string(d.EffectiveScopeMode(activeAccount)),
 				RunGCloud:    readRunner,
 			}
 			checks := doctor.InspectGCPProject(ctx, cfg, project)

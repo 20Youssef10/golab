@@ -22,7 +22,7 @@
   },
   "update": {
     "status": "unknown",
-    "detail": "no cached verification result"
+    "detail": "no verification result is recorded by this installation; run golab update check to verify the installed binary"
   },
   "findings": [
     {

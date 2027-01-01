@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/coder/websocket"
+
 	"github.com/20Youssef10/golab/internal/logx"
 )
 
@@ -19,11 +21,20 @@ type staticTransport struct {
 	body    []byte
 	paths   []string
 	queries []string
+	methods []string
+	bodies  []int // request body length in bytes (-1 = no body)
 }
 
 func (t *staticTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	t.paths = append(t.paths, req.URL.EscapedPath())
 	t.queries = append(t.queries, req.URL.RawQuery)
+	t.methods = append(t.methods, req.Method)
+	n := -1
+	if req.Body != nil {
+		b, _ := io.ReadAll(req.Body)
+		n = len(b)
+	}
+	t.bodies = append(t.bodies, n)
 	return &http.Response{
 		StatusCode: t.status,
 		Header:     http.Header{"Content-Type": []string{"application/json"}},
@@ -97,3 +108,57 @@ func TestRESTRejectsOversizedResponse(t *testing.T) {
 		t.Fatalf("createKernel returned partial id %q from an oversized response", id)
 	}
 }
+
+// BE-26: shutdown is a DELETE and must carry NO body. It used to send `{}`
+// (and therefore a JSON content type) on a method where strict proxies and
+// some Jupyter gateways answer 400/415; interrupt/restart are POSTs and keep
+// their JSON body.
+func TestRESTShutdownSendsNoBodyOnDelete(t *testing.T) {
+	tr := &staticTransport{status: http.StatusNoContent}
+	c := newTestREST(tr)
+	if err := c.lifecycle(context.Background(), "shutdown", "k1"); err != nil {
+		t.Fatalf("shutdown: %v", err)
+	}
+	if tr.methods[0] != http.MethodDelete {
+		t.Fatalf("shutdown method = %s, want DELETE", tr.methods[0])
+	}
+	if tr.bodies[0] != -1 {
+		t.Fatalf("shutdown DELETE carried a %d-byte body; want none", tr.bodies[0])
+	}
+	tr2 := &staticTransport{status: http.StatusOK, body: []byte(`{}`)}
+	c2 := newTestREST(tr2)
+	if err := c2.lifecycle(context.Background(), "interrupt", "k1"); err != nil {
+		t.Fatalf("interrupt: %v", err)
+	}
+	if tr2.methods[0] != http.MethodPost || tr2.bodies[0] <= 0 {
+		t.Fatalf("interrupt = %s body=%d; want POST with a JSON body", tr2.methods[0], tr2.bodies[0])
+	}
+}
+
+// BE-23: a frame observer must not report an outbound frame that failed to
+// reach the socket.
+func TestFrameObserverSkipsFailedWrites(t *testing.T) {
+	var got []FrameEvent
+	c := newConn(t.Context(), failingWS{}, nil, func(e FrameEvent) { got = append(got, e) })
+	defer c.close()
+	err := c.send(t.Context(), newMessage("input_reply", "stdin", "s", MessageHeader{}, map[string]any{}))
+	if err == nil {
+		t.Fatal("send on a socket whose write fails succeeded; want an error")
+	}
+	if len(got) != 0 {
+		t.Fatalf("observer saw %d events for a failed write: %+v", len(got), got)
+	}
+}
+
+// failingWS is a connected socket whose writes always fail.
+type failingWS struct{}
+
+func (failingWS) Read(context.Context) (websocket.MessageType, []byte, error) {
+	return 0, nil, context.Canceled
+}
+func (failingWS) Write(context.Context, websocket.MessageType, []byte) error {
+	return errors.New("write failed")
+}
+func (failingWS) Ping(context.Context) error               { return nil }
+func (failingWS) Close(websocket.StatusCode, string) error { return nil }
+func (failingWS) SetReadLimit(int64)                       {}

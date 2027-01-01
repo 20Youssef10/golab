@@ -61,9 +61,11 @@ func NewAuditCommand() *cobra.Command {
 				HistoryDir:      d.HistoryDir,
 				KnownHostsPath:  filepath.Join(configDir, "known_hosts.json"),
 				AccountsPath:    filepath.Join(configDir, account.FileName),
-				AuthProvider:    string(d.Config.AuthProvider),
-				Owner:           d.Config.Owner,
-				Repo:            d.Config.Repo,
+				// AUTH-01: the provider IN EFFECT for the active account (a
+				// named adc profile must not be reported as the global oauth2).
+				AuthProvider: string(d.EffectiveAuthProvider(active)),
+				Owner:        d.Config.Owner,
+				Repo:         d.Config.Repo,
 			}
 			if settings, err := d.SettingsStore.Load(); err == nil {
 				cfg.Capabilities = auditsec.Capabilities{

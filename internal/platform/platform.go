@@ -23,6 +23,15 @@ import (
 const configDirName = "colab-cli"
 
 // ConfigDir returns the directory holding state, settings, history and logs.
+//
+// The "colab-cli" name and the fixed ~/.config/colab-cli location are kept
+// for compatibility with the Python CLI's config dir: sessions.json,
+// settings.json and the fallback token file are shared state, and upstream
+// hardcodes ~/.config/colab-cli on every OS. XDG_CONFIG_HOME is therefore
+// deliberately NOT honoured here (honouring it would point golab at a
+// different, empty session store than the Python CLI's). CacheDir, by
+// contrast, holds golab-only data and does honour XDG_CACHE_HOME.
+// COLAB_CONFIG_DIR is the supported override.
 func ConfigDir() (string, error) {
 	if v := strings.TrimSpace(os.Getenv("COLAB_CONFIG_DIR")); v != "" {
 		return v, nil

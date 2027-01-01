@@ -18,6 +18,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/gofrs/flock"
@@ -162,29 +163,20 @@ func (r *Registry) Load() (File, error) {
 }
 
 func (r *Registry) loadLocked() (File, error) {
-	fi, err := os.Lstat(r.path)
+	// BE-12: shared private-file read (no-follow open, descriptor type check,
+	// post-read identity check) instead of a package-local copy.
+	b, _, err := platform.ReadPrivateFile(r.path)
 	if errors.Is(err, os.ErrNotExist) {
 		return File{}, ErrNotInitialized
 	}
 	if err != nil {
+		if errors.Is(err, platform.ErrNotRegular) || errors.Is(err, platform.ErrChangedDuringRead) {
+			return File{}, fmt.Errorf("%w: %s", ErrUnsafeFile, r.path)
+		}
+		if errors.Is(err, syscall.ELOOP) {
+			return File{}, fmt.Errorf("%w: %s", ErrUnsafeFile, r.path)
+		}
 		return File{}, err
-	}
-	if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
-		return File{}, fmt.Errorf("%w: %s", ErrUnsafeFile, r.path)
-	}
-	b, err := os.ReadFile(r.path)
-	if errors.Is(err, os.ErrNotExist) {
-		return File{}, ErrNotInitialized
-	}
-	if err != nil {
-		return File{}, err
-	}
-	after, err := os.Lstat(r.path)
-	if err != nil {
-		return File{}, err
-	}
-	if after.Mode()&os.ModeSymlink != 0 || !after.Mode().IsRegular() || !os.SameFile(fi, after) {
-		return File{}, fmt.Errorf("%w: %s changed during read", ErrUnsafeFile, r.path)
 	}
 	if runtime.GOOS != "windows" {
 		if err := platform.MakePrivate(r.path); err != nil {
@@ -212,7 +204,12 @@ func (r *Registry) loadLocked() (File, error) {
 }
 
 func validateFile(f File) error {
-	if f.Version < 0 || f.Version > CurrentVersion {
+	// Exactly CurrentVersion is accepted. Version 0 is what a file with no
+	// "version" member decodes to, and it is not a legacy form: golab has
+	// stamped CurrentVersion on every write since the registry was
+	// introduced and nothing migrates from 0, so such a file was not
+	// written by golab and is corrupt rather than an older schema.
+	if f.Version != CurrentVersion {
 		return fmt.Errorf("%w: unsupported version %d", ErrCorrupt, f.Version)
 	}
 	if len(f.Profiles) == 0 {
@@ -268,18 +265,48 @@ func (r *Registry) List() ([]Profile, error) {
 	return out, nil
 }
 
-// Get returns one profile.
+// Account names are unique case-insensitively (see Add and validateFile),
+// but the two kinds of registry access treat casing differently on purpose:
+//
+//   - Mutations that only touch the registry (SetActive, Update) accept any
+//     casing and always keep the stored spelling; they never rename an entry.
+//   - Get and Remove are exact-match. Callers derive per-account storage
+//     (sessions/settings/token files, keyring user, history directory) from
+//     the lookup string rather than from Profile.Name, so a case-insensitive
+//     Get would resolve "alice" to an empty parallel store for a profile
+//     stored as "Alice", and a case-insensitive Remove would delete the
+//     registry entry while leaving that store and its keyring token behind.
+//
+// A name that differs from a stored profile only by case fails closed as
+// ErrNotFound, and notFoundError names the stored spelling so the user can
+// correct it. notFoundError wraps ErrNotFound, so callers that test
+// errors.Is(err, ErrNotFound) are unaffected.
+
+// notFoundError reports name as missing. When a stored profile differs from
+// name only by case, the error also names that profile's spelling.
+func notFoundError(f File, name string) error {
+	for _, p := range f.Profiles {
+		if strings.EqualFold(p.Name, name) {
+			return fmt.Errorf("%w: %s (spell the name as stored; did you mean %q?)", ErrNotFound, name, p.Name)
+		}
+	}
+	return fmt.Errorf("%w: %s", ErrNotFound, name)
+}
+
+// Get returns one profile. The lookup is exact-match; see the package
+// comment on casing above notFoundError.
 func (r *Registry) Get(name string) (Profile, error) {
 	f, err := r.Load()
 	if err != nil {
 		return Profile{}, err
 	}
-	for _, p := range f.Profiles {
-		if p.Name == name {
-			return p, nil
-		}
+	// BE-09: names are unique case-insensitively (validateFile), so lookup
+	// folds case too; the profile is returned with its STORED spelling so
+	// callers derive per-account storage from Profile.Name.
+	if i := foldIndex(f, name); i >= 0 {
+		return f.Profiles[i], nil
 	}
-	return Profile{}, ErrNotFound
+	return Profile{}, notFoundError(f, name)
 }
 
 // Active returns the name of the active profile.
@@ -319,57 +346,64 @@ func (r *Registry) Add(p Profile) error {
 	})
 }
 
-// SetActive selects an existing profile.
+// SetActive selects an existing profile. The name may be given in any
+// casing; the registry records Active with the stored spelling.
 func (r *Registry) SetActive(name string) error {
 	return r.locked(func() error {
 		f, err := r.loadLocked()
 		if err != nil {
 			return err
 		}
-		found := false
-		for _, p := range f.Profiles {
-			if p.Name == name {
-				found = true
-				break
-			}
+		i := foldIndex(f, name)
+		if i < 0 {
+			return notFoundError(f, name)
 		}
-		if !found {
-			return fmt.Errorf("%w: %s", ErrNotFound, name)
-		}
-		f.Active = name
+		f.Active = f.Profiles[i].Name
 		return r.writeLocked(f)
 	})
 }
 
 // Update applies fn to an existing profile without losing its other metadata.
+// The name may be given in any casing; fn must not change the profile's name.
 func (r *Registry) Update(name string, fn func(*Profile)) error {
 	return r.locked(func() error {
 		f, err := r.loadLocked()
 		if err != nil {
 			return err
 		}
-		found := false
-		for i := range f.Profiles {
-			if f.Profiles[i].Name != name {
-				continue
-			}
-			found = true
-			fn(&f.Profiles[i])
-			if f.Profiles[i].Name != name {
-				return errors.New("account update must not change the profile name")
-			}
-			break
+		i := foldIndex(f, name)
+		if i < 0 {
+			return notFoundError(f, name)
 		}
-		if !found {
-			return fmt.Errorf("%w: %s", ErrNotFound, name)
+		stored := f.Profiles[i].Name
+		fn(&f.Profiles[i])
+		if f.Profiles[i].Name != stored {
+			return errors.New("account update must not change the profile name")
 		}
 		return r.writeLocked(f)
 	})
 }
 
+// foldIndex returns the index of the profile whose name equals name
+// case-insensitively, or -1. Names are unique on that comparison, so there
+// is at most one match.
+func foldIndex(f File, name string) int {
+	for i := range f.Profiles {
+		if strings.EqualFold(f.Profiles[i].Name, name) {
+			return i
+		}
+	}
+	return -1
+}
+
 // Remove deletes a profile. The active profile needs force=true; the last
 // remaining profile can never be removed. Removing the active profile falls
 // back to the first remaining one so active is never dangling.
+//
+// The lookup folds case like Get (BE-09). Callers that clear the account's
+// keyring token and delete its local files MUST use Profile.Name (the stored
+// spelling) rather than the string they looked up with; the CLI and the
+// composition root canonicalise the name right after Get.
 func (r *Registry) Remove(name string, force bool) error {
 	return r.locked(func() error {
 		f, err := r.loadLocked()
@@ -379,16 +413,11 @@ func (r *Registry) Remove(name string, force bool) error {
 		if len(f.Profiles) <= 1 {
 			return ErrLast
 		}
-		found := -1
-		for i, p := range f.Profiles {
-			if p.Name == name {
-				found = i
-				break
-			}
-		}
+		found := foldIndex(f, name)
 		if found < 0 {
-			return fmt.Errorf("%w: %s", ErrNotFound, name)
+			return notFoundError(f, name)
 		}
+		name = f.Profiles[found].Name // canonical spelling from here on
 		if f.Active == name && !force {
 			return fmt.Errorf("%w: %s", ErrActive, name)
 		}

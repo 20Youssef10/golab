@@ -131,6 +131,19 @@ func ResolveKey(identity string) (KeyMaterial, error) {
 
 // ResolveKeyWithWriter is ResolveKey with a caller-supplied destination for
 // private-key permission warnings; a nil writer falls back to os.Stderr.
+//
+// Trade-off on private-key permissions (BE-41): a key file that is group- or
+// other-accessible is warned about (warnLooseKeyPerms), never refused, and
+// discovery follows symlinks (os.Stat). This is deliberately weaker than
+// OpenSSH, which rejects such keys. golab only reads the key to sign this
+// process's SSH handshake; the private key is never copied, written
+// elsewhere or transmitted (only the public line reaches Colab), so a loose
+// mode exposes nothing through golab that the local filesystem does not
+// already expose. Refusing would break legitimate shared-home and
+// network-mounted setups, and on Windows the mode bits do not reflect the
+// real access control at all (see loosePermWarningsEnabled). The warning
+// names the file and the chmod that fixes it; heed it on a multi-user
+// machine.
 func ResolveKeyWithWriter(identity string, warn io.Writer) (KeyMaterial, error) {
 	if warn == nil {
 		warn = os.Stderr
@@ -199,7 +212,14 @@ func ResolveKeyWithWriter(identity string, warn io.Writer) (KeyMaterial, error) 
 }
 
 func resolveIdentity(identity string, warn io.Writer) (KeyMaterial, error) {
-	expanded := expandHome(identity)
+	expanded, err := expandHome(identity)
+	if err != nil {
+		return KeyMaterial{}, &KeyError{
+			Path:   identity,
+			Reason: "the home directory is unknown, so ~ cannot be expanded (" + err.Error() + ").",
+			Err:    err,
+		}
+	}
 	var privPath, pubPath string
 	if strings.HasSuffix(strings.ToLower(expanded), ".pub") {
 		pubPath = expanded
@@ -281,16 +301,23 @@ func mustRead(path string) ([]byte, error) {
 	return b, nil
 }
 
-func expandHome(p string) string {
+// expandHome resolves a leading "~" to the current user's home directory, so
+// "~" and "~/..." work as --identity values. It reports an error when the
+// home directory is unknown rather than dropping the "~": that would turn
+// "~/key" into the relative path "key", resolved against the working
+// directory and reported as a misleading "file not found".
+func expandHome(p string) (string, error) {
+	if p != "~" && !strings.HasPrefix(p, "~/") && !strings.HasPrefix(p, `~\`) {
+		return p, nil
+	}
+	h, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
 	if p == "~" {
-		h, _ := os.UserHomeDir()
-		return h
+		return h, nil
 	}
-	if strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`) {
-		h, _ := os.UserHomeDir()
-		return filepath.Join(h, p[2:])
-	}
-	return p
+	return filepath.Join(h, p[2:]), nil
 }
 
 // DerivePublicLine derives the public-key line natively from a private key —

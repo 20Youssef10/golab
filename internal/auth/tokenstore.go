@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/gofrs/flock"
@@ -319,24 +320,25 @@ func (f *fileStore) Load() ([]byte, error) {
 // readPrivateFile reads a credential file with the same symlink/FIFO and
 // TOCTOU refusal as the token store. It is shared by the legacy token.json
 // import path so the one-time migration cannot be fed by a planted symlink.
+//
+// BE-03: the file is opened with O_NOFOLLOW and type-checked on the open
+// descriptor (platform.OpenNoFollow), so a symlink or FIFO swapped in
+// between a path check and the open is refused by the kernel instead of
+// being read. The path is still re-checked afterwards so a replacement that
+// lands after the open is noticed too. No token bytes ever reach an error.
 func readPrivateFile(path string) ([]byte, error) {
-	info, err := os.Lstat(path)
+	data, _, err := platform.ReadPrivateFile(path)
 	if err != nil {
+		if errors.Is(err, platform.ErrNotRegular) {
+			return nil, fmt.Errorf("%w: %s is not a regular file", ErrUnsafeTokenFile, path)
+		}
+		if errors.Is(err, platform.ErrChangedDuringRead) {
+			return nil, fmt.Errorf("%w: %s changed while being read", ErrUnsafeTokenFile, path)
+		}
+		if runtime.GOOS != "windows" && errors.Is(err, syscall.ELOOP) {
+			return nil, fmt.Errorf("%w: %s is a symlink", ErrUnsafeTokenFile, path)
+		}
 		return nil, err
-	}
-	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("%w: %s is not a regular file", ErrUnsafeTokenFile, path)
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	after, err := os.Lstat(path)
-	if err != nil {
-		return nil, err
-	}
-	if !after.Mode().IsRegular() || !os.SameFile(info, after) {
-		return nil, fmt.Errorf("%w: %s changed while being read", ErrUnsafeTokenFile, path)
 	}
 	if err := platform.MakePrivate(path); err != nil {
 		return nil, err
@@ -377,7 +379,9 @@ func (f *fileStore) saveLocked(data []byte) error {
 		return err
 	}
 	// Defensive: some filesystems ignore the temp file's mode on rename.
-	return os.Chmod(f.path, 0o600)
+	// BE-04: MakePrivate, not a bare Chmod — on Windows the owner-only
+	// guarantee is a DACL (F-06), which a mode bit cannot express.
+	return platform.MakePrivate(f.path)
 }
 
 func (f *fileStore) Delete() error {

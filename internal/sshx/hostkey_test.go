@@ -503,3 +503,81 @@ func TestNormalizeHostKeyFingerprint(t *testing.T) {
 		}
 	}
 }
+
+// BE-39: the pre-read Lstat only proves what the path was a moment earlier.
+// Someone with write access to the directory could swap the file for a
+// symlink or another file between that check and the read, so read() must
+// verify afterwards that what it read is the regular file it checked — the
+// same post-read check internal/state and internal/auth already perform.
+func TestFileHostKeyStoreRejectsFileSwappedDuringRead(t *testing.T) {
+	const swappedBody = `{"https://legit.example":"SHA256:swapped"}`
+	newStore := func(t *testing.T) *FileHostKeyStore {
+		t.Helper()
+		store, err := NewFileHostKeyStore(filepath.Join(t.TempDir(), "known_hosts.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.RecordHost("https://legit.example", "SHA256:original"); err != nil {
+			t.Fatal(err)
+		}
+		return store
+	}
+	swapRead := func(t *testing.T, swap func(store string) error) {
+		t.Helper()
+		orig := hostKeyStoreReadFile
+		t.Cleanup(func() { hostKeyStoreReadFile = orig })
+		hostKeyStoreReadFile = func(p string) ([]byte, error) {
+			if err := swap(p); err != nil {
+				return nil, err
+			}
+			return os.ReadFile(p)
+		}
+	}
+
+	t.Run("symlink", func(t *testing.T) {
+		store := newStore(t)
+		other := filepath.Join(filepath.Dir(store.Path()), "other.json")
+		if err := os.WriteFile(other, []byte(swappedBody), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		swapRead(t, func(p string) error {
+			if err := os.Remove(p); err != nil {
+				return err
+			}
+			if err := os.Symlink(other, p); err != nil {
+				t.Skipf("symlinks not supported here: %v", err)
+			}
+			return nil
+		})
+		fp, ok, err := store.KnownHost("https://legit.example")
+		if err == nil {
+			t.Fatalf("KnownHost read through a symlink swapped in after the pre-read check: fp=%q ok=%v", fp, ok)
+		}
+	})
+
+	t.Run("replaced regular file", func(t *testing.T) {
+		store := newStore(t)
+		other := filepath.Join(filepath.Dir(store.Path()), "other.json")
+		if err := os.WriteFile(other, []byte(swappedBody), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		swapRead(t, func(p string) error { return os.Rename(other, p) })
+		fp, ok, err := store.KnownHost("https://legit.example")
+		if err == nil {
+			t.Fatalf("KnownHost accepted a different file swapped in after the pre-read check: fp=%q ok=%v", fp, ok)
+		}
+		if fp == "SHA256:swapped" {
+			t.Fatal("KnownHost returned the swapped file's pin")
+		}
+	})
+
+	// A read that is not interfered with is unaffected by the seam.
+	t.Run("no swap", func(t *testing.T) {
+		store := newStore(t)
+		swapRead(t, func(string) error { return nil })
+		fp, ok, err := store.KnownHost("https://legit.example")
+		if err != nil || !ok || fp != "SHA256:original" {
+			t.Fatalf("KnownHost = %q, %v, %v; want the stored pin", fp, ok, err)
+		}
+	})
+}

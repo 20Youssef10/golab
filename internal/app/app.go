@@ -173,6 +173,9 @@ func New(ctx context.Context, cfg Config) (*Deps, error) {
 	if err != nil {
 		return nil, fmt.Errorf("app: %w %q", err, requested)
 	}
+	// BE-09: lookups fold case, so derive every per-account store below from
+	// the profile's STORED spelling, not from what was typed.
+	requested = profile.Name
 	cfg.Account = requested
 
 	// P3-4: an explicit sessions override (--config, mapped to

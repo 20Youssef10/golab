@@ -72,7 +72,7 @@ func TestAccumulatorEmitsEventsForClearAndDisplayUpdates(t *testing.T) {
 	// from the final Result. Upstream reference: tests/test_streaming.py's
 	// output_hook assertions (docs/02 §3.5).
 	var got []Output
-	delivered := 0 // mirrors kernel.go:129 (j.delivered++ inside the callback)
+	delivered := 0 // mirrors kernel.go (j.countDelivered() inside the callback)
 	acc := NewAccumulator(func(o Output) {
 		delivered++
 		got = append(got, o)

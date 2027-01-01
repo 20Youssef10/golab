@@ -26,6 +26,7 @@ import (
 	"github.com/20Youssef10/golab/internal/logx"
 	"github.com/20Youssef10/golab/internal/platform"
 	"github.com/20Youssef10/golab/internal/runtime"
+	"github.com/20Youssef10/golab/internal/vmstat"
 )
 
 // INTERACTIVE_AUTOMATION_TIMEOUT_SEC upstream commands/automation.py: the
@@ -248,7 +249,11 @@ func installCommand() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				pkgs = append(pkgs, "-r", "/"+remote)
+				// CODE-05: the Contents plane takes the root-relative path;
+				// the pip snippet runs with cwd /content, so hand it the
+				// same file as an absolute VM path via the one helper that
+				// defines that mapping (vmAbsPath), not an ad-hoc "/".
+				pkgs = append(pkgs, "-r", vmstat.AbsPath(remote))
 			}
 			pkgs = append(pkgs, args...)
 			fmt.Fprintf(d.Stderr, "[colab] Installing packages on %s (preferring uv)...\n", s.Name)

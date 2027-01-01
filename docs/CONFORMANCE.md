@@ -1,6 +1,7 @@
 # Conformance ledger — golab vs google-colab-cli 0.8.x+HEAD
 
-> **Date:** 2026-12-10 · **Status:** ledger with one recorded billable CPU live
+> **Date:** 2027-01-01 (documentation truth pass; last test recount
+> 2026-12-14) · **Status:** ledger with one recorded billable CPU live
 > pass, honest accounting.
 >
 > **2026-12-09 audit-round refresh.** Test counts, the coverage wording in
@@ -112,16 +113,17 @@ whenever the profile is regenerated): platform 40.6%, app 73.7%,
 state 77.8%, sshx 79.1%, cli 80.8%, update 80.2%, auditsec 81.0%,
 agentinstall 83.0%, mcpserver 85.7%, budget 88.6%, detach 76.6%,
 doctorfix 79.1%, with colabapi/runtime/auth above 80%. `scripts/coverage-gate.sh`
-gates **fifteen** packages: three packages sit on the global floor
+gates **sixteen** packages: three packages sit on the global floor
 (`colabapi`, `runtime`, `auth`; default 80%, CI temporarily 70% via
-`vars.COVERAGE_MIN`), and the other twelve are ratcheted just below
+`vars.COVERAGE_MIN`), and the other thirteen are ratcheted just below
 measured values (`platform`, `app`, `state`, `sshx`, `mcpserver`,
-`agentinstall`, `detach`, `update`, `budget`, `auditsec`, `doctorfix`
-and `cli`; non-regression gates, `COVERAGE_MIN_<pkg>` still overrides a
-ratchet). `state` (floor 75%) and `sshx` (floor 77%) are ratcheted
-packages, not global-floor packages — the fifteen are 3 + 12, with no
-package counted twice. A 100% gate for the error-mapping
-table is still TODO (the profile cannot isolate that table).
+`agentinstall`, `detach`, `update`, `budget`, `auditsec`, `doctorfix`,
+`cli` and `contents` — the last gated since 2026-12-10 with a floor of 65%;
+non-regression gates, `COVERAGE_MIN_<pkg>` still overrides a ratchet). `state`
+(floor 75%) and `sshx` (floor 77%) are ratcheted packages, not global-floor
+packages — the sixteen are 3 + 13, with no package counted twice. A 100% gate
+for the error-mapping table is still TODO (the profile cannot isolate that
+table).
 
 ## 4. Release pipeline and updater identity
 
@@ -343,7 +345,7 @@ applies to the specific check named, not to the whole layer.
    (`runtime`/`sshx`/`repl`/`cli`/`auth`/`mcpserver`/`update`,
    `scripts/goleak-check.sh`), `ADVISORY=1` was removed, and the coverage
    gate is enforced via `COVERAGE_MIN` (global floor 70 in CI, 80 by
-   default, for the three non-ratcheted packages; the twelve ratcheted
+   default, for the three non-ratcheted packages; the thirteen ratcheted
    packages carry their own floors — see §3).
    The 2026-11-26/27 pass confirmed both gates; `state`/`sshx` remain below the
    80% target, as recorded in §3.
@@ -366,6 +368,14 @@ applies to the specific check named, not to the whole layer.
    per future tag.
 
 ## Change log
+
+- 2027-01-01 — **Documentation truth pass (codebase audit DOC-03/DOC-11).**
+  §3 now counts the sixteen packages `scripts/coverage-gate.sh` actually
+  gates (three on the global floor, thirteen ratcheted, including `contents`
+  at 65%); the matching count in §6 item 6 was corrected and the header
+  date refreshed to this pass. Documentation only: no test recount, code
+  change or live proof is claimed, and the counts above remain the
+  2026-12-11/14 figures.
 
 - 2026-12-14 — **v1.0.3: Drive consent polling fix.** The
   `--wait-for-consent` poll (used by `new`/`run --mount-drive`) now

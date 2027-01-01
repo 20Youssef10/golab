@@ -56,7 +56,9 @@ func TestRenderOutputDisplayData(t *testing.T) {
 		{"html", Output{Type: "display_data", Data: map[string]any{"text/html": "<b>hi</b>"}}, "**hi**"},
 		{"markdown-wins", Output{Type: "display_data", Data: map[string]any{"text/markdown": "**md**", "text/html": "<b>hi</b>"}}, "**md**"},
 		{"html-wins-over-plain", Output{Type: "display_data", Data: map[string]any{"text/html": "<b>hi</b>", "text/plain": "plain"}}, "**hi**"},
-		{"no-text", Output{Type: "display_data", Data: map[string]any{"image/png": "..."}}, ""},
+		// CODE-03: image payloads must be real base64; "..." used to pass only
+		// because a non-base64 string was silently taken as raw bytes.
+		{"no-text", Output{Type: "display_data", Data: map[string]any{"image/png": base64.StdEncoding.EncodeToString([]byte{0x89, 'P', 'N', 'G'})}}, ""},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -191,5 +193,20 @@ func TestRenderAllImageNotStrippedBySanitizer(t *testing.T) {
 	}
 	if !strings.Contains(got, "prepost") {
 		t.Errorf("sanitised stream text missing: %q", got)
+	}
+}
+
+// CODE-03: a string that is not base64 used to be written to the image file
+// as raw text bytes (a corrupt "image"). It must be an error; unpadded
+// standard base64, which some kernels emit, is still accepted.
+func TestMimeBytesRejectsNonBase64String(t *testing.T) {
+	if _, err := mimeBytes("this is not base64 !!"); err == nil {
+		t.Fatal("a non-base64 string was accepted as image bytes")
+	}
+	if b, err := mimeBytes("aGVsbG8"); err != nil || string(b) != "hello" {
+		t.Fatalf("unpadded base64: %q, %v", b, err)
+	}
+	if b, err := mimeBytes("aGVsbG8="); err != nil || string(b) != "hello" {
+		t.Fatalf("padded base64: %q, %v", b, err)
 	}
 }

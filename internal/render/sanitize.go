@@ -289,9 +289,6 @@ func (s *sanitizer) write(dst io.Writer, p []byte) error {
 			case b == '\\' || b == 0x07 || b == 0x9c: // ST / BEL terminates the string
 				s.state = stGround
 				i++
-			case b == 0x07: // tolerate BEL as a terminator here too
-				s.state = stGround
-				i++
 			case b == 0x1b:
 				i++
 			default:

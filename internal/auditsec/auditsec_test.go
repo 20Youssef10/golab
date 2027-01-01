@@ -208,3 +208,41 @@ func mustJSON(t *testing.T, v any) []byte {
 	}
 	return b
 }
+
+// AUD-01: a sessions.json that cannot be opened as a store must produce a
+// finding, not be silently skipped; the token-tier label must name the
+// configured account's token file; remediation text must not point at a
+// command that does not exist.
+func TestAuditSurfacesStoreErrorsAndAccurateRemediation(t *testing.T) {
+	cfg, _ := fixture(t)
+	// sessions.json is a DIRECTORY: NewStore cannot use it.
+	if err := os.Mkdir(cfg.SessionsPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := Audit(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// NewStore does not touch the file, so in practice an unreadable store
+	// surfaces through List as state.read-failed; state.store covers a
+	// NewStore failure. Either way the failure must be reported.
+	found := false
+	for _, f := range rep.Findings {
+		if f.ID == "state.store" || f.ID == "state.read-failed" {
+			found = true
+		}
+		if strings.Contains(f.Remediation, "golab sessions") {
+			t.Fatalf("remediation cites a nonexistent command: %q", f.Remediation)
+		}
+	}
+	if !found {
+		t.Fatalf("an unopenable sessions store produced no state.store finding: %+v", rep.Findings)
+	}
+	// Token tier names the active account's token file, not a hardcoded one.
+	cfg2, _ := fixture(t)
+	cfg2.OAuthTokenPath = filepath.Join(cfg2.ConfigDir, "oauth_token_alice.json")
+	writeFile(t, cfg2.OAuthTokenPath, "{}", 0o600)
+	if got := tokenStoreInfo(cfg2).Tier; !strings.Contains(got, "oauth_token_alice.json") || strings.Contains(got, "oauth_token.json") {
+		t.Fatalf("token tier = %q, want it to name oauth_token_alice.json", got)
+	}
+}

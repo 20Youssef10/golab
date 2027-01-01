@@ -1,5 +1,7 @@
 package runtime
 
+import "sync"
+
 // The journal is an HONEST thin recovery layer, not a replay server. iopub has
 // no acknowledgement/resend protocol and the REST API has no output endpoint,
 // so messages emitted strictly while the channels socket is down cannot be
@@ -17,7 +19,14 @@ const (
 // is recorded by observe BEFORE the accumulator feeds on it: clear_output and
 // update_display_data are not idempotent, so a replayed duplicate must never
 // reach the accumulator a second time.
+//
+// BE-20: every field is guarded by mu. kernel.journalMu guards the journals
+// MAP only; the journal itself is shared by an Execute that is still
+// unwinding (cancellation grace, reconnect) and a Resume that has already
+// looked it up, so unguarded field access was a data race. All reads and
+// writes go through the methods below; no caller touches a field directly.
 type journal struct {
+	mu        sync.Mutex
 	msgID     string
 	seen      []string
 	outs      []Output
@@ -29,6 +38,21 @@ type journal struct {
 
 func newJournal(msgID string) *journal { return &journal{msgID: msgID} }
 
+// markDropped records that the channels socket dropped during this execution.
+func (j *journal) markDropped() { j.mu.Lock(); j.dropped = true; j.mu.Unlock() }
+
+// isDropped reports whether the socket dropped at least once.
+func (j *journal) isDropped() bool { j.mu.Lock(); defer j.mu.Unlock(); return j.dropped }
+
+// markIdle records the terminal idle; it survives Resume.
+func (j *journal) markIdle() { j.mu.Lock(); j.sawIdle = true; j.mu.Unlock() }
+
+// idleSeen reports whether the terminal idle has been observed.
+func (j *journal) idleSeen() bool { j.mu.Lock(); defer j.mu.Unlock(); return j.sawIdle }
+
+// countDelivered notes one output emitted to the caller.
+func (j *journal) countDelivered() { j.mu.Lock(); j.delivered++; j.mu.Unlock() }
+
 // observe records msg's id and reports whether it is new. An empty msg id is
 // always treated as new (it cannot be deduplicated reliably).
 func (j *journal) observe(msg *Message) bool {
@@ -36,6 +60,8 @@ func (j *journal) observe(msg *Message) bool {
 	if id == "" {
 		return true
 	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
 	for _, s := range j.seen {
 		if s == id {
 			return false
@@ -51,6 +77,8 @@ func (j *journal) observe(msg *Message) bool {
 // newest outputs. If the snapshot shrinks (clear_output or eviction), delivered
 // is clamped so it stays a valid count of the outputs held here.
 func (j *journal) setOutputs(outs []Output) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
 	prev := len(j.outs)
 	j.outs, j.outBytes = boundedTail(outs, journalOutsCap, journalBytesCap)
 	if shrink := prev - len(j.outs); shrink > 0 {
@@ -135,6 +163,8 @@ func valueBytes(v any) int {
 
 // snapshot returns a copy so callers cannot mutate the journal's state.
 func (j *journal) snapshot() []Output {
+	j.mu.Lock()
+	defer j.mu.Unlock()
 	return append([]Output(nil), j.outs...)
 }
 

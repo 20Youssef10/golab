@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"sync"
 	"time"
 )
@@ -126,7 +127,7 @@ func (k *kernel) Resume(ctx context.Context, msgID string, opts ExecOptions) (*R
 func (k *kernel) execute(ctx context.Context, code *string, j *journal, opts ExecOptions) (*Result, error) {
 	msgID := j.msgID
 	acc := NewAccumulator(func(o Output) {
-		j.delivered++
+		j.countDelivered()
 		if opts.OnOutput != nil {
 			opts.OnOutput(o)
 		}
@@ -134,7 +135,7 @@ func (k *kernel) execute(ctx context.Context, code *string, j *journal, opts Exe
 	if code == nil {
 		// Seed with already-delivered output so it is never emitted twice;
 		// only genuinely new outputs beyond the seed reach OnOutput.
-		acc.outputs = j.seed()
+		acc.Seed(j.seed())
 	}
 	k.conn.setColabHook(opts.ColabRequestHook)
 	defer k.conn.setColabHook(nil)
@@ -163,7 +164,7 @@ func (k *kernel) execute(ctx context.Context, code *string, j *journal, opts Exe
 	// A resumed execution inherits the terminal idle from its journal. Without
 	// this, a replayed idle is deduped away and a late execute_reply is parked
 	// forever waiting for a second idle, losing a finished execution.
-	gotIdle := j.sawIdle
+	gotIdle := j.idleSeen()
 	interrupted := false
 	ctxDone := ctx.Done()
 	lostChan := k.conn.lostChan()
@@ -191,7 +192,12 @@ func (k *kernel) execute(ctx context.Context, code *string, j *journal, opts Exe
 			return
 		}
 		ictx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		_ = k.rest.lifecycle(ictx, "interrupt", k.id)
+		// BE-24: best-effort by design (the kernel may already be gone),
+		// but never silent — a failed interrupt is the reason a cancelled
+		// execution keeps billing, so record it for COLAB_DEBUG diagnostics.
+		if err := k.rest.lifecycle(ictx, "interrupt", k.id); err != nil && k.logger != nil {
+			k.logger.Debug("kernel interrupt failed", "error", err)
+		}
 		cancel()
 	}
 
@@ -230,7 +236,7 @@ executeLoop:
 			// Mark the gap BEFORE redialing: if this execution later ends
 			// without a terminal idle+reply, the caller must be told that
 			// output emitted during the dead window could not be replayed.
-			j.dropped = true
+			j.markDropped()
 			// A dropped channels socket is retried in place with the same
 			// kernel/session id. The idle deadline is paused for the duration
 			// so reconnection time is not mistaken for kernel silence.
@@ -276,9 +282,9 @@ executeLoop:
 			j.setOutputs(acc.Outputs())
 			if msg.Header.MsgType == "status" {
 				if state, _ := msg.contentMap()["execution_state"].(string); state == "idle" {
-					j.sawIdle = true // persists across Resume
+					j.markIdle() // persists across Resume
 					gotIdle = true
-					if pendingReply != nil && j.sawIdle {
+					if pendingReply != nil && j.idleSeen() {
 						reply = pendingReply
 						break executeLoop
 					}
@@ -301,7 +307,7 @@ executeLoop:
 			// must not drop it just because it arrived a few microseconds early.
 			if !gotIdle {
 				pendingReply = msg
-				if j.sawIdle {
+				if j.idleSeen() {
 					// Idle was observed by an earlier generation (or just
 					// arrived on another channel): the reply is terminal even
 					// if this call never processed the idle frame itself.
@@ -327,7 +333,9 @@ executeLoop:
 
 	content := reply.contentMap()
 	result := &Result{Outputs: acc.Outputs(), Status: str(content["status"]), Truncated: acc.Dropped()}
-	if v, ok := content["execution_count"].(float64); ok {
+	// BE-27: range-check before the float64→int conversion; a malformed or
+	// hostile reply must not wrap into a bogus (negative/overflowed) count.
+	if v, ok := content["execution_count"].(float64); ok && v >= 0 && v <= math.MaxInt32 && v == math.Trunc(v) {
 		n := int(v)
 		result.ExecutionCount = &n
 	}
@@ -356,7 +364,7 @@ executeLoop:
 // contracts; every other cause is preserved via Unwrap so errors.Is/errors.As
 // (notably ConnectionLost and ErrTimeout) keep working for existing callers.
 func gapError(j *journal, err error) error {
-	if j == nil || err == nil || !j.dropped {
+	if j == nil || err == nil || !j.isDropped() {
 		return err
 	}
 	if errors.Is(err, ErrSessionLost) || errors.Is(err, context.Canceled) {

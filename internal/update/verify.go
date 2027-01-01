@@ -82,6 +82,8 @@ func verifyArtifact(ctx context.Context, cfg Config, artifact []byte, rel *Relea
 	if err != nil {
 		return fmt.Errorf("fetch signature bundle: %w", err)
 	}
+	// UPD-02: the bundle must have been minted for THIS release's tag.
+	cfg.ReleaseVersion = rel.Version
 	return verifySignature(ctx, cfg, artifact, bundleBytes)
 }
 
@@ -172,8 +174,16 @@ func verifyBundle(ctx context.Context, cfg Config, artifact []byte, entity verif
 	// (branch push, workflow_dispatch, ...), not just an official tag release.
 	// The regex deliberately stops at "refs/tags/v" rather than ending in "$":
 	// legitimate SANs may carry a version and trailing segments after it.
+	// UPD-02: when the release version is known, pin it exactly. Stopping at
+	// "refs/tags/v" let a certificate minted for any other tag — an older
+	// release, or a prefix collision such as v1.2.30 for v1.2.3 — satisfy
+	// the identity check for this artifact (a downgrade vector if release
+	// metadata were ever spoofed).
 	sanRegex := fmt.Sprintf(`^https://github\.com/%s/%s/\.github/workflows/release\.yml@refs/tags/v`,
 		regexp.QuoteMeta(cfg.Owner), regexp.QuoteMeta(cfg.Repo))
+	if cfg.ReleaseVersion != "" {
+		sanRegex += regexp.QuoteMeta(cfg.ReleaseVersion) + `$`
+	}
 	certID, err := verify.NewShortCertificateIdentity(githubIssuer, "", "", sanRegex)
 	if err != nil {
 		return nil, fmt.Errorf("%w: build identity policy: %w", ErrIdentityMismatch, err)

@@ -70,8 +70,14 @@ same change**.
   vs data plane (runtime proxy token). Never confuse them. `colab auth` is a
   third thing: it injects credentials *into the VM*.
 - Fire-and-forget: no daemons, no background services.
-- All I/O-bearing functions take `context.Context`; no package-level mutable
-  state except the one `sync.Once` Termux net-fix.
+- All I/O-bearing functions take `context.Context`. Package-level variables are
+  limited to what [`AGENTS.md`](AGENTS.md) "Entrypoints & package boundaries"
+  allows: test seams (function variables with production defaults),
+  effectively-constant lookup tables and `sync.Once` initialisation (the
+  Termux net-fix), plus the four deliberate process-lifetime exceptions it
+  names explicitly (keyring probe cache, SSH agent signers cache, `logx`
+  logger singleton, notebook path-lock registry). Add no other package-level
+  mutable state.
 
 ### Adding a command
 
@@ -101,8 +107,9 @@ Colab extends Jupyter with `colab_request` on iopub and `input_reply` on
   `X-Colab-Runtime-Proxy-Token` and `X-Goog-Colab-Token` **never** reach logs,
   argv, env dumps or error messages. Use the `Secret` type and run the redaction
   golden test (`make redaction`).
-- No `InsecureSkipVerify`. No env var or flag that changes Colab hosts in
-  release builds (host override exists only under `-tags testhooks`).
+- No `InsecureSkipVerify`. No env var, flag or build tag that changes Colab
+  hosts in any build: the `-tags testhooks` host override once described in
+  `docs/03` ADR-013 was never implemented, and no such build tag exists.
 - Session names: `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`, no Windows reserved names.
 - Sanitise untrusted remote output before it reaches the terminal (strip
   OSC/DCS/APC and query sequences; keep SGR).
@@ -111,11 +118,11 @@ Colab extends Jupyter with `colab_request` on iopub and `input_reply` on
   never treated as empty.
 - Remote paths use `path`, local paths use `filepath` — the VM is Linux even on
   Windows.
-- New dependency ⇒ one-line justification in `docs/DEPENDENCIES.md`, and
+- New dependency ⇒ one-line justification in the root `DEPENDENCIES.md`, and
   `govulncheck` must stay clean.
 - `CGO_ENABLED=0` always; no `GOOS=android` artefacts. Termux's DNS/CA shim
-  lives in `internal/platform/netfix`. On Windows, restore VT console modes on
-  every exit path.
+  lives in `internal/platform/platform.go` (`InstallNetFix`, applied once per
+  process). On Windows, restore VT console modes on every exit path.
 
 See [SECURITY.md](SECURITY.md) for how to report a vulnerability.
 
@@ -145,12 +152,13 @@ piped `colab repl`, `colab ssh -- CMD </dev/null`, `colab run script.py`.
 
 Only a **human** can run `colab auth` (OAuth consent), `colab drivemount`,
 interactive-TTY `repl`/`ssh`, and the live-probe checks in
-`docs/REMEDIATION.md`. If your change touches these paths, build the logic and
+`docs/CONFORMANCE.md` §6. If your change touches these paths, build the logic and
 fake-server tests, then ask a maintainer to run the live check. Live probes
 allocate real, billable VMs: prefer GET-only probes, record every endpoint,
 unassign before finishing, and end with `golab sessions` showing nothing
 (unassign `[?]` orphans explicitly). The outstanding human-only items are
-tracked in `docs/REMEDIATION.md`, and no release is cut until they are closed or
+tracked in `docs/CONFORMANCE.md` §6 (`docs/REMEDIATION.md` is the historical
+v0.1.0–v0.5.0 tracker), and no release is cut until they are closed or
 explicitly waived by a maintainer.
 
 ## Pull request checklist

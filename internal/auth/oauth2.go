@@ -31,6 +31,14 @@ import (
 // remote redirect URI is registered to this client id; BYO clients must use
 // their own registered redirect).
 //
+// BE-01: this is Google's PUBLIC "installed application" OAuth client, as
+// shipped in the gcloud SDK — its id and secret are published constants, not
+// a credential of this project, and an installed-app secret offers no
+// confidentiality by design. The "redirect_uris" array inside the JSON is
+// Google's registration metadata and is informational only; the redirect
+// actually used is RemoteRedirectURI (auth.go), which this client id is
+// registered for. Override with -c/<ClientOAuthConfigPath> to use your own.
+//
 //go:embed oauth_config.json
 var bundledOAuthConfig []byte
 
@@ -204,31 +212,20 @@ func (p *oauth2Provider) loadClientConfig() (clientConfig, error) {
 // a release build has no "test.v" flag and cannot be redirected to any other
 // host — HTTPS or plaintext. Compare the pinned URL literally so lookalikes
 // (extra path, port, userinfo, query) cannot slip through.
-func allowedTokenURI(raw string) bool {
-	if raw == canonicalTokenURI {
-		return true
-	}
-	if flag.CommandLine.Lookup("test.v") == nil {
-		return false
-	}
-	u, err := url.Parse(raw)
-	if err != nil || !strings.EqualFold(u.Scheme, "http") {
-		return false
-	}
-	if u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
-		return false
-	}
-	host := u.Hostname()
-	if ip := net.ParseIP(host); ip != nil {
-		return ip.IsLoopback()
-	}
-	return strings.EqualFold(host, "localhost")
-}
+func allowedTokenURI(raw string) bool { return allowedCanonicalURI(raw, canonicalTokenURI) }
 
-// allowedAuthURI pins the consent page to Google's published URL. The only
-// exception is a loopback HTTP server in the Go test binary (httptest fakes).
-func allowedAuthURI(raw string) bool {
-	if raw == canonicalAuthURI {
+// allowedAuthURI pins the consent page to Google's published URL under the
+// same rules as allowedTokenURI (a lookalike consent page is a phishing
+// vector exactly like a lookalike token endpoint).
+func allowedAuthURI(raw string) bool { return allowedCanonicalURI(raw, canonicalAuthURI) }
+
+// allowedCanonicalURI is the shared pin: exact match against canonical, else
+// a loopback-only plaintext HTTP URL accepted only in the test binary. The
+// "test.v" gate is intentionally read from the real flag set rather than an
+// overridable seam: nothing in a release build may widen the exception.
+// BE-06: previously duplicated verbatim by allowedTokenURI/allowedAuthURI.
+func allowedCanonicalURI(raw, canonical string) bool {
+	if raw == canonical {
 		return true
 	}
 	if flag.CommandLine.Lookup("test.v") == nil {
@@ -436,6 +433,12 @@ func (p *oauth2Provider) refresh(ctx context.Context, conf *oauth2.Config, tok *
 // runRemoteFlow implements the upstream copy-paste flow (no localhost server,
 // no blocked OOB redirect). The URL goes to stderr, the prompt to stdout, and
 // the code is read from injectable stdin. Neither code nor verifier is logged.
+//
+// BE-07 (known limitation of the manual flow): the OAuth `state` parameter is
+// generated and embedded in the URL, but a bare authorization code pasted at
+// the prompt carries no state to compare it with, so CSRF protection relies on
+// the PKCE verifier (bound to this process) rather than on state. Users who
+// paste the full redirect URL get no additional check today.
 func (p *oauth2Provider) runRemoteFlow(ctx context.Context, conf *oauth2.Config) (*oauth2.Token, []string, error) {
 	verifier, err := randomOpaque(32)
 	if err != nil {
@@ -586,6 +589,10 @@ func (p *oauth2Provider) save(old storedToken, tok *oauth2.Token, granted, reque
 	}
 	data, err := json.Marshal(out)
 	if err != nil {
+		// BE-05: never fail silently — a storedToken cannot legitimately fail
+		// to marshal, so reaching here means the token was NOT persisted and
+		// the user must be told rather than discover it on the next command.
+		p.notice(fmt.Sprintf("Could not encode the OAuth token; you may be asked to sign in again: %v", err))
 		return
 	}
 	if err := p.store.Save(data); err != nil {
@@ -601,6 +608,13 @@ func (p *oauth2Provider) save(old storedToken, tok *oauth2.Token, granted, reque
 // must never import it (silently inheriting the default identity) or
 // delete it (destroying the default account's one-time migration source),
 // so the same predicate that guards legacy clearing gates import here.
+//
+// BE-02: only a refresh token is worth persisting — AccessToken is json:"-"
+// (S-4: short-lived secrets never reach the store). A legacy file holding
+// just an access token therefore migrates to an empty, token-less blob; it
+// is left untouched instead of being overwritten into the store and then
+// deleted, which silently signed the user out of their only credential.
+// The next sign-in simply replaces it; `golab logout` still removes it.
 func (p *oauth2Provider) importLegacy() (*storedToken, error) {
 	if !p.clearsLegacyToken() {
 		return nil, nil
@@ -618,6 +632,10 @@ func (p *oauth2Provider) importLegacy() (*storedToken, error) {
 	s, err := decodeStored(data)
 	if err != nil || (s.AccessToken.Reveal() == "" && s.RefreshToken.Reveal() == "") {
 		_ = os.Remove(path)
+		return nil, ErrLegacyToken
+	}
+	if s.RefreshToken.Reveal() == "" {
+		p.notice("Legacy token.json holds only an access token, which cannot be migrated; it was left in place. Sign in again to refresh credentials (golab logout removes the file).")
 		return nil, ErrLegacyToken
 	}
 	canonical, err := json.Marshal(s)

@@ -67,7 +67,7 @@ func RemoveLocalState(configDir, historyDir, name string) error {
 				}
 				remove(filepath.Join(historyDir, e.Name()))
 			}
-		} else if err := os.RemoveAll(filepath.Join(historyDir, name)); err != nil && firstErr == nil {
+		} else if err := os.RemoveAll(filepath.Join(historyDir, safeName(name))); err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}

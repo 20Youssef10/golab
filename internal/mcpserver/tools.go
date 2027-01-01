@@ -187,7 +187,8 @@ type lsInput struct {
 type budgetInput struct {
 	Profile     *string  `json:"profile,omitempty" jsonschema:"Optional golab.yaml profile file"`
 	ProfileName *string  `json:"profile_name,omitempty" jsonschema:"Named profile inside golab.yaml"`
-	MaxBalance  *float64 `json:"max_balance,omitempty" jsonschema:"Minimum compute-unit balance to keep in reserve"`
+	MinBalance  *float64 `json:"min_balance,omitempty" jsonschema:"Minimum compute-unit balance to keep in reserve"`
+	MaxBalance  *float64 `json:"max_balance,omitempty" jsonschema:"Legacy alias of min_balance"`
 	MaxHourly   *float64 `json:"max_hourly,omitempty" jsonschema:"Advisory maximum compute units per hour"`
 	Enforce     bool     `json:"enforce,omitempty" jsonschema:"Return a non-zero exit when the decision is denied"`
 }
@@ -317,16 +318,23 @@ type drivemountInput struct {
 func (in drivemountInput) isConfirmed() bool { return in.Confirm }
 
 // detachInput drives colab_detach: submit a run that survives the CLI process.
+//
+// There is deliberately no ttl_action: `golab run --detach` never defined
+// --ttl-action (MCP-03). A detached run's --ttl is a hard deadline enforced by
+// a remote watchdog that stops the job (ADR-001), so there is no "warn"
+// alternative to choose, and forwarding a flag the CLI rejects failed every
+// call that set one.
 type detachInput struct {
-	Script    string   `json:"script" jsonschema:"Local Python script or .ipynb path to execute on a fresh VM"`
-	Session   *string  `json:"session,omitempty" jsonschema:"Ephemeral session name"`
-	GPU       *string  `json:"gpu,omitempty" jsonschema:"GPU accelerator variant: T4, L4, G4, H100 or A100"`
-	TPU       *string  `json:"tpu,omitempty" jsonschema:"TPU accelerator variant: V5E1 or V6E1"`
-	HighMem   bool     `json:"high_mem,omitempty" jsonschema:"Request a high-RAM machine shape"`
-	TTL       *string  `json:"ttl,omitempty" jsonschema:"Local session lifetime as a Go duration, e.g. 2h"`
-	TTLAction *string  `json:"ttl_action,omitempty" jsonschema:"On expiry: warn (default) or stop"`
-	Env       []string `json:"env,omitempty" jsonschema:"Environment variables in KEY=VALUE form; do not put secrets here"`
-	Confirm   bool     `json:"confirm,omitempty" jsonschema:"Required: a detached run allocates a billable VM"`
+	Script  string  `json:"script" jsonschema:"Local Python script path to execute on a fresh VM (.ipynb is not supported by detached runs; use colab_run)"`
+	Session *string `json:"session,omitempty" jsonschema:"Ephemeral session name"`
+	GPU     *string `json:"gpu,omitempty" jsonschema:"GPU accelerator variant: T4, L4, G4, H100 or A100"`
+	TPU     *string `json:"tpu,omitempty" jsonschema:"TPU accelerator variant: V5E1 or V6E1"`
+	HighMem bool    `json:"high_mem,omitempty" jsonschema:"Request a high-RAM machine shape"`
+	// The CLI requires --ttl for every detached run so a forgotten job cannot
+	// bill forever; the remote watchdog stops the job when it elapses.
+	TTL     *string  `json:"ttl,omitempty" jsonschema:"Required job deadline as a Go duration, e.g. 2h; a remote watchdog stops the job when it elapses"`
+	Env     []string `json:"env,omitempty" jsonschema:"Environment variables in KEY=VALUE form; do not put secrets here"`
+	Confirm bool     `json:"confirm,omitempty" jsonschema:"Required: a detached run allocates a billable VM"`
 }
 
 func (in detachInput) isConfirmed() bool { return in.Confirm }
@@ -605,7 +613,11 @@ func registerTools(s *mcp.Server, r *Runner, cfg Config) {
 		f := newFlags()
 		strFlag(&f, "profile", ptrStr(in.Profile))
 		strFlag(&f, "profile-name", ptrStr(in.ProfileName))
-		floatFlag(&f, "max-balance", in.MaxBalance)
+		if in.MinBalance != nil {
+			floatFlag(&f, "min-balance", in.MinBalance)
+		} else {
+			floatFlag(&f, "max-balance", in.MaxBalance)
+		}
 		floatFlag(&f, "max-hourly", in.MaxHourly)
 		boolFlag(&f, "enforce", in.Enforce)
 		boolFlag(&f, "json", true)
@@ -653,6 +665,11 @@ func registerTools(s *mcp.Server, r *Runner, cfg Config) {
 	})
 
 	// Mutating tools: explicit confirm:true gate, destructiveHint=true.
+	// MCP-08 (reviewed, intentionally unchanged): bundle_verify / reap /
+	// sync / update are dry-run or read-only BY DEFAULT but can mutate once
+	// confirm:true plus an explicit option is given, so DestructiveHint stays
+	// true: it means "may perform destructive updates", which is accurate, and
+	// clearing it would under-report a tool that can delete session records.
 	register(s, r, &mcp.Tool{
 		Name:        "colab_reap",
 		Description: "Prune stale local session records. DRY-RUN BY DEFAULT (dry_run=true): previews changes without mutation. Setting dry_run=false deletes records and requires confirm:true.",
@@ -695,6 +712,11 @@ func registerTools(s *mcp.Server, r *Runner, cfg Config) {
 	}, func(in execInput) error {
 		if in.Code != "" && ptrStr(in.File) != "" {
 			return errors.New("code and file are mutually exclusive")
+		}
+		// MCP-08: an invocation with nothing to run submitted an empty
+		// cell to the VM after the user had confirmed a "mutation".
+		if strings.TrimSpace(in.Code) == "" && ptrStr(in.File) == "" {
+			return errors.New("code or file is required")
 		}
 		if ptrStr(in.Cell) != "" && ptrStr(in.File) == "" {
 			return errors.New("cell selector requires file to be a .ipynb notebook")
@@ -919,9 +941,11 @@ func registerTools(s *mcp.Server, r *Runner, cfg Config) {
 		strFlag(&f, "tpu", ptrStr(in.TPU))
 		boolFlag(&f, "high-mem", in.HighMem)
 		strFlag(&f, "ttl", ptrStr(in.TTL))
-		strFlag(&f, "ttl-action", ptrStr(in.TTLAction))
 		arrayFlag(&f, "env", in.Env)
-		boolFlag(&f, "json", true)
+		// MCP-02: no --json here. `golab run --detach` rejects it
+		// (internal/cli/tier3_register.go) and the detached path already
+		// reports the run id through the agentout writer that the global
+		// --output json installs.
 		return invocation{command: "run", flags: f, positional: []string{in.Script}}
 	})
 

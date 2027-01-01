@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"github.com/20Youssef10/golab/internal/state"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -62,13 +63,40 @@ func TestConfigCRUD(t *testing.T) {
 	}
 }
 
-// Config values are free-form; a token-shaped value in update_url must never
-// reach stdout from `get` or `list`.
+// UPD-01: update_url is read-only. The updater's source is pinned in code
+// (D-9: nothing in a settings file may redirect an update), so a value set
+// here was silently ignored; `config set` now refuses it, and the refusal
+// must not echo the (possibly secret-shaped) value.
+func TestConfigSetUpdateURLIsReadOnly(t *testing.T) {
+	h := newHarness(t)
+	secret := "supersecrettokenvalue"
+	if code := h.run(t, "", "config", "set", "update_url", "https://example.invalid/json?token="+secret); code == 0 {
+		t.Fatal("config set update_url was accepted although the updater ignores it")
+	}
+	if strings.Contains(h.stderr.String(), secret) {
+		t.Fatalf("refusal echoed the value: %q", h.stderr.String())
+	}
+	if !strings.Contains(h.stderr.String(), "update_url") || !strings.Contains(h.stderr.String(), "pinned") {
+		t.Fatalf("refusal does not explain why: %q", h.stderr.String())
+	}
+	// The stored value is untouched and still readable.
+	if code := h.run(t, "", "config", "get", "update_url"); code != 0 {
+		t.Fatalf("get exit=%d stderr=%q", code, h.stderr.String())
+	}
+	if strings.Contains(h.stdout.String(), "example.invalid") {
+		t.Fatalf("refused value was persisted: %q", h.stdout.String())
+	}
+}
+
+// Config values are free-form; a token-shaped value must never reach stdout
+// from `get` or `list`.
 func TestConfigPrintRedactsSecretMaterial(t *testing.T) {
 	h := newHarness(t)
 	secret := "supersecrettokenvalue"
-	if code := h.run(t, "", "config", "set", "update_url", "https://example.invalid/json?token="+secret); code != 0 {
-		t.Fatalf("set exit=%d stderr=%q", code, h.stderr.String())
+	if err := h.deps.SettingsStore.Update(func(s *state.Settings) {
+		s.UpdateURL = "https://example.invalid/json?token=" + secret
+	}); err != nil {
+		t.Fatal(err)
 	}
 	for _, args := range [][]string{
 		{"config", "get", "update_url"},

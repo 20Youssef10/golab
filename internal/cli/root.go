@@ -96,6 +96,12 @@ func NewRootCommand(in io.Reader, out, errOut io.Writer) *cobra.Command {
 		SilenceErrors: true,
 		SilenceUsage:  true,
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
+			// CLI-02: normalise the format ONCE, up front. Every later check
+			// (prompt redirect, pass-through, the format stamped on the
+			// context, the agentout writer) must agree; the prompt redirect
+			// used to compare case-sensitively while the writer did not, so
+			// `--output JSON` leaked the OAuth code prompt into the document.
+			opts.outputFormat = normalizeOutputFormat(opts.outputFormat)
 			// Validate the scope mode even with injected deps so a bad --scopes
 			// value is always a flag error, never a silent fallback to full.
 			scopeMode, err := auth.ParseScopeMode(opts.scopes)
@@ -152,7 +158,7 @@ func NewRootCommand(in io.Reader, out, errOut io.Writer) *cobra.Command {
 			// the contract (exec/run --json cell records are forwarded as
 			// typed events for the MCP runner), so it stays unchanged.
 			var outWriter io.Writer
-			if strings.EqualFold(strings.TrimSpace(opts.outputFormat), "json") && subcommandJSONRequested(cmd) {
+			if opts.outputFormat == "json" && subcommandJSONRequested(cmd) {
 				outWriter = cmd.OutOrStdout()
 			} else {
 				outWriter, err = agentout.NewWriter(cmd.OutOrStdout(), opts.outputFormat)
@@ -166,7 +172,7 @@ func NewRootCommand(in io.Reader, out, errOut io.Writer) *cobra.Command {
 			// below: with raw stdout the writer alone no longer says
 			// whether --output json was asked for, and exec/run --json
 			// need it to choose a single cells document over NDJSON lines.
-			ctx = context.WithValue(ctx, outputFormatKey{}, strings.ToLower(strings.TrimSpace(opts.outputFormat)))
+			ctx = context.WithValue(ctx, outputFormatKey{}, opts.outputFormat)
 			if outWriter != cmd.OutOrStdout() {
 				ctx = context.WithValue(ctx, outputWriterKey{}, outWriter)
 			}
@@ -455,16 +461,40 @@ func flagChanged(cmd *cobra.Command, name string) bool {
 	return false
 }
 
+// normalizeOutputFormat canonicalises --output / COLAB_OUTPUT: trimmed and
+// lower-cased, with the empty string meaning the default text format.
+func normalizeOutputFormat(format string) string {
+	f := strings.ToLower(strings.TrimSpace(format))
+	if f == "" {
+		return "text"
+	}
+	return f
+}
+
 // resolvePublicAPI honours an explicit flag over the COLAB_CLI_PUBLIC_API
 // environment default. --no-public-api and --public-api are separate pflag
 // variables so binding one never overwrites the other's default.
+//
+// CLI-01: the PARSED value of a changed flag wins. The former logic treated
+// "flag present" as "flag true", so `--public-api=false` enabled the Public
+// API and `--no-public-api=false` disabled it — the opposite of the request.
+// When both are given pflag cannot say which came last, so the conservative
+// opt-out switch (--no-public-api) wins.
 func resolvePublicAPI(cmd *cobra.Command, opts *rootOptions) bool {
 	usePublic := opts.publicAPI
 	if cmd.Flags().Changed("no-public-api") {
-		usePublic = false
+		if v, err := cmd.Flags().GetBool("no-public-api"); err == nil {
+			usePublic = !v
+		} else {
+			usePublic = false
+		}
 	}
-	if cmd.Flags().Changed("public-api") {
-		usePublic = true
+	if cmd.Flags().Changed("public-api") && !cmd.Flags().Changed("no-public-api") {
+		if v, err := cmd.Flags().GetBool("public-api"); err == nil {
+			usePublic = v
+		} else {
+			usePublic = true
+		}
 	}
 	return usePublic
 }

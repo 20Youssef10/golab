@@ -118,7 +118,7 @@ golab --auth=adc sessions
 ## 6. Termux runtime notes
 
 - **Temporary files:** `golab` prefers `$TMPDIR`, then `$PREFIX/tmp` on Termux (see `internal/platform.TempDir`). Set `TMPDIR` if you want a different scratch directory.
-- **DNS / CA shim:** `internal/platform/netfix` installs a Go resolver using `$PREFIX/etc/resolv.conf` nameservers and points `SSL_CERT_FILE` at `$PREFIX/etc/tls/cert.pem` when present. It is applied automatically at startup, once per process — there is nothing to install or configure.
+- **DNS / CA shim:** `InstallNetFix` in `internal/platform/platform.go` installs a Go resolver using `$PREFIX/etc/resolv.conf` nameservers and points `SSL_CERT_FILE` at `$PREFIX/etc/tls/cert.pem` when present. It is applied automatically at startup, once per process — there is nothing to install or configure.
 - **Opening URLs:** `pay`, `url --open` and the Google Drive consent flow try `termux-open-url` when it is on `PATH`, falling back to printing the URL. The URL is always printed first, so headless use stays usable; a failed launcher never aborts the command. `termux-open-url` comes from the `termux-api` package.
 - **Long runs:** take a Termux wake lock so Android does not suspend the session: `termux-wake-lock` before and `termux-wake-unlock` after. These are Termux host commands, not `golab` flags.
 - **Unofficial binary:** `golab` reads and writes the Python CLI's state format, so you can migrate without re-authenticating.

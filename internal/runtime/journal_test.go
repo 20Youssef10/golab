@@ -44,11 +44,12 @@ func TestJournalBounds(t *testing.T) {
 		outs = append(outs, Output{OutputType: "stream", Text: fmt.Sprintf("o-%d", i)})
 	}
 	j.setOutputs(outs)
-	if len(j.outs) > journalOutsCap {
-		t.Fatalf("output snapshot grew to %d (cap %d)", len(j.outs), journalOutsCap)
+	kept := j.snapshot() // guarded read (BE-20): never touch j.outs directly
+	if len(kept) > journalOutsCap {
+		t.Fatalf("output snapshot grew to %d (cap %d)", len(kept), journalOutsCap)
 	}
-	if j.outs[len(j.outs)-1].Text != fmt.Sprintf("o-%d", journalOutsCap+39) {
-		t.Fatalf("output snapshot did not keep the newest output: %+v", j.outs[len(j.outs)-1])
+	if kept[len(kept)-1].Text != fmt.Sprintf("o-%d", journalOutsCap+39) {
+		t.Fatalf("output snapshot did not keep the newest output: %+v", kept[len(kept)-1])
 	}
 
 	// A kernel never keeps more than maxJournals journals; the oldest goes.
@@ -117,13 +118,14 @@ func TestJournalByteBudgetBoundsLargeOutputs(t *testing.T) {
 			t.Fatalf("iteration %d: retained %d bytes, budget %d", i, got, byteCap)
 		}
 	}
-	if len(j.outs) == 0 {
+	kept := j.snapshot() // guarded read (BE-20): never touch j.outs directly
+	if len(kept) == 0 {
 		t.Fatal("byte eviction dropped every output")
 	}
-	if len(j.outs) >= journalOutsCap {
-		t.Fatalf("byte budget was ignored: kept %d outputs", len(j.outs))
+	if len(kept) >= journalOutsCap {
+		t.Fatalf("byte budget was ignored: kept %d outputs", len(kept))
 	}
-	if got := j.outs[len(j.outs)-1].Text; got != "o-23" {
+	if got := kept[len(kept)-1].Text; got != "o-23" {
 		t.Fatalf("eviction did not keep the newest output, got %q", got)
 	}
 }

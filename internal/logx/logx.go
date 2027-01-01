@@ -155,7 +155,10 @@ var freeFormPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)(\bbearer\s+)[A-Za-z0-9._~+/-]{8,}=*`),
 	// JSON field forms. [_-]? absorbs snake_case, kebab-case and camelCase;
 	// (?i) covers SCREAMING_SNAKE and any other capitalisation.
-	regexp.MustCompile(`(?i)("(?:id[_-]?token|access[_-]?token|refresh[_-]?token|session[_-]?token|client[_-]?secret|code[_-]?verifier|password|passwd|secret|assertion|x-goog-colab-token|x-colab-token|x-colab-ssh-token|x-goog-api-key|token|code)"\s*:\s*)"[^"]{2,}"`),
+	// The value may contain escaped quotes (\") and backslashes; `[^"]*`
+	// stopped at the first one and leaked the rest of the secret. The
+	// replacement keeps the quotes so the field stays a JSON string.
+	regexp.MustCompile(`(?i)("(?:id[_-]?token|access[_-]?token|refresh[_-]?token|session[_-]?token|client[_-]?secret|code[_-]?verifier|password|passwd|secret|assertion|x-goog-colab-token|x-colab-token|x-colab-ssh-token|x-goog-api-key|token|code)"\s*:\s*)"(?:[^"\\]|\\.)*"`),
 	// Query-string forms (proxy tokens, OAuth codes, password/secret fields).
 	regexp.MustCompile(`(?i)([?&](?:colab[_-]runtime[_-]proxy[_-]token|id[_-]?token|access[_-]?token|refresh[_-]?token|session[_-]?token|client[_-]?secret|auth[_-]?code|code[_-]?verifier|password|passwd|secret|assertion|x-goog-colab-token|x-colab-token|x-colab-ssh-token|x-goog-api-key|token|code|verifier)=)[^&\s"'#]+`),
 	regexp.MustCompile(`(?i)(\b(?:x-colab-runtime-proxy-token|x-goog-colab-token|x-colab-token|x-colab-ssh-token|x-goog-api-key|authorization|proxy-authorization|cookie|set-cookie)\b[ \t]*:[ \t]*)[^\r\n]+`),
@@ -164,7 +167,19 @@ var freeFormPatterns = []*regexp.Regexp{
 // Redact is a defensive pass over free-form bodies before they are logged.
 func Redact(s string) string {
 	for _, re := range freeFormPatterns {
-		s = re.ReplaceAllString(s, "${1}REDACTED")
+		// JSON-field captures end just before the opening quote; keep the
+		// value quoted so `"token":"REDACTED"` stays a valid JSON string.
+		s = re.ReplaceAllStringFunc(s, func(m string) string {
+			loc := re.FindStringSubmatchIndex(m)
+			if loc == nil {
+				return m
+			}
+			prefix := m[:loc[3]-loc[0]] // group 1 = everything before the secret
+			if strings.HasSuffix(prefix, ":") || strings.HasSuffix(strings.TrimRight(prefix, " \t"), ":") {
+				return prefix + `"REDACTED"`
+			}
+			return prefix + "REDACTED"
+		})
 	}
 	return s
 }

@@ -91,7 +91,7 @@ Expected real binary size with TLS, WebSocket, SSH and markdown rendering: **rou
 
 | Concern | Linux | macOS | Windows | Termux |
 |---|---|---|---|---|
-| **Config dir** | `~/.config/colab-cli` (honour `XDG_CONFIG_HOME`) | `~/.config/colab-cli` (matches Python) | `%APPDATA%\colab-cli`; migrate `~\.config\colab-cli` if present | `$HOME/.config/colab-cli` |
+| **Config dir** | `~/.config/colab-cli` (matches Python; `XDG_CONFIG_HOME` is not honoured on purpose) | `~/.config/colab-cli` (matches Python) | `%APPDATA%\colab-cli`; migrate `~\.config\colab-cli` if present | `$HOME/.config/colab-cli` |
 | **File privacy** | mode `0600` | mode `0600` | restrictive ACL on create (owner-only) via `x/sys/windows`; `0600` is a no-op | `0600` |
 | **Token store** | Secret Service → file | Keychain → file | Credential Manager → file | **file** (no D-Bus) |
 | **Locking** | `flock` | `flock` | `LockFileEx` | `flock` |

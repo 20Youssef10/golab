@@ -946,7 +946,7 @@ func TestPowerShellInstallScriptPolicy(t *testing.T) {
 		// required) and otherwise use the built-in HttpClient with manual
 		// HTTPS-pinned redirects — Invoke-WebRequest is gone by design
 		// (its automatic redirects could downgrade to plaintext).
-		"System.Net.Http.HttpClientHandler", "Invoke-RestMethod", "Expand-Archive", "New-Item",
+		"System.Net.Http.HttpClientHandler", "ConvertFrom-Json", "Expand-Archive", "New-Item",
 		"Expand-TarGz", "GZipStream", "ZipFile", "GetFullPath",
 		"unexpected member in skills bundle", "unsafe member in skills bundle",
 		// cosign >= v2.6.5 is required before verification. This is a static

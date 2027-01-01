@@ -116,6 +116,7 @@ func VerifyAndInstall(ctx context.Context, cfg Config, rel *Release) error {
 	if err != nil {
 		return fmt.Errorf("fetch SBOM attestation: %w", err)
 	}
+	cfg.ReleaseVersion = rel.Version // same exact-tag identity as the signature (UPD-02)
 	if err := verifySBOM(ctx, cfg, artifact, sbomBundle); err != nil {
 		return err
 	}

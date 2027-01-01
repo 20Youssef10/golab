@@ -11,10 +11,14 @@ import (
 	"github.com/20Youssef10/golab/internal/logx"
 )
 
-// logx.Redact's JSON pattern only covers a subset of token field spellings;
+// logx.Redact's JSON pattern only covers a subset of token field spellings
+// (and, like every regex over JSON, cannot replace a parsed document), so
 // redact every quoted credential field ourselves before handing off to it.
+// The value alternation `(?:[^"\\]|\\.)*` consumes JSON escape sequences
+// whole: a value such as "ab\"cd" is matched to its real closing quote
+// instead of stopping at the escaped one and leaking the tail of the value.
 var jsonTokenField = regexp.MustCompile(
-	`(?i)("(?:token|access_token|refresh_token|client_secret|authorization|x-goog-colab-token|x-colab-runtime-proxy-token)"\s*:\s*)"[^"]*"`)
+	`(?i)("(?:token|access_token|refresh_token|client_secret|authorization|x-goog-colab-token|x-colab-runtime-proxy-token)"\s*:\s*)"(?:[^"\\]|\\.)*"`)
 
 var (
 	// ErrTooManyAssignments maps HTTP 412 on /assign (too many sessions or a

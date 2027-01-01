@@ -93,18 +93,43 @@ func configKeys() []configKey {
 		boolConfigKey("enable_update_check", def.EnableUpdateCheck,
 			func(s state.Settings) bool { return s.EnableUpdateCheck },
 			func(s *state.Settings, b bool) { s.EnableUpdateCheck = b }),
-		stringConfigKey("update_url", def.UpdateURL,
-			func(s state.Settings) string { return s.UpdateURL },
-			func(s *state.Settings, v string) { s.UpdateURL = v }),
+		// UPD-01: update_url is READ-ONLY. The updater's release source is
+		// pinned in code (D-9: no settings field may redirect an update), so
+		// a value written here was accepted and then silently ignored. The
+		// key stays readable/unsettable for JSON compatibility with settings
+		// files shared with the Python CLI; `set` explains the refusal and
+		// never echoes the rejected value (it may be secret-shaped).
+		{
+			name: "update_url", kind: configString,
+			get: func(s state.Settings) string { return s.UpdateURL },
+			set: func(s *state.Settings, v string) error {
+				return usagef("[colab] update_url is read-only: the update source is pinned to api.github.com in this build and a custom value would be ignored. Unset it to restore the default.")
+			},
+			unset: func(s *state.Settings) { s.UpdateURL = def.UpdateURL },
+		},
 		triBoolConfigKey("public_api_supported",
 			func(s state.Settings) *bool { return s.PublicAPISupported },
 			func(s *state.Settings, v *bool) { s.PublicAPISupported = v }),
 		triBoolConfigKey("tunnel_api_supported",
 			func(s state.Settings) *bool { return s.TunnelAPISupported },
 			func(s *state.Settings, v *bool) { s.TunnelAPISupported = v }),
-		stringConfigKey("default_session", "",
-			func(s state.Settings) string { return s.DefaultSession },
-			func(s *state.Settings, v string) { s.DefaultSession = v }),
+		// CLI-05: default_session is a session NAME, so it gets the same
+		// validation as `golab use`; an arbitrary string used to be persisted
+		// and then silently never matched.
+		{
+			name: "default_session", kind: configString,
+			get: func(s state.Settings) string { return s.DefaultSession },
+			set: func(s *state.Settings, v string) error {
+				if strings.TrimSpace(v) != "" {
+					if err := state.ValidateName(v); err != nil {
+						return fmt.Errorf("default_session: %w", err)
+					}
+				}
+				s.DefaultSession = v
+				return nil
+			},
+			unset: func(s *state.Settings) { s.DefaultSession = "" },
+		},
 	}
 }
 

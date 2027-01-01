@@ -49,15 +49,21 @@ func New(path string) *Ledger {
 	return &Ledger{path: path, maxBytes: DefaultMaxBytes, now: time.Now}
 }
 
-// SetClock overrides the clock (test seam; production uses time.Now).
+// SetClock overrides the clock (test seam; production uses time.Now). It
+// takes the ledger mutex because Append reads the clock under it.
 func (l *Ledger) SetClock(fn func() time.Time) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	if fn != nil {
 		l.now = fn
 	}
 }
 
-// SetMaxBytes overrides the size bound.
+// SetMaxBytes overrides the size bound. It takes the ledger mutex because
+// Append reads the bound under it.
 func (l *Ledger) SetMaxBytes(n int64) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	if n > 0 {
 		l.maxBytes = n
 	}

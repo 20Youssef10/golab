@@ -77,8 +77,10 @@ type syncAction struct {
 	Reason string
 }
 
-// NewSyncCommand builds the one-shot file synchroniser. There is deliberately
-// no watch mode: the command authenticates, works and exits.
+// NewSyncCommand builds the file synchroniser. It is one-shot by design — the
+// command authenticates, works and exits — and never spawns a daemon; the
+// bounded `--watch` polling loop is layered on top of this RunE by
+// addWatchToSync (tier3_register.go), which re-runs the same one-shot.
 func NewSyncCommand() *cobra.Command {
 	var direction, session string
 	var dryRun, apply, allowDelete, diff, includeOutputs bool
@@ -909,36 +911,47 @@ func applySyncWithCheckpoint(ctx context.Context, client contents.Client, localR
 			if _, err := syncCanonicalTarget(localRoot, a.Path); err != nil {
 				return err
 			}
-			// Stream into a temp file in the destination directory while
-			// hashing, then atomically replace: readers never observe a
-			// partial file and nothing is retained in memory.
-			tmp, err := os.CreateTemp(dir, ".golab-sync-*")
+			// CLI-04: the temp-file cleanup used to be a `defer` inside the
+			// actions loop, so every download of a large sync piled a closure
+			// onto the function's defer stack that only ran at the very end
+			// (and re-ran os.Remove on a path already renamed). Scoping the
+			// per-file work in a closure runs the cleanup per file.
+			fileHash, written, model, err := func() (string, int64, *contents.Model, error) {
+				// Stream into a temp file in the destination directory while
+				// hashing, then atomically replace: readers never observe a
+				// partial file and nothing is retained in memory.
+				tmp, err := os.CreateTemp(dir, ".golab-sync-*")
+				if err != nil {
+					return "", 0, nil, err
+				}
+				tmpPath := tmp.Name()
+				defer func() { _ = os.Remove(tmpPath) }()
+				hw := &countingHashWriter{h: sha256.New()}
+				model, err := client.ReadStream(ctx, remotePath, io.MultiWriter(tmp, hw))
+				if closeErr := tmp.Close(); err == nil && closeErr != nil {
+					err = closeErr
+				}
+				if err != nil {
+					return "", 0, nil, err
+				}
+				// CreateTemp is already 0600; keep that posture explicitly.
+				if err := platform.MakePrivate(tmpPath); err != nil {
+					return "", 0, nil, err
+				}
+				if err := platform.ReplaceAtomic(tmpPath, localPath); err != nil {
+					return "", 0, nil, err
+				}
+				return hex.EncodeToString(hw.h.Sum(nil)), hw.n, model, nil
+			}()
 			if err != nil {
 				return err
 			}
-			tmpPath := tmp.Name()
-			defer func() { _ = os.Remove(tmpPath) }()
-			hw := &countingHashWriter{h: sha256.New()}
-			model, err := client.ReadStream(ctx, remotePath, io.MultiWriter(tmp, hw))
-			if closeErr := tmp.Close(); err == nil && closeErr != nil {
-				err = closeErr
-			}
-			if err != nil {
-				return err
-			}
-			// CreateTemp is already 0600; keep that posture explicitly.
-			if err := platform.MakePrivate(tmpPath); err != nil {
-				return err
-			}
-			if err := platform.ReplaceAtomic(tmpPath, localPath); err != nil {
-				return err
-			}
-			newHashes[a.Path] = hex.EncodeToString(hw.h.Sum(nil))
+			newHashes[a.Path] = fileHash
 			if newMeta != nil {
 				if rf, ok := remoteFiles[a.Path]; ok {
 					newMeta[a.Path] = metaOf(rf)
 				} else if model != nil {
-					sf := syncFile{Size: hw.n}
+					sf := syncFile{Size: written}
 					if model.Size != nil {
 						sf.Size = *model.Size
 					}

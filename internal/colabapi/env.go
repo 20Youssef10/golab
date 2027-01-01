@@ -39,10 +39,14 @@ func EnvRequestTimeout() time.Duration {
 	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
 		return envRequestTimeoutDefault
 	}
-	// Upstream treats 0 as "no timeout"; AGENTS.md #5 forbids unbounded
-	// requests, so non-positive values clamp to the 1 s minimum instead.
+	// Upstream treats 0 (or a negative value) as "no timeout"; AGENTS.md #5
+	// forbids unbounded requests, so the override cannot be honoured as
+	// written. It falls back to the same 60 s default as an unset or invalid
+	// value rather than to the 1 s minimum: a user who copied "no timeout"
+	// from an upstream setup gets golab's default, not a timeout that fails
+	// essentially every request.
 	if v <= 0 {
-		return envRequestTimeoutMin
+		return envRequestTimeoutDefault
 	}
 	if v < envRequestTimeoutMin.Seconds() {
 		return envRequestTimeoutMin

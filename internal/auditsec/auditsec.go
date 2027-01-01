@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	goruntime "runtime"
 	"strings"
@@ -238,6 +239,12 @@ func checkState(rep *Report, ctx context.Context, cfg Config) {
 	// caller-resolved in cfg.SessionsPath rather than derived in app.
 	store, err := state.NewStore(cfg.SessionsPath)
 	if err != nil {
+		// AUD-01: an unopenable store is a finding, not silence.
+		rep.Findings = append(rep.Findings, Finding{
+			Severity: "error", ID: "state.store",
+			Detail:      logx.Redact(err.Error()),
+			Remediation: "restore sessions.json (or its directory) from its .bak file; a corrupt store is never reset automatically",
+		})
 		return
 	}
 	sessions, err := store.List()
@@ -253,8 +260,9 @@ func checkState(rep *Report, ctx context.Context, cfg Config) {
 		if err := state.ValidateName(name); err != nil {
 			rep.Findings = append(rep.Findings, Finding{
 				Severity: "error", ID: "state.session-name",
-				Detail:      logx.Redact(err.Error()),
-				Remediation: "rename the session with golab sessions",
+				Detail: logx.Redact(err.Error()),
+				// AUD-01: there is no rename command; say what actually works.
+				Remediation: "correct or remove the record in sessions.json (golab reap --dry-run lists stale records; stop the runtime with golab stop -s NAME first)",
 			})
 		}
 		if s.Token.Reveal() != "" {
@@ -272,7 +280,8 @@ func tokenStoreInfo(cfg Config) TokenStore {
 		return TokenStore{Tier: "none (Application Default Credentials)", Probe: "not-applicable"}
 	case "oauth2":
 		if _, err := os.Lstat(cfg.OAuthTokenPath); err == nil {
-			return TokenStore{Tier: "owner-only file (oauth_token.json)", Probe: "unknown (keyring not probed)"}
+			// AUD-01: name the ACTIVE account's token file, not the default one.
+			return TokenStore{Tier: "owner-only file (" + filepath.Base(cfg.OAuthTokenPath) + ")", Probe: "unknown (keyring not probed)"}
 		}
 		return TokenStore{Tier: "keyring with owner-only file fallback", Probe: "unknown (keyring not probed)"}
 	default:
@@ -299,7 +308,9 @@ func boolLabel(v *bool) string {
 
 func updateInfo(cfg Config) UpdateInfo {
 	if cfg.LastVerification == nil {
-		return UpdateInfo{Status: "unknown", Detail: "no cached verification result"}
+		// AUD-01: nothing in golab persists a verification result today, so
+		// say so plainly instead of implying a cache exists.
+		return UpdateInfo{Status: "unknown", Detail: "no verification result is recorded by this installation; run golab update check to verify the installed binary"}
 	}
 	for _, tc := range []struct {
 		err  error

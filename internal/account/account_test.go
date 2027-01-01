@@ -321,3 +321,135 @@ func TestRegistryWriteIsPrivateAndAtomic(t *testing.T) {
 		}
 	}
 }
+
+// BE-09: account names are unique case-insensitively (Add and validateFile),
+// so the registry mutations that only touch the registry accept any casing
+// and always keep the stored spelling — they never rename an entry.
+func TestRegistryMutationsAcceptFoldedCaseAndKeepStoredCasing(t *testing.T) {
+	r, err := New(filepath.Join(t.TempDir(), FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Ensure(); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Add(Profile{Name: "Alice", Email: "a@example.com", Provider: "oauth2"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// SetActive via a differently-cased name activates the stored profile
+	// and records Active with the stored spelling.
+	if err := r.SetActive("alice"); err != nil {
+		t.Fatalf("SetActive(alice) = %v, want nil for stored %q", err, "Alice")
+	}
+	if active, err := r.Active(); err != nil || active != "Alice" {
+		t.Fatalf("active = %q, %v; want the stored spelling %q", active, err, "Alice")
+	}
+
+	// Update via a differently-cased name edits the stored record in place.
+	if err := r.Update("aLiCe", func(p *Profile) { p.Email = "new@example.com" }); err != nil {
+		t.Fatalf("Update(aLiCe) = %v, want nil for stored %q", err, "Alice")
+	}
+	profiles, err := r.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(profiles) != 2 {
+		t.Fatalf("folded-case mutations changed the profile count: %+v", profiles)
+	}
+	var alice Profile
+	for _, p := range profiles {
+		if strings.EqualFold(p.Name, "alice") {
+			alice = p
+		}
+	}
+	if alice.Name != "Alice" || alice.Email != "new@example.com" || alice.Provider != "oauth2" {
+		t.Fatalf("stored profile = %+v; want name %q kept with the updated email", alice, "Alice")
+	}
+
+	// Update still refuses to rename, whichever casing the caller used.
+	if err := r.Update("ALICE", func(p *Profile) { p.Name = "Bob" }); err == nil {
+		t.Fatal("Update renamed the profile")
+	}
+	if p, err := r.Get("Alice"); err != nil || p.Name != "Alice" || p.Email != "new@example.com" {
+		t.Fatalf("refused rename still changed the profile: %+v, %v", p, err)
+	}
+}
+
+// BE-09: Get and Remove stay exact-match on purpose. Callers derive
+// per-account storage (sessions/settings/token files, keyring user, history
+// directory) from the lookup string rather than from Profile.Name, so a
+// case-insensitive Get would resolve "alice" to an empty parallel store for
+// the profile stored as "Alice", and a case-insensitive Remove would delete
+// the registry entry while leaving that store and its keyring token behind.
+func TestRegistryGetAndRemoveFoldCase(t *testing.T) {
+	r, err := New(filepath.Join(t.TempDir(), FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Ensure(); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"Alice", "bob"} {
+		if err := r.Add(Profile{Name: name}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := r.SetActive("bob"); err != nil {
+		t.Fatal(err)
+	}
+
+	// BE-09: lookup folds case and returns the profile with its STORED
+	// spelling, so callers that derive per-account storage from Profile.Name
+	// address the right files.
+	for _, name := range []string{"alice", "ALICE"} {
+		p, err := r.Get(name)
+		if err != nil {
+			t.Fatalf("Get(%q) error = %v", name, err)
+		}
+		if p.Name != "Alice" {
+			t.Fatalf("Get(%q).Name = %q, want the stored spelling %q", name, p.Name, "Alice")
+		}
+	}
+	// A name with no case-folded counterpart is still not found.
+	if _, err := r.Get("carol"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Get(carol) error = %v; want ErrNotFound", err)
+	}
+
+	if err := r.Remove("alice", true); err != nil {
+		t.Fatalf("Remove(alice) error = %v", err)
+	}
+	profiles, err := r.List()
+	if err != nil || len(profiles) != 2 {
+		t.Fatalf("profiles after removal = %+v, %v", profiles, err)
+	}
+	for _, p := range profiles {
+		if p.Name == "Alice" {
+			t.Fatalf("folded Remove did not delete the stored profile: %+v", profiles)
+		}
+	}
+}
+
+// BE-10: version 0 is not a legacy form. Every registry golab has ever
+// written stamps CurrentVersion and nothing migrates from 0, so a file with
+// no version (which decodes as 0) is corrupt rather than an older schema.
+func TestRegistryRejectsMissingVersion(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, FileName)
+	body := `{"active":"default","profiles":[{"name":"default","created_at":"now"}]}`
+	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r, err := New(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Load(); !errors.Is(err, ErrCorrupt) {
+		t.Fatalf("versionless registry error = %v, want ErrCorrupt", err)
+	}
+	// A file that was read must not have been rewritten or reset.
+	got, err := os.ReadFile(p)
+	if err != nil || string(got) != body {
+		t.Fatalf("versionless registry was modified: %q, %v", got, err)
+	}
+}

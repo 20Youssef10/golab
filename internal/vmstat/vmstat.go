@@ -73,6 +73,11 @@ func vmAbsPath(p string) string {
 	return "/" + p
 }
 
+// AbsPath is the exported form of the VM-root mapping for callers outside
+// this package (the CLI's `install -r`), so every plane resolves a relative
+// VM path the same way instead of ad-hoc prefixing (CODE-05).
+func AbsPath(p string) string { return vmAbsPath(p) }
+
 // GrepSpec is the plain-value input to BuildGrepCode.
 type GrepSpec struct {
 	Pattern    string

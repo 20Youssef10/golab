@@ -27,20 +27,16 @@ fi
 # through TestMain (cli/auth gained theirs in Wave-2). mcpserver already
 # had a TestMain for its fake-golab harness mode; Wave-2 routed its real
 # suite through goleak.VerifyTestMain in the same function.
-for pkg in runtime sshx repl cli auth mcpserver; do
+for pkg in runtime sshx repl cli auth mcpserver update; do
   if ! grep -Rqs --include='*_test.go' 'goleak.VerifyTestMain' "internal/$pkg"; then
     echo "FAIL: internal/$pkg has no TestMain calling goleak.VerifyTestMain" >&2
     fail=1
   fi
 done
 
-# update already has a TestMain in helpers_test.go (owned by another agent):
-# a second one would not compile, so its goleak check is a regular test that
-# calls VerifyNone during `go test`. Verify the active check instead.
-if ! grep -Rqs --include='*_test.go' 'goleak.VerifyNone' internal/update; then
-  echo "FAIL: internal/update has no test calling goleak.VerifyNone" >&2
-  fail=1
-fi
+# internal/update used to be gated on goleak.VerifyNone; its TestMain now
+# calls goleak.VerifyTestMain like every other wired package, so the old
+# needle matched only a comment and gated nothing. It is in the loop above.
 
 if (( fail != 0 )); then
   echo "goleak check: FAIL" >&2

@@ -181,16 +181,34 @@ type profileConfig struct {
 }
 
 type budgetConfig struct {
+	// BE-45: min_balance is the accurate key for the reserve floor;
+	// max_balance is the legacy name, kept for compatibility. Both may
+	// appear only with the same value (see reserveFloor).
+	MinBalance positiveFloat `yaml:"min_balance"`
 	MaxBalance positiveFloat `yaml:"max_balance"`
 	MaxHourly  positiveFloat `yaml:"max_hourly"`
 	Enforce    strictBool    `yaml:"enforce"`
 }
 
+// reserveFloor resolves the reserve floor from the two alias keys. Conflicting
+// values are an error: silently preferring one would let a profile mean
+// something other than what its author wrote.
+func (b budgetConfig) reserveFloor() (positiveFloat, error) {
+	switch {
+	case b.MinBalance.set && b.MaxBalance.set && b.MinBalance.value != b.MaxBalance.value:
+		return positiveFloat{}, fmt.Errorf("%w: min_balance (%g) and max_balance (%g) disagree; they name the same reserve floor", ErrInvalidThreshold, b.MinBalance.value, b.MaxBalance.value)
+	case b.MinBalance.set:
+		return b.MinBalance, nil
+	default:
+		return b.MaxBalance, nil
+	}
+}
+
 // LoadProfile reads the strict YAML schema that describes a budget:
 // `version: 1`, `defaults.budget` and named `profiles.<name>.budget` blocks with
-// `max_balance` / `max_hourly` / `enforce` only. `max_balance` is the legacy
-// key name for the minimum reserve floor and is kept for backward
-// compatibility. A named profile overrides defaults, including an explicit
+// `min_balance` (or its legacy alias `max_balance`) / `max_hourly` / `enforce`
+// only. `max_balance` is the legacy key name for the minimum reserve floor
+// and is kept for backward compatibility (BE-45). A named profile overrides defaults, including an explicit
 // `enforce: false`. Paths are local; price/rate tables are rejected.
 func LoadProfile(ctx context.Context, path, profile string) (Policy, error) {
 	if err := ctx.Err(); err != nil {
@@ -230,7 +248,10 @@ func LoadProfile(ctx context.Context, path, profile string) (Policy, error) {
 		return Policy{}, fmt.Errorf("%w: missing version", ErrUnsupportedVersion)
 	}
 
-	defaults := policyFrom(cfg.Defaults.Budget)
+	defaults, err := policyFrom(cfg.Defaults.Budget)
+	if err != nil {
+		return Policy{}, err
+	}
 	if profile == "" {
 		return defaults, nil
 	}
@@ -238,8 +259,12 @@ func LoadProfile(ctx context.Context, path, profile string) (Policy, error) {
 	if !ok {
 		return Policy{}, fmt.Errorf("%w: %q", ErrProfileNotFound, profile)
 	}
-	got := policyFrom(named.Budget)
-	if !named.Budget.MaxBalance.set {
+	got, err := policyFrom(named.Budget)
+	if err != nil {
+		return Policy{}, err
+	}
+	namedFloor, _ := named.Budget.reserveFloor()
+	if !namedFloor.set {
 		got.MaxBalance = defaults.MaxBalance
 	}
 	if !named.Budget.MaxHourly.set {
@@ -251,12 +276,16 @@ func LoadProfile(ctx context.Context, path, profile string) (Policy, error) {
 	return got, nil
 }
 
-func policyFrom(b budgetConfig) Policy {
+func policyFrom(b budgetConfig) (Policy, error) {
+	floor, err := b.reserveFloor()
+	if err != nil {
+		return Policy{}, err
+	}
 	return Policy{
-		MaxBalance: b.MaxBalance.value,
+		MaxBalance: floor.value,
 		MaxHourly:  b.MaxHourly.value,
 		Enforce:    b.Enforce.value,
-	}
+	}, nil
 }
 
 // mapDecodeError converts yaml.v3's structural errors (unknown fields,

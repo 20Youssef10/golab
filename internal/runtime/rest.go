@@ -165,7 +165,14 @@ func (c *restClient) lifecycle(ctx context.Context, op, id string) error {
 		method = http.MethodDelete
 		path = "/api/kernels/" + escapedID
 	}
-	_, status, err := c.do(ctx, method, path, map[string]any{})
+	// BE-26: a DELETE carries no body. Sending `{}` made the request
+	// `Content-Type: application/json` on a method where strict proxies and
+	// some Jupyter gateways answer 400/415; interrupt/restart keep theirs.
+	var body any = map[string]any{}
+	if method == http.MethodDelete {
+		body = nil
+	}
+	_, status, err := c.do(ctx, method, path, body)
 	if err != nil {
 		return fmt.Errorf("%s kernel: %w", op, err)
 	}

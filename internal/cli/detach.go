@@ -281,7 +281,9 @@ func jobsCommand() *cobra.Command {
 				status, exitCode, ttlState := "unknown", "-", "unknown"
 				deadline, hasDeadline := rec.Deadline()
 				reason := ""
-				s, err := d.Store.Get(rec.Session)
+				// CLI-03: resolve through GetSession so an expired proxy token
+				// is refreshed (or the stale record pruned) before the read.
+				s, err := d.GetSession(cmd.Context(), rec.Session)
 				if err == nil {
 					if client, cErr := d.ContentsFor(s); cErr == nil {
 						metaBody, metaErr := client.Read(cmd.Context(), detach.RemoteFile(id, detach.MetaFile))
@@ -384,7 +386,9 @@ func logsCommand() *cobra.Command {
 			if !ok {
 				return fmt.Errorf("Unknown run id %q.", id)
 			}
-			s, err := d.Store.Get(rec.Session)
+			// CLI-03: refresh an expired proxy token instead of failing the
+			// read with credentials the store happened to hold.
+			s, err := d.GetSession(cmd.Context(), rec.Session)
 			if err != nil {
 				return sessionErr(rec.Session, err)
 			}
@@ -394,15 +398,24 @@ func logsCommand() *cobra.Command {
 			}
 			logPath := detach.RemoteFile(id, detach.LogFile)
 			exitPath := detach.RemoteFile(id, detach.ExitFile)
-			readLog := func() []byte {
+			// A log that does not exist YET is an empty log (the job may not
+			// have produced output); any other read failure is a real error
+			// and must not be reported as an empty log with exit 0 (CLI-03).
+			readLog := func() ([]byte, error) {
 				model, rErr := client.Read(cmd.Context(), logPath)
 				if rErr != nil {
-					return nil
+					if errors.Is(rErr, contents.ErrNotFound) {
+						return nil, nil
+					}
+					return nil, rErr
 				}
-				return model.Content
+				return model.Content, nil
 			}
 			printed := 0
-			content := readLog()
+			content, err := readLog()
+			if err != nil {
+				return mapError(fmt.Errorf("logs: read %s: %w", detach.LogFile, err))
+			}
 			if len(content) > 0 {
 				fmt.Fprint(d.Stdout, string(content))
 				printed = len(content)

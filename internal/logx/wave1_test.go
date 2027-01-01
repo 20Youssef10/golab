@@ -49,3 +49,21 @@ func TestWave1RedactCoversSSHAndGoogleAPIKeys(t *testing.T) {
 		t.Error("IsSensitivePayloadKey(X-Colab-Ssh-Token) = false")
 	}
 }
+
+// Escaped quotes inside a JSON secret value used to end the match early
+// (leaking the tail of the value), and re-redacting an already-redacted
+// field dropped its quotes. Both are fixed: the whole value is consumed and
+// the field stays a valid JSON string.
+func TestRedactJSONFieldWithEscapedQuotes(t *testing.T) {
+	cases := map[string]string{
+		`{"token":"ab\"cd"}`:          `{"token":"REDACTED"}`,
+		`{"access_token":"ab\\\"cd"}`: `{"access_token":"REDACTED"}`,
+		`{"token":"REDACTED"}`:        `{"token":"REDACTED"}`,
+		`{"token":"ab\"cd","x":1}`:    `{"token":"REDACTED","x":1}`,
+	}
+	for in, want := range cases {
+		if got := Redact(in); got != want {
+			t.Errorf("Redact(%s) = %s, want %s", in, got, want)
+		}
+	}
+}

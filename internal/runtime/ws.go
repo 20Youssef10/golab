@@ -381,15 +381,26 @@ func (c *conn) send(ctx context.Context, msg *Message) error {
 	if err != nil {
 		return err
 	}
-	if c.frameObserver != nil {
-		c.frameObserver(FrameEvent{Channel: msg.Channel, Direction: "out", MsgType: msg.Header.MsgType})
-	}
 	// Lock first, then snapshot the socket under the lock. Snapshotting before
 	// the lock lets a concurrent redial swap c.ws so the frame is written to a
 	// retired socket, silently dropping input_reply/interrupt/execute_request.
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
-	return c.currentWS().Write(ctx, typ, data)
+	// BE-23: guard the snapshot instead of dereferencing a nil interface
+	// (a send racing the very first dial), and report the frame to the
+	// observer only once it is actually on the wire — an observer event
+	// for a frame that failed to write misrepresents what was sent.
+	ws := c.currentWS()
+	if ws == nil {
+		return errors.New("runtime: send before the channels socket is connected")
+	}
+	if err := ws.Write(ctx, typ, data); err != nil {
+		return err
+	}
+	if c.frameObserver != nil {
+		c.frameObserver(FrameEvent{Channel: msg.Channel, Direction: "out", MsgType: msg.Header.MsgType})
+	}
+	return nil
 }
 
 func (c *conn) close() {
@@ -434,12 +445,9 @@ func (c *conn) reconnect(ctx context.Context, rest *restClient, kernelID, sessio
 		attempts++
 		ws, err := c.redial(ctx, rest, kernelID, sessionID)
 		if err == nil {
-			c.stateMu.Lock()
-			oldCancel := c.genCancel
-			c.stateMu.Unlock()
-			if oldCancel != nil {
-				oldCancel()
-			}
+			// BE-27: startGen already retires the previous generation (it
+			// snapshots and cancels oldCancel under the locks); doing it
+			// here first was a redundant second cancel outside them.
 			c.startGen(ws)
 			return nil
 		}
