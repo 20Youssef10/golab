@@ -1,7 +1,7 @@
 name: qemu-smoke
 
 # L6 QEMU user-mode smoke (docs/04 §8, docs/07 §10, AUDIT-03 P2-1).
-# SKELETON: runs `colab version` for each Tier-2 architecture under
+# SKELETON: runs `golab version` for each Tier-2 architecture under
 # qemu-user-static. The fake-server end-to-end suite under QEMU is a TODO
 # (needs a test-only endpoint injection wire-in; see ADR-013).
 # Disabled by default: set repo variable QEMU_SMOKE_ENABLED=true to run.
@@ -51,4 +51,5 @@ jobs:
           done
 
       # TODO(human): run the fake-server scenario suite under each QEMU arch
-      # once the CLI supports a test-only host hook under -tags testhooks.
+      # using the injected fake composition root (there is no host-redirect
+      # build tag; a release binary must never point at another Colab host).

@@ -47,7 +47,9 @@ func urlCommand() *cobra.Command {
 			if err != nil {
 				return sessionErr(name, err)
 			}
-			s, err := d.Store.Get(resolved)
+			// CLI-09: same resolution rule as every other session command
+			// (refreshes an expired proxy token instead of using a stale one).
+			s, err := d.GetSession(cmd.Context(), resolved)
 			if err != nil {
 				return sessionErr(resolved, err)
 			}

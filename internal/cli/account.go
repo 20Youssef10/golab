@@ -427,6 +427,9 @@ func accountRemoveCommand() *cobra.Command {
 				return err
 			}
 			profileProvider := profileAuthProvider(d, profile)
+			// BE-09: the lookup folds case; clear the token/local state that
+			// belong to the STORED spelling, not to what was typed.
+			name = profile.Name
 			if active, err := r.Active(); err == nil && active == name && !force {
 				return usagef("[colab] Account '%s' is active. Re-run with --force to remove it.", name)
 			}

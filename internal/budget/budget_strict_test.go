@@ -132,3 +132,32 @@ func sanitize(name string) string {
 	}
 	return string(out)
 }
+
+// BE-45: `max_balance` is a legacy misnomer for a minimum reserve floor.
+// `min_balance` is the accurate key; both are accepted, but never with
+// conflicting values in one block.
+func TestLoadProfileMinBalanceAlias(t *testing.T) {
+	write := func(body string) string {
+		p := filepath.Join(t.TempDir(), "golab.yaml")
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	pol, err := LoadProfile(context.Background(), write("version: 1\ndefaults:\n  budget:\n    min_balance: 5\n"), "")
+	if err != nil || pol.MaxBalance != 5 {
+		t.Fatalf("min_balance: policy=%+v err=%v", pol, err)
+	}
+	pol, err = LoadProfile(context.Background(), write("version: 1\ndefaults:\n  budget:\n    min_balance: 5\n    max_balance: 5\n"), "")
+	if err != nil || pol.MaxBalance != 5 {
+		t.Fatalf("agreeing alias: policy=%+v err=%v", pol, err)
+	}
+	if _, err = LoadProfile(context.Background(), write("version: 1\ndefaults:\n  budget:\n    min_balance: 5\n    max_balance: 7\n"), ""); err == nil {
+		t.Fatal("conflicting min_balance/max_balance accepted")
+	}
+	// A named profile's min_balance overrides the defaults' max_balance.
+	pol, err = LoadProfile(context.Background(), write("version: 1\ndefaults:\n  budget:\n    max_balance: 9\nprofiles:\n  low:\n    budget:\n      min_balance: 2\n"), "low")
+	if err != nil || pol.MaxBalance != 2 {
+		t.Fatalf("named min_balance: policy=%+v err=%v", pol, err)
+	}
+}

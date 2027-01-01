@@ -118,11 +118,13 @@ flowchart LR
 
 The Python tool shipped a feature-removal and a new command within weeks. A port that is not actively tracked becomes wrong quickly.
 
-1. **Watch:** GitHub "Releases/Tags" + `CHANGELOG.md` of `googlecolab/google-colab-cli` (weekly cron opens an issue with the diff).
+> **Status (2026-01):** none of the scheduled automations in this section exist yet. The only scheduled workflow is `.github/workflows/fuzz-nightly.yml`; `live-e2e.yml` is human-dispatched. Items 1, 4 and 5 are **manual** maintainer tasks until a workflow is added.
+
+1. **Watch:** GitHub "Releases/Tags" + `CHANGELOG.md` of `googlecolab/google-colab-cli` (planned: a weekly cron opens an issue with the diff; **manual today**).
 2. **Triage** each upstream change into: *protocol* (live-capture and update fixtures), *CLI surface* (update doc 05 + tests), *docs-only*, *irrelevant*.
 3. **Compat declaration:** `colab version` prints the upstream version it matches; `docs/COMPAT.md` lists known divergences.
-4. **Contract tests:** golden wire fixtures re-captured from the *latest* Python release monthly; CI fails if the fake server and fixtures diverge.
-5. **Breakage detection:** nightly **read-only** probe (`assignments`, `usage`) against live Colab using a throw-away account; a failure opens a priority issue (R-01).
+4. **Contract tests:** golden wire fixtures re-captured from the *latest* Python release monthly (**manual today**; `testdata/wire/` holds no fixtures yet); CI fails if the fake server and fixtures diverge.
+5. **Breakage detection:** nightly **read-only** probe (`assignments`, `usage`) against live Colab using a throw-away account (**planned, not scheduled**; a human runs `live-e2e.yml` instead).
 6. **Contribute back:** Windows/arm64 fixes that are not Go-specific can be offered upstream (PR #70 shows interest).
 
 ## 6. Release & versioning

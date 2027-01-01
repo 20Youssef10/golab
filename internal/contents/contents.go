@@ -41,6 +41,28 @@ const UploadChunkSize = 64 << 20 // 64 MiB
 // MaxRecursionDepth bounds recursive directory walks (upstream PR #267).
 const MaxRecursionDepth = 64
 
+// MaxRawValueBytes bounds the in-memory capture of a non-string JSON
+// "content" value (a notebook's JSON document in "json" format). BE-28: the
+// capture previously buffered whatever the endpoint sent; a hostile or
+// malfunctioning response could grow the process without limit. A value over
+// the cap fails with ErrRawValueTooLarge instead of being retained.
+const MaxRawValueBytes = 64 << 20 // 64 MiB
+
+// maxRawValueDepth mirrors the nesting cap skipValue applies, for captured
+// values (BE-28): an unbounded container capture recursed (and buffered)
+// through arbitrarily deep input.
+const maxRawValueDepth = 1000
+
+// maxSpoolMemoryBytes bounds the in-memory fallback of the content spool
+// (BE-31). The retained Read path keeps its own unbounded buffer by design;
+// only the streaming fallback, used when no temp file can be created, is
+// capped so a download can never silently become an unbounded RAM copy.
+const maxSpoolMemoryBytes = 64 << 20 // 64 MiB
+
+// maxRawValueBytes is the effective raw-capture cap. Test seam with a
+// production default so tests can lower it without uploading 64 MiB.
+var maxRawValueBytes = func() int { return MaxRawValueBytes }
+
 const (
 	requestTimeout = 2 * time.Minute
 	uploadTimeout  = 10 * time.Minute
@@ -69,6 +91,15 @@ var (
 	ErrSymlink = errors.New("contents: local symlink not allowed")
 	// ErrMaxDepth means a recursive walk exceeded MaxRecursionDepth.
 	ErrMaxDepth = errors.New("contents: maximum recursion depth exceeded")
+
+	// ErrRawValueTooLarge means a JSON-format content value exceeded
+	// MaxRawValueBytes and was not retained.
+	ErrRawValueTooLarge = errors.New("contents: content value too large")
+
+	// ErrSpoolMemoryExceeded means the streaming download had to fall back to
+	// memory (no temp file could be created) and the content exceeded the
+	// in-memory fallback cap.
+	ErrSpoolMemoryExceeded = errors.New("contents: content exceeds in-memory fallback")
 	// ErrMissingContent means a remote file model had no content field.
 	ErrMissingContent = errors.New("contents: missing file content")
 )
@@ -363,9 +394,20 @@ func (c *client) WriteStream(ctx context.Context, remotePath string, src io.Read
 
 	if size, ok := sourceSize(src); ok {
 		if c.fitsOneRequest(remotePath, size, 1) {
+			// Read one byte PAST the probed size so a source that grew after
+			// the probe is detected rather than single-shot above the cap.
 			data, err := io.ReadAll(io.LimitReader(src, size+1))
 			if err != nil {
 				return fmt.Errorf("contents: read upload data: %w", err)
+			}
+			if int64(len(data)) != size {
+				// BE-32: the file changed under us. Never send an oversized
+				// single PUT: rewind and stream the (now unknown-length)
+				// source through the chunked path instead.
+				if _, serr := src.(io.Seeker).Seek(0, io.SeekStart); serr != nil {
+					return fmt.Errorf("contents: rewind changed upload source: %w", serr)
+				}
+				return c.writeChunks(ctx, remotePath, src, chunkSize, -1)
 			}
 			return c.singleShot(ctx, remotePath, data)
 		}
@@ -396,20 +438,23 @@ func (c *client) singleShot(ctx context.Context, remotePath string, data []byte)
 // writeChunks streams src in chunkSize-sized PUTs. The last data chunk carries
 // chunk:-1; "size" is the known content length or -1 when unknown.
 func (c *client) writeChunks(ctx context.Context, remotePath string, src io.Reader, chunkSize int, size int64) error {
-	buf := make([]byte, chunkSize)
-	read := func() ([]byte, error) {
-		n, err := io.ReadFull(src, buf)
+	// BE-33: two alternating chunk buffers instead of copy-on-read. Each read
+	// fills the buffer NOT held by `current`/`next`, so a 64 MiB chunk is
+	// never duplicated just to survive the next read.
+	bufs := [2][]byte{make([]byte, chunkSize), make([]byte, chunkSize)}
+	read := func(dst []byte) ([]byte, error) {
+		n, err := io.ReadFull(src, dst)
 		if n == 0 {
 			return nil, err
 		}
-		return append([]byte(nil), buf[:n]...), err
+		return dst[:n], err
 	}
 	isEOF := func(err error) bool {
 		return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
 	}
 	hardError := func(err error) bool { return err != nil && !isEOF(err) }
 
-	current, readErr := read()
+	current, readErr := read(bufs[0])
 	if len(current) == 0 {
 		if hardError(readErr) {
 			return fmt.Errorf("contents: read upload data: %w", readErr)
@@ -426,8 +471,9 @@ func (c *client) writeChunks(ctx context.Context, remotePath string, src io.Read
 	// also handles exact multiples of chunkSize correctly.
 	next, nextErr := []byte(nil), error(nil)
 	if !isEOF(readErr) {
-		next, nextErr = read()
+		next, nextErr = read(bufs[1])
 	}
+	free := 0 // index of the buffer neither `current` nor `next` occupies
 	sent := 0
 	var bytesSent int64
 	for {
@@ -459,7 +505,8 @@ func (c *client) writeChunks(ctx context.Context, remotePath string, src io.Read
 		if isEOF(nextErr) {
 			next, nextErr = nil, io.EOF // final data chunk; no further lookahead
 		} else {
-			next, nextErr = read()
+			next, nextErr = read(bufs[free])
+			free ^= 1
 		}
 	}
 	// A source of unknown length carries size = -1; the bytes actually PUT are
@@ -515,6 +562,12 @@ func (c *client) incomplete(remotePath string, sent int, op string, err error) e
 }
 
 // verifyRemoteSize compares the server-reported model size with the expected
+// local length. LIMITATION (BE-34): when the server reports no "size" the
+// upload is reported as complete on the strength of the chunk PUTs alone —
+// metadata cannot verify it. A SHA-256 round-trip would close that gap but
+// needs a live probe of the Colab Contents API (HUMAN REQUIRED) before it
+// can be enabled; callers that need byte-exact proof must read the file back.
+// It compares the server-reported model size with the expected
 // local length (known from the source, or the bytes actually PUT for a source
 // of unknown length). A failed verification GET or a reported size that
 // disagrees with the expected length is a loud incomplete upload; only a
@@ -599,23 +652,7 @@ func (c *client) fitsOneRequest(remotePath string, size int64, chunk int) bool {
 }
 
 func (c *client) putChunk(ctx context.Context, remotePath string, data []byte, chunk int) error {
-	clean := strings.Trim(remotePath, "/")
-	payload := struct {
-		Name    string `json:"name"`
-		Path    string `json:"path"`
-		Type    string `json:"type"`
-		Format  string `json:"format"`
-		Content string `json:"content"`
-		Chunk   int    `json:"chunk"`
-	}{
-		Name:    path.Base(clean),
-		Path:    clean,
-		Type:    "file",
-		Format:  "base64",
-		Content: base64.StdEncoding.EncodeToString(data),
-		Chunk:   chunk,
-	}
-	body, err := json.Marshal(payload)
+	body, err := uploadChunkBody(remotePath, data, chunk)
 	if err != nil {
 		return fmt.Errorf("contents: encode upload chunk: %w", err)
 	}
@@ -630,10 +667,51 @@ func (c *client) putChunk(ctx context.Context, remotePath string, data []byte, c
 	return nil
 }
 
+// uploadChunkBody builds the JSON body of one chunk PUT. It is byte-for-byte
+// identical to json.Marshal of the former payload struct (field order name,
+// path, type, format, content, chunk; the same string escaping) — the wire
+// format is pinned — but without the intermediate copies Marshal made of a
+// multi-megabyte base64 string (BE-33): the base64 text is encoded straight
+// into the output buffer and only the two short path strings go through
+// json.Marshal.
+func uploadChunkBody(remotePath string, data []byte, chunk int) ([]byte, error) {
+	clean := strings.Trim(remotePath, "/")
+	nameJSON, err := json.Marshal(path.Base(clean))
+	if err != nil {
+		return nil, err
+	}
+	pathJSON, err := json.Marshal(clean)
+	if err != nil {
+		return nil, err
+	}
+	encLen := base64.StdEncoding.EncodedLen(len(data))
+	out := make([]byte, 0, 72+len(nameJSON)+len(pathJSON)+encLen)
+	out = append(out, `{"name":`...)
+	out = append(out, nameJSON...)
+	out = append(out, `,"path":`...)
+	out = append(out, pathJSON...)
+	out = append(out, `,"type":"file","format":"base64","content":"`...)
+	start := len(out)
+	out = out[:start+encLen]
+	base64.StdEncoding.Encode(out[start:], data)
+	out = append(out, `","chunk":`...)
+	out = strconv.AppendInt(out, int64(chunk), 10)
+	return append(out, '}'), nil
+}
+
 // send builds the exact wire request for the Contents API: paths are trimmed
 // and percent-encoded segment by segment, and the only credential is the
 // colab-runtime-proxy-token query parameter. authuser=0 is always present.
+//
+// BE-29: send is the single choke point every exported method goes through,
+// so it is where the remote path is validated and normalised. Previously only
+// the directory helpers did this, and direct List/Read/Delete/Write callers
+// could put "..", a backslash or a NUL on the request line.
 func (c *client) send(ctx context.Context, op, method, remotePath string, extra url.Values, body io.Reader) (*http.Response, error) {
+	clean, err := normalizeRemotePath(remotePath)
+	if err != nil {
+		return nil, err
+	}
 	// Snapshot token and base under the read lock so a concurrent token
 	// refresh (which rewrites both) cannot race this request or pair a
 	// new token with a stale base.
@@ -648,7 +726,7 @@ func (c *client) send(ctx context.Context, op, method, remotePath string, extra 
 	for key, values := range extra {
 		q[key] = append([]string(nil), values...)
 	}
-	target := base + "/api/contents/" + encodeRemotePath(remotePath) + "?" + q.Encode()
+	target := base + "/api/contents/" + encodeRemotePath(clean) + "?" + q.Encode()
 
 	req, err := http.NewRequestWithContext(ctx, method, target, body)
 	if err != nil {
@@ -1033,10 +1111,12 @@ func (s *modelScanner) readContentField(m *Model, dst io.Writer, formatSeen bool
 // On the retained (dst == nil) path it is always memory, because the
 // decoded content is retained in Model.Content by design.
 type contentSpool struct {
-	file   *os.File
-	name   string
-	buf    bytes.Buffer
-	active bool
+	file    *os.File
+	name    string
+	buf     bytes.Buffer
+	active  bool
+	bounded bool           // memory fallback of a streaming spool: capped (BE-31)
+	lw      *limitedWriter // the persistent cap for that fallback (created once)
 }
 
 func (sp *contentSpool) init(onDisk bool) {
@@ -1046,15 +1126,39 @@ func (sp *contentSpool) init(onDisk bool) {
 	}
 	f, err := os.CreateTemp("", "golab-contents-*")
 	if err != nil {
-		return // memory fallback; see type comment
+		// BE-31: memory fallback, but never an unbounded one. The retained
+		// Read path (onDisk == false) keeps its unbounded buffer by design;
+		// a STREAMING download that loses its temp file is capped so it can
+		// fail with ErrSpoolMemoryExceeded instead of exhausting RAM.
+		sp.bounded = true
+		sp.lw = &limitedWriter{w: &sp.buf, remaining: maxSpoolMemoryBytes}
+		return
 	}
 	sp.file = f
 	sp.name = f.Name()
 }
 
+// limitedWriter fails once more than limit bytes have been written.
+type limitedWriter struct {
+	w         io.Writer
+	remaining int
+}
+
+func (l *limitedWriter) Write(p []byte) (int, error) {
+	if len(p) > l.remaining {
+		return 0, fmt.Errorf("%w: %d bytes", ErrSpoolMemoryExceeded, maxSpoolMemoryBytes)
+	}
+	n, err := l.w.Write(p)
+	l.remaining -= n
+	return n, err
+}
+
 func (sp *contentSpool) writer() io.Writer {
 	if sp.file != nil {
 		return sp.file
+	}
+	if sp.lw != nil {
+		return sp.lw
 	}
 	return &sp.buf
 }
@@ -1422,6 +1526,12 @@ func (s *modelScanner) captureRawValue() ([]byte, error) {
 		return nil, err
 	}
 	var buf bytes.Buffer
+	checkCap := func() error {
+		if buf.Len() > maxRawValueBytes() {
+			return fmt.Errorf("%w: over %d bytes", ErrRawValueTooLarge, maxRawValueBytes())
+		}
+		return nil
+	}
 	switch b {
 	case '"':
 		if _, err := s.nextByte(); err != nil {
@@ -1435,6 +1545,9 @@ func (s *modelScanner) captureRawValue() ([]byte, error) {
 				return nil, wrapTruncated("contents: truncated JSON string", err)
 			}
 			buf.WriteByte(c)
+			if err := checkCap(); err != nil {
+				return nil, err
+			}
 			switch {
 			case escaped:
 				escaped = false
@@ -1458,6 +1571,9 @@ func (s *modelScanner) captureRawValue() ([]byte, error) {
 				return nil, wrapTruncated("contents: truncated JSON value", err)
 			}
 			buf.WriteByte(c)
+			if err := checkCap(); err != nil {
+				return nil, err
+			}
 			if inString {
 				switch {
 				case escaped:
@@ -1474,6 +1590,11 @@ func (s *modelScanner) captureRawValue() ([]byte, error) {
 				inString = true
 			case '{', '[':
 				stack = append(stack, c)
+				// BE-28: same nesting cap as skipValue; the capture recursed
+				// (and buffered) without bound on hostile input.
+				if len(stack) > maxRawValueDepth {
+					return nil, errors.New("contents: JSON value nested too deeply")
+				}
 			case '}', ']':
 				if len(stack) == 0 {
 					return nil, errors.New("contents: malformed JSON value")
@@ -1497,6 +1618,9 @@ func (s *modelScanner) captureRawValue() ([]byte, error) {
 			return nil, errors.New("contents: missing JSON value")
 		}
 		buf.WriteString(tok)
+		if err := checkCap(); err != nil {
+			return nil, err
+		}
 		return buf.Bytes(), nil
 	}
 }

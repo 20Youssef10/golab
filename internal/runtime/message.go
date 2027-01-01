@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"encoding/json"
+	"github.com/20Youssef10/golab/internal/logx"
 	"strings"
 	"time"
 
@@ -59,9 +60,16 @@ func newSessionID() string {
 	return strings.ReplaceAll(uuid.NewString(), "-", "")
 }
 
+// contentMap decodes the message content for inspection. A malformed or
+// non-object content yields an empty map so callers keep their tolerant
+// behaviour, but the decode error is recorded (BE-25): it used to be
+// discarded silently, which hid kernel-side protocol drift behind an
+// innocuous "missing field" later. Content bytes are never logged.
 func (m *Message) contentMap() map[string]any {
 	var v map[string]any
-	_ = json.Unmarshal(m.Content, &v)
+	if err := json.Unmarshal(m.Content, &v); err != nil && len(m.Content) > 0 {
+		logx.Logger().Debug("kernel message content is not a JSON object", "msg_type", m.Header.MsgType, "error", err)
+	}
 	if v == nil {
 		v = map[string]any{}
 	}
@@ -70,7 +78,9 @@ func (m *Message) contentMap() map[string]any {
 
 func (m *Message) metadataMap() map[string]any {
 	var v map[string]any
-	_ = json.Unmarshal(m.Metadata, &v)
+	if err := json.Unmarshal(m.Metadata, &v); err != nil && len(m.Metadata) > 0 {
+		logx.Logger().Debug("kernel message metadata is not a JSON object", "msg_type", m.Header.MsgType, "error", err)
+	}
 	if v == nil {
 		v = map[string]any{}
 	}

@@ -27,7 +27,10 @@ unless `--keep` is given.
 
 ## Gotchas
 
-- Remote paths are Linux paths (`/content/...`), even on Windows hosts.
+- Remote paths are Linux paths (forward slashes), even on Windows hosts.
+  Remote file commands resolve them against the VM root (`/`), so a leading
+  `/` is optional: `content/data.csv` and `/content/data.csv` name the same
+  file.
 - `install` never splices package names into Python source: the list is sent as
   JSON and decoded in the kernel.
 - `auth` and `drivemount` are interactive and need a human for the browser

@@ -1,5 +1,18 @@
 # Remediation tracker (v0.1.0-alpha.1 → v0.2.0)
 
+> **Historical document — not the current status.** This tracker covers
+> `v0.1.0-alpha.1` → `v0.2.0` (plus the v0.5.0 note below) and is kept for
+> the record. The live status of every human-only check is
+> [`docs/CONFORMANCE.md` §6](CONFORMANCE.md#6-human-only--external-steps-blocking-done):
+> its items 1, 2 (verification only — no wire fixtures are captured), 3, 7
+> (including the Windows `.old` cleanup) and 8 were closed by requester
+> attestation on 2026-12-09, and its items 5/9 record the signed-release
+> proof for v0.1.9, v0.2.0 and v1.0.0. The "still open at v0.2.0" list
+> further down predates those closures — check §6 before treating any of its
+> items as open (the induced WebSocket-drop check, its item 4, is not
+> individually recorded there). goleak and coverage are hard CI gates today
+> (`scripts/goleak-check.sh`, `scripts/coverage-gate.sh`), not advisory.
+
 > P0/P1 findings completed 2026-11-23; v0.2.0 update 2026-11-26. Status values:
 > `FIXED (tests)` means the fix is in the tree and its test passes locally;
 > `HUMAN REQUIRED` items are deliberately not closed by an agent (AGENTS.md: no
@@ -38,7 +51,7 @@ Windows/Termux devices, induced WebSocket-drop recovery and live wire captures.
 | Protocol | Full Public API LRO lifecycle + `runtime_name` | FIXED (fake-server tests) |
 | Security | `id_token`/password redaction, REPL SGR-only CSI, SCT verification, client-agent identity, SSH error redaction | FIXED (tests) |
 | Testing | golden/wire fixtures, differential proxy, live e2e, `docs/CONFORMANCE.md` | SCAFFOLDED — live fixtures HUMAN REQUIRED |
-| CI/supply chain | pinned Actions, lint/fuzz/goleak/coverage gates, shell scans | FIXED (advisory goleak/coverage gaps documented) |
+| CI/supply chain | pinned Actions, lint/fuzz/goleak/coverage gates, shell scans | FIXED (goleak and coverage were advisory at v0.2.0; both are hard CI gates today — see `CONFORMANCE.md` §6 item 6) |
 | Platform | Windows ACL, Termux `faccessat2`, WSL/Termux launchers, QEMU/Termux nightly | PARTIAL — launchers + skeletons fixed; device checks HUMAN REQUIRED |
 | Innovations | doctor, audit, budget, bundle, sync, explain, agentout, image caps | FIXED (tests) |
 

@@ -46,6 +46,22 @@ func (a *Accumulator) Outputs() []Output {
 // Dropped reports how many outputs were evicted by the count or byte caps.
 func (a *Accumulator) Dropped() int { return a.dropped }
 
+// Seed initialises the retained window with outputs that were already
+// delivered by an earlier (interrupted) Execute, so a resumed execution
+// never emits them twice. BE-21: the seeded payload is added to the byte
+// accounting — seeding the slice alone left bytes at zero and let the live
+// window exceed maxAccumulatedBytes by the whole journal budget. No
+// onOutput callback fires: these outputs were delivered once already.
+func (a *Accumulator) Seed(outputs []Output) {
+	a.outputs = append([]Output(nil), outputs...)
+	a.start = 0
+	a.bytes = 0
+	for _, o := range a.outputs {
+		a.bytes += outputBytes(o)
+	}
+	a.trim()
+}
+
 func (a *Accumulator) append(o Output) {
 	a.outputs = append(a.outputs, o)
 	a.bytes += outputBytes(o)
@@ -130,6 +146,11 @@ func (a *Accumulator) Feed(m *Message) error {
 			return err
 		}
 		id := update.Transient.DisplayID
+		// BE-22: apply the same list-of-strings joining that
+		// Output.UnmarshalJSON applies to every other output, so a streamed
+		// update carries the same MIME value shapes as the final Result.
+		update.Data = normalizeMIME(update.Data)
+		update.Metadata = normalizeMIME(update.Metadata)
 		for i := a.start; i < len(a.outputs); i++ {
 			if a.outputs[i].Transient != nil && a.outputs[i].Transient.DisplayID == id {
 				a.bytes -= valueBytes(a.outputs[i].Data) + valueBytes(a.outputs[i].Metadata)

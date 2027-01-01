@@ -224,3 +224,10 @@ func FuzzSanitize(f *testing.F) {
 		}
 	})
 }
+
+// CODE-01: BEL (0x07) terminates an OSC string from the escape state.
+func TestSanitizeBELTerminatesEscapedString(t *testing.T) {
+	if got := Sanitize("\x1b]0;title\x07after"); got != "after" {
+		t.Fatalf("Sanitize = %q", got)
+	}
+}

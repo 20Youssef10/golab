@@ -199,13 +199,13 @@ func TestVerifySignatureRejectsBranchWorkflowSAN(t *testing.T) {
 	}
 }
 
-// AUDIT gap 2.7: a genuine annotated-tag run must still verify. The pin stops
-// at "refs/tags/v" (no trailing "$") because the SAN continues with the
-// version and may carry extra segments, so this guard also catches
-// over-anchoring while rejecting branch refs.
+// AUDIT gap 2.7 / UPD-02: a genuine annotated-tag run for THIS release must
+// still verify. The SAN names the exact tag of the release being installed
+// (the former fixture used an unrelated v0.2.0 tag, which is exactly what the
+// version pin now rejects — see TestVerifySignatureRejectsSANForAnotherVersion).
 func TestVerifySignatureAcceptsReleaseTagWorkflowSAN(t *testing.T) {
 	artifact := []byte("fake binary contents")
-	tagSAN := fmt.Sprintf("https://github.com/%s/%s/.github/workflows/release.yml@refs/tags/v0.2.0", testOwner, testRepo)
+	tagSAN := fmt.Sprintf("https://github.com/%s/%s/.github/workflows/release.yml@refs/tags/%s", testOwner, testRepo, testTag)
 	bundle := makeBundle(t, artifact, bundleOptions{goodSig: true, subject: tagSAN})
 	s, _ := newReleaseServer(t, releaseFixture{artifact: artifact, bundle: bundle})
 	defer s.Close()
@@ -254,5 +254,23 @@ func TestVerifyAndInstallTruncatedDownload(t *testing.T) {
 	err := VerifyAndInstall(context.Background(), cfg, releaseFromFixture(t, fakeArtifact(t), ""))
 	if !errors.Is(err, ErrTruncatedDownload) {
 		t.Fatalf("expected ErrTruncatedDownload, got %v", err)
+	}
+}
+
+// UPD-02: the identity regex used to stop at "refs/tags/v", so a certificate
+// minted for ANY tag — an older release, or a prefix-collision such as
+// v1.2.30 — verified this release's artifact. The SAN must name the exact
+// version being installed.
+func TestVerifySignatureRejectsSANForAnotherVersion(t *testing.T) {
+	for _, sanTag := range []string{"v0.2.0", testTag + "0", testTag + "-rc1"} {
+		artifact := []byte("fake binary contents")
+		san := fmt.Sprintf("https://github.com/%s/%s/.github/workflows/release.yml@refs/tags/%s", testOwner, testRepo, sanTag)
+		bundle := makeBundle(t, artifact, bundleOptions{goodSig: true, subject: san})
+		s, _ := newReleaseServer(t, releaseFixture{artifact: artifact, bundle: bundle})
+		err := verifyArtifact(context.Background(), fakeConfig(s), artifact, releaseFromFixture(t, artifact, ""))
+		s.Close()
+		if !errors.Is(err, ErrIdentityMismatch) {
+			t.Fatalf("tag %s: certificate for another version accepted: %v", sanTag, err)
+		}
 	}
 }

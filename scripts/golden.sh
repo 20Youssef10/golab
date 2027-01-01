@@ -86,7 +86,12 @@ for scenario in "${scenarios[@]}"; do
   done <"$dir/cmd"
   normalise <"$out" >"$out.n"
   normalise <"$err" >"$err.n"
-  code="$(cat "$code_file" 2>/dev/null || echo 0)"
+  # SCR-01: code_file is pre-created (empty) by mktemp, so `cat` succeeds with
+  # an EMPTY value when every command passed and the `|| echo 0` never ran;
+  # seven passing scenarios recorded "\n" as their exit fixture. Default an
+  # empty capture to 0.
+  code="$(cat "$code_file" 2>/dev/null)"
+  [[ -n "$code" ]] || code=0
 
   if (( update )); then
     mkdir -p "$dir"

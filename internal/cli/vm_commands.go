@@ -338,7 +338,13 @@ func findCommand() *cobra.Command {
 			if err != nil {
 				return errors.New("find: " + err.Error())
 			}
-			fmt.Fprint(d.Stdout, res.Lines)
+			// CODE-07: same line handling as `du` — one terminated line per
+			// result, never a dangling unterminated last line.
+			for _, line := range strings.Split(strings.TrimSuffix(res.Lines, "\n"), "\n") {
+				if line != "" {
+					fmt.Fprintln(d.Stdout, line)
+				}
+			}
 			writeEvent(d, r.s.Name, "vm_inspect", map[string]any{"op": "find", "name": logx.Redact(args[0])})
 			return nil
 		},

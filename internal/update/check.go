@@ -54,6 +54,14 @@ type Config struct {
 	// ONLY for tests whose test CA cannot embed SCTs; even then, a bundle that
 	// does carry an SCT is still verified. Never disable this in production.
 	RequireSCT *bool
+
+	// ReleaseVersion, when set, is the version whose release identity every
+	// Sigstore bundle must name exactly (UPD-02): the certificate SAN must
+	// end in refs/tags/v<ReleaseVersion>. verifyArtifact and the installer
+	// set it from the Release being installed. Empty keeps the legacy
+	// prefix-only match for callers that have no release at hand (local
+	// verification of loose files).
+	ReleaseVersion string
 }
 
 func (c Config) logger() *slog.Logger {

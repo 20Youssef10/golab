@@ -845,3 +845,40 @@ func TestNewRejectsUnknownProvider(t *testing.T) {
 func isUnknownProvider(err error) bool {
 	return errors.Is(err, ErrUnknownProvider)
 }
+
+// BE-02: a legacy token.json that carries ONLY an access_token (no refresh
+// token) holds nothing the new store can persist — AccessToken is json:"-"
+// by design (S-4). importLegacy used to marshal the token-less blob over the
+// token store and then delete the only copy on disk, silently signing the
+// user out. The file must be preserved untouched and the store left alone.
+func TestLegacyAccessTokenOnlyFileIsPreservedNotDeleted(t *testing.T) {
+	srv := fakeTokenServer(t, func(url.Values) (int, string) {
+		t.Fatal("token endpoint must not be contacted during legacy import")
+		return 500, ""
+	})
+	defer srv.Close()
+	cfg, kr, _, _ := testConfig(t, srv.URL, "")
+	dir := t.TempDir()
+	cfg.ConfigDir = dir
+	legacy := filepath.Join(dir, LegacyTokenFileName)
+	legacyJSON := `{"token":"legacy-access-only","token_type":"Bearer","expiry":"2099-01-01T00:00:00Z"}`
+	if err := os.WriteFile(legacy, []byte(legacyJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	_, _ = mustProvider(t, cfg).(*oauth2Provider).importLegacy()
+
+	b, err := os.ReadFile(legacy)
+	if err != nil {
+		t.Fatalf("access-only legacy token file was deleted; it was the only copy: %v", err)
+	}
+	if string(b) != legacyJSON {
+		t.Fatalf("access-only legacy token file was modified: %s", b)
+	}
+	if kr.value() != "" {
+		t.Fatalf("store was overwritten with a token-less blob: %q", kr.value())
+	}
+	if _, err := os.Stat(filepath.Join(dir, OAuthTokenFileName)); !os.IsNotExist(err) {
+		t.Fatalf("token-less blob was written to the fallback token file: %v", err)
+	}
+}

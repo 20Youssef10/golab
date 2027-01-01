@@ -495,7 +495,15 @@ func TestEnvHelpers(t *testing.T) {
 	t.Setenv("COLAB_CLI_REQUEST_TIMEOUT", "300")
 	require.Equal(t, 300*time.Second, colabapi.EnvRequestTimeout())
 	t.Setenv("COLAB_CLI_REQUEST_TIMEOUT", "0")
-	require.Equal(t, time.Second, colabapi.EnvRequestTimeout(), "0 clamps to the 1s minimum (no unbounded requests)")
+	// BE-19: non-positive ("no timeout" upstream) cannot be honoured; the
+	// documented contract is the 60 s default, not the 1 s minimum (which
+	// would time out essentially every request).
+	require.Equal(t, 60*time.Second, colabapi.EnvRequestTimeout(), "0 falls back to the 60s default")
+	t.Setenv("COLAB_CLI_REQUEST_TIMEOUT", "-5")
+	require.Equal(t, 60*time.Second, colabapi.EnvRequestTimeout(), "negative falls back to the 60s default")
+	// Positive values below the minimum still clamp to 1 s.
+	t.Setenv("COLAB_CLI_REQUEST_TIMEOUT", "0.5")
+	require.Equal(t, time.Second, colabapi.EnvRequestTimeout(), "sub-second positive clamps to the 1s minimum")
 	t.Setenv("COLAB_CLI_REQUEST_TIMEOUT", "999999")
 	require.Equal(t, 24*time.Hour, colabapi.EnvRequestTimeout())
 	t.Setenv("COLAB_CLI_REQUEST_TIMEOUT", "not-a-number")

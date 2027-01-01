@@ -63,8 +63,8 @@ jobs:
       - name: Build CLI
         run: make build
 
-      # GET-ONLY by default. `colab sessions` reads /tun/m/assignments and
-      # `colab usage` reads /tun/m/ccu-info; neither creates a VM.
+      # GET-ONLY by default. `golab sessions` reads /tun/m/assignments and
+      # `golab usage` reads /tun/m/ccu-info; neither creates a VM.
       - name: GET-only read probe
         env:
           COLAB_REFRESH_TOKEN: ${{ secrets.COLAB_REFRESH_TOKEN }}

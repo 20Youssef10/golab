@@ -12,6 +12,18 @@ upstream source.
 > `github.com/<owner>/colab-go` placeholder in doc 03 ADR-001 is historical.
 > Unverified wire details remain unverified — fake-server tests are not live
 > proof (doc 02 §7; [AUDIT-INDEX.md](AUDIT-INDEX.md) §5).
+>
+> **Status note — 2027-01-01 (v1.0.3).** No reconciliation has been recorded
+> since the v0.2.0 pass above: the drift table and implementation notes were
+> not re-derived against the v0.3.0–v1.0.3 trees, and no later protocol
+> re-capture is recorded here, so the statuses below are the 2026-11-26
+> assessment and nothing newer is claimed for them. What is known to hold at
+> v1.0.3: the declared target is unchanged (`internal/version.Upstream` is
+> still `0.8.x+HEAD` and `golab version` prints it), `testdata/wire/` still
+> contains no captured fixtures, and every "Implemented" row therefore
+> remains fake-server-verified rather than live-proven
+> ([CONFORMANCE.md](CONFORMANCE.md) §6 item 2). Changes shipped after v0.2.0
+> are recorded in `CHANGELOG.md`, not in this table.
 
 ## Upstream drift since v0.8.0+2
 

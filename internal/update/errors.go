@@ -3,6 +3,7 @@ package update
 import (
 	"errors"
 	"fmt"
+	"net/url"
 
 	"github.com/20Youssef10/golab/internal/logx"
 )
@@ -46,7 +47,14 @@ type HTTPError struct {
 }
 
 func (e *HTTPError) Error() string {
-	return fmt.Sprintf("update request to %s returned HTTP %d", logx.Redact(e.URL), e.StatusCode)
+	// UPD-03: publicURL strips URL userinfo as well as redacting; a bare
+	// Redact leaves user:password@host userinfo in the message. A URL that
+	// does not parse is reduced to its scheme-free host form rather than
+	// echoed raw.
+	if u, err := url.Parse(e.URL); err == nil {
+		return fmt.Sprintf("update request to %s returned HTTP %d", publicURL(u), e.StatusCode)
+	}
+	return fmt.Sprintf("update request returned HTTP %d", e.StatusCode)
 }
 
 // redactErr keeps the original cause (errors.Is/As still work) while removing

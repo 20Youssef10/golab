@@ -134,3 +134,30 @@ func TestSettingsRoundTrip(t *testing.T) {
 		t.Fatalf("reload = %+v, %v", v2, err)
 	}
 }
+
+// BE-44: "schema_version" is the reserved top-level metadata key of the flat
+// sessions map. A session stored under that name would be overwritten by the
+// version stamp on the next write (sessionFile.MarshalJSON) and by Migrate,
+// so the store's write entry point must refuse it. The rule itself lives in
+// internal/namecheck (which ValidateName delegates to); this pins it at the
+// Store boundary, where the data loss would otherwise happen.
+func TestStorePutRejectsReservedSchemaVersionName(t *testing.T) {
+	s := newTestStore(t)
+	err := s.Put(Session{Name: "schema_version", Token: logx.NewSecret("tok"), URL: "https://x", Endpoint: "ep"})
+	if err == nil {
+		t.Fatal("Put accepted the reserved name schema_version")
+	}
+	if !strings.Contains(err.Error(), "reserved") {
+		t.Fatalf("Put error = %v; want it to say the name is reserved", err)
+	}
+	if err := s.Put(Session{Name: "s1", Token: logx.NewSecret("tok"), URL: "https://x", Endpoint: "ep"}); err != nil {
+		t.Fatal(err)
+	}
+	all, err := s.List()
+	if err != nil || len(all) != 1 {
+		t.Fatalf("sessions after the refused Put = %+v, %v; want only s1", all, err)
+	}
+	if _, exists := all["schema_version"]; exists {
+		t.Fatalf("a session named schema_version was stored: %+v", all)
+	}
+}

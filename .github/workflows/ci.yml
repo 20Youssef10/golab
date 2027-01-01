@@ -136,8 +136,9 @@ jobs:
       - run: bash scripts/golden.sh
         env:
           COLAB_BIN: ./golab
-      # 10s fuzz smokes for all three targets (see `make fuzz`); there is no
-      # nightly long-run workflow — these smokes are the entire fuzz gate.
+      # 10s fuzz smokes for all three targets (see `make fuzz`). These are the
+      # PR gate; the long runs (one scheduled hour per target) live in
+      # .github/workflows/fuzz-nightly.yml.
       - run: make fuzz
       # Hard gate: goleak wiring in runtime/sshx/repl/update/cli/auth/mcpserver is verified here
       # and executed by the `go test -race ./...` job above. No advisory mode.

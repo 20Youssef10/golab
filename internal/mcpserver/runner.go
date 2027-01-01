@@ -307,6 +307,14 @@ func (e *malformedOutputError) Unwrap() error { return e.err }
 // its output/info events. Free-form text gets a defensive redaction pass even
 // though agentout already redacts it at the CLI boundary. A semantic "error"
 // event is returned as an *AgentError after the events that preceded it.
+//
+// MCP-01: under buffered `--output json` the CLI writes a subcommand's own
+// `--json` document to raw stdout WITHOUT agentout framing
+// (internal/cli/root.go pass-through). Such a document carries no agentout
+// "events" key — several (compat, audit, doctor, jobs) carry their OWN
+// top-level "schema" such as "golab/audit/1" — so it is forwarded verbatim
+// (redacted) instead of being decoded into an empty result or rejected as a
+// foreign schema. Either way nine tools returned no usable output.
 func decodeEvents(raw []byte) (string, error) {
 	raw = bytes.TrimSpace(raw)
 	if len(raw) == 0 {
@@ -317,7 +325,20 @@ func decodeEvents(raw []byte) (string, error) {
 		Events []agentout.Event `json:"events"`
 	}
 	if err := json.Unmarshal(raw, &doc); err != nil {
+		// Not a JSON object: a top-level array/scalar can only be a
+		// pass-through document (agentout is always an object). Anything
+		// that is not valid JSON at all remains malformed output.
+		if json.Valid(raw) {
+			return logx.Redact(string(raw)), nil
+		}
 		return "", &malformedOutputError{err: fmt.Errorf("invalid agentout JSON: %w", err)}
+	}
+	// An agentout document is one that carries events or names the agentout
+	// schema. A framed document with zero events ({"schema":"golab/1"}) still
+	// qualifies; a pass-through document never does.
+	isAgentout := doc.Events != nil || doc.Schema == agentout.Schema
+	if !isAgentout {
+		return logx.Redact(string(raw)), nil
 	}
 	if doc.Schema != "" && doc.Schema != agentout.Schema {
 		return "", &malformedOutputError{err: fmt.Errorf("unexpected schema %q", doc.Schema)}

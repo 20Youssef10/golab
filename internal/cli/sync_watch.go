@@ -10,7 +10,8 @@ import (
 )
 
 // syncWatch runs step at most max times, waiting interval between iterations.
-// It is a pure helper so cancellation and bounding are directly testable.
+// It is a pure helper so cancellation and bounding are directly testable, and
+// shares its loop with watchLoop (CLI-07).
 func syncWatch(ctx context.Context, interval time.Duration, max int, step func() error) error {
 	if interval <= 0 {
 		interval = time.Second
@@ -18,23 +19,5 @@ func syncWatch(ctx context.Context, interval time.Duration, max int, step func()
 	if max <= 0 {
 		max = 1
 	}
-	for i := 0; i < max; i++ {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if err := step(); err != nil {
-			return err
-		}
-		if i == max-1 {
-			break
-		}
-		timer := time.NewTimer(interval)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return ctx.Err()
-		case <-timer.C:
-		}
-	}
-	return nil
+	return pollLoop(ctx, interval, max, false, func(context.Context) error { return step() })
 }

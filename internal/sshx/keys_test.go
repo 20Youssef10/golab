@@ -441,3 +441,27 @@ func TestUnreadablePrivateKeyReturnsTypedError(t *testing.T) {
 		t.Fatalf("typed error must name the key: %q", ke.Error())
 	}
 }
+
+// BE-42: when the home directory cannot be determined, "~" cannot be
+// expanded. It used to be dropped silently, turning "~/id_custom" into the
+// relative path "id_custom" and reporting a misleading "file not found"
+// against the working directory.
+func TestResolveIdentityReportsUnknownHomeDir(t *testing.T) {
+	t.Setenv("HOME", "")
+	t.Setenv("USERPROFILE", "")
+	_, err := ResolveKeyWithWriter("~/id_custom", &bytes.Buffer{})
+	var ke *KeyError
+	if !errors.As(err, &ke) {
+		t.Fatalf("error = %v (%T); want *KeyError", err, err)
+	}
+	if ke.Path != "~/id_custom" {
+		t.Errorf("KeyError.Path = %q; want the identity exactly as given", ke.Path)
+	}
+	if !strings.Contains(err.Error(), "home directory") {
+		t.Errorf("error = %q; want it to say the home directory is unknown", err)
+	}
+
+	if _, err := ResolveKeyWithWriter("~", &bytes.Buffer{}); !errors.As(err, &ke) {
+		t.Errorf("ResolveKeyWithWriter(~) error = %v (%T); want *KeyError", err, err)
+	}
+}

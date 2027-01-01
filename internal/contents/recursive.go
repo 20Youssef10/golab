@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 
 	"github.com/20Youssef10/golab/internal/logx"
 	"github.com/20Youssef10/golab/internal/platform"
@@ -211,11 +212,22 @@ func (c *client) UploadDirJobs(ctx context.Context, localDir, remoteDir string, 
 	return c.uploadDirParallel(ctx, root, base, ensured, jobs)
 }
 
-// uploadDirSequential is the original top-down walk: directory PUTs and
-// file PUTs interleave in walk order, and the first error stops the walk.
-func (c *client) uploadDirSequential(ctx context.Context, root, base string, ensured *ensuredDirs) (int, error) {
-	count := 0
-	err := filepath.WalkDir(root, func(local string, entry fs.DirEntry, walkErr error) error {
+// uploadEntry is one visited node of the local tree, in walk order.
+type uploadEntry struct {
+	local  string
+	remote string
+	dir    bool
+}
+
+// collectUploadEntries is the single WalkDir traversal shared by the
+// sequential and parallel uploaders (BE-38: they previously duplicated it).
+// Symlinked files are skipped and symlinked directories are not descended
+// into. BE-30: the walk enforces MaxRecursionDepth — previously only
+// DownloadDir did — so an over-deep tree fails with ErrMaxDepth before any
+// over-deep entry is uploaded.
+func collectUploadEntries(root, base string, maxDepth int) ([]uploadEntry, error) {
+	var entries []uploadEntry
+	visit := func(local string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
@@ -233,21 +245,48 @@ func (c *client) uploadDirSequential(ctx context.Context, root, base string, ens
 		if rel != "." {
 			remote = path.Join(base, filepath.ToSlash(rel))
 		}
-		if entry.IsDir() {
-			if rel != "." {
-				return c.mkdirOnce(ctx, ensured, remote)
+		if rel == "." {
+			if entry.IsDir() {
+				return nil // the root itself is never an upload entry
 			}
-			return nil
+		} else if depth := strings.Count(rel, string(filepath.Separator)); depth > maxDepth {
+			// Depth = number of directory levels below the root.
+			return fmt.Errorf("%w: exceeded %d levels at %q", ErrMaxDepth, maxDepth, rel)
+		}
+		entries = append(entries, uploadEntry{local: local, remote: remote, dir: entry.IsDir()})
+		return nil
+	}
+	err := filepath.WalkDir(root, visit)
+	return entries, err
+}
+
+// uploadDirSequential is the original top-down walk: directory PUTs and
+// file PUTs interleave in walk order, and the first error stops the walk.
+func (c *client) uploadDirSequential(ctx context.Context, root, base string, ensured *ensuredDirs) (int, error) {
+	maxDepth := c.maxDepth
+	if maxDepth <= 0 {
+		maxDepth = MaxRecursionDepth
+	}
+	entries, err := collectUploadEntries(root, base, maxDepth)
+	if err != nil {
+		return 0, err
+	}
+	count := 0
+	for _, e := range entries {
+		if e.dir {
+			if err := c.mkdirOnce(ctx, ensured, e.remote); err != nil {
+				return count, err
+			}
+			continue
 		}
 		// The containment check and the file open live in uploadOne so the
 		// filesystem operation is not performed on a WalkDir callback path.
-		if err := c.uploadOne(ctx, root, local, remote); err != nil {
-			return err
+		if err := c.uploadOne(ctx, root, e.local, e.remote); err != nil {
+			return count, err
 		}
 		count++
-		return nil
-	})
-	return count, err
+	}
+	return count, nil
 }
 
 type uploadTask struct {
@@ -258,37 +297,22 @@ type uploadTask struct {
 // uploadDirParallel collects the tree, creates directories sequentially,
 // then uploads files through a bounded worker pool.
 func (c *client) uploadDirParallel(ctx context.Context, root, base string, ensured *ensuredDirs, jobs int) (int, error) {
-	var dirs []string
-	var files []uploadTask
-	err := filepath.WalkDir(root, func(local string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if entry.Type()&os.ModeSymlink != 0 {
-			if entry.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		rel, err := filepath.Rel(root, local)
-		if err != nil {
-			return err
-		}
-		remote := base
-		if rel != "." {
-			remote = path.Join(base, filepath.ToSlash(rel))
-		}
-		if entry.IsDir() {
-			if rel != "." {
-				dirs = append(dirs, remote)
-			}
-			return nil
-		}
-		files = append(files, uploadTask{local: local, remote: remote})
-		return nil
-	})
+	maxDepth := c.maxDepth
+	if maxDepth <= 0 {
+		maxDepth = MaxRecursionDepth
+	}
+	entries, err := collectUploadEntries(root, base, maxDepth)
 	if err != nil {
 		return 0, err
+	}
+	var dirs []string
+	var files []uploadTask
+	for _, e := range entries {
+		if e.dir {
+			dirs = append(dirs, e.remote)
+			continue
+		}
+		files = append(files, uploadTask{local: e.local, remote: e.remote})
 	}
 	for _, dir := range dirs {
 		if err := c.mkdirOnce(ctx, ensured, dir); err != nil {
@@ -358,8 +382,18 @@ func (c *client) uploadOne(ctx context.Context, root, local, remote string) erro
 	if err := assertSafeLocalChild(root, local); err != nil {
 		return err
 	}
-	f, err := os.Open(local)
+	// BE-36: the walk Lstat'ed this path and skipped symlinks, but between
+	// that check and the open the entry can be swapped for one. Open without
+	// following a final-element symlink and type-check the descriptor, so
+	// the file verified is the file uploaded.
+	f, _, err := platform.OpenNoFollow(local)
 	if err != nil {
+		if errors.Is(err, platform.ErrNotRegular) {
+			return fmt.Errorf("%w: %s is not a regular file", ErrUnsafePath, filepath.Base(local))
+		}
+		if errors.Is(err, syscall.ELOOP) {
+			return fmt.Errorf("%w: %s is a symlink", ErrUnsafePath, filepath.Base(local))
+		}
 		return err
 	}
 	writeErr := c.WriteStream(ctx, remote, f, DefaultChunkSize)
@@ -411,32 +445,27 @@ func (c *client) downloadDir(ctx context.Context, remotePath, localPath string, 
 	// memory note on decodeModel for the narrow non-string residuals).
 	// A directory model ignores the writer and only carries entries; its
 	// empty temp file is removed below.
+	// BE-37: the destination temp file (and its parent directory) is created
+	// lazily, on the first decoded byte. A directory model carries no
+	// content, so a directory entry no longer leaves an empty temp file and
+	// a stray parent directory behind before being recognised.
 	parent := filepath.Dir(localPath)
-	if err := os.MkdirAll(parent, 0o700); err != nil {
-		_ = resp.Body.Close()
-		cancel()
-		return 0, err
-	}
-	tmp, err := os.CreateTemp(parent, ".golab-recursive-*")
-	if err != nil {
-		_ = resp.Body.Close()
-		cancel()
-		return 0, err
-	}
-	tmpName := tmp.Name()
-	m, decErr := decodeModel(resp.Body, tmp)
+	dst := &lazyTempFile{parent: parent, pattern: ".golab-recursive-*"}
+	m, decErr := decodeModel(resp.Body, dst)
 	_ = resp.Body.Close()
 	cancel()
 	if decErr != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
+		dst.discard()
 		return 0, fmt.Errorf("contents: decode %s: %w", logxRedactPath(clean), decErr)
 	}
 	if m.Type != "directory" {
+		tmp, tmpName, err := dst.materialize()
+		if err != nil {
+			return 0, err
+		}
 		return c.downloadSingleFromTemp(clean, localPath, m, tmp, tmpName)
 	}
-	_ = tmp.Close()
-	_ = os.Remove(tmpName)
+	dst.discard()
 	if err := os.MkdirAll(localPath, 0o700); err != nil {
 		return 0, err
 	}
@@ -567,4 +596,48 @@ func logxRedactPath(p string) string {
 	// Remote paths never carry the token (it is a query parameter), but keep
 	// defensive redaction of free-form values on error paths.
 	return logx.Redact(p)
+}
+
+// lazyTempFile defers creating a temp file until the first write (BE-37).
+// Before the first byte it costs nothing on disk; discard removes a created
+// file and is a no-op otherwise.
+type lazyTempFile struct {
+	parent  string
+	pattern string
+	f       *os.File
+	name    string
+}
+
+func (l *lazyTempFile) Write(p []byte) (int, error) {
+	if l.f == nil {
+		if _, _, err := l.materialize(); err != nil {
+			return 0, err
+		}
+	}
+	return l.f.Write(p)
+}
+
+// materialize guarantees the file exists and returns it with its name.
+func (l *lazyTempFile) materialize() (*os.File, string, error) {
+	if l.f != nil {
+		return l.f, l.name, nil
+	}
+	if err := os.MkdirAll(l.parent, 0o700); err != nil {
+		return nil, "", err
+	}
+	f, err := os.CreateTemp(l.parent, l.pattern)
+	if err != nil {
+		return nil, "", err
+	}
+	l.f, l.name = f, f.Name()
+	return l.f, l.name, nil
+}
+
+func (l *lazyTempFile) discard() {
+	if l.f == nil {
+		return
+	}
+	_ = l.f.Close()
+	_ = os.Remove(l.name)
+	l.f, l.name = nil, ""
 }

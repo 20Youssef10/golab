@@ -47,7 +47,10 @@ type Lockfile struct {
 	Accelerator  string   `json:"accelerator"`
 }
 
-var urlUserInfoRE = regexp.MustCompile(`(?i)(https?://)[^/@\s]+@`)
+// urlUserInfoRE matches URL userinfo in any scheme, not only http(s): pip
+// freeze lines also carry ssh://, git+ssh://, ftp:// and similar VCS URLs
+// whose userinfo may hold a token or password.
+var urlUserInfoRE = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)[^/@\s]+@`)
 
 // scrubRequirement removes credential-bearing URL userinfo and applies the
 // standard free-form redaction pass. A private dependency cannot be

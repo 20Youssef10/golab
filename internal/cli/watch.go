@@ -18,15 +18,31 @@ const (
 // or maxTicks calls have been made. Cancellation is a normal exit; a tick
 // error is propagated. The timer keeps the loop from ever spinning. [tier5]
 func watchLoop(ctx context.Context, interval time.Duration, maxTicks int, tick func(context.Context) error) error {
+	return pollLoop(ctx, interval, maxTicks, true, tick)
+}
+
+// pollLoop is the single bounded polling loop behind watchLoop (status/log)
+// and syncWatch (sync --watch); CLI-07: the two used to be duplicate loops
+// that differed only in how they reported cancellation. cancelIsExit selects
+// that contract: a read-only poll treats cancellation as a clean exit (nil),
+// whereas sync --watch reports it so Ctrl-C is distinguishable from a
+// completed watch. The timer keeps the loop from ever spinning.
+func pollLoop(ctx context.Context, interval time.Duration, maxTicks int, cancelIsExit bool, tick func(context.Context) error) error {
 	if interval <= 0 {
 		interval = defaultWatchInterval
 	}
 	if maxTicks <= 0 {
 		maxTicks = maxWatchTicks
 	}
+	cancelResult := func() error {
+		if cancelIsExit {
+			return nil // cancellation/deadline ends a read-only poll cleanly
+		}
+		return ctx.Err()
+	}
 	for i := 0; i < maxTicks; i++ {
 		if err := ctx.Err(); err != nil {
-			return nil // cancellation/deadline ends a read-only poll cleanly
+			return cancelResult()
 		}
 		if err := tick(ctx); err != nil {
 			return err
@@ -43,7 +59,7 @@ func watchLoop(ctx context.Context, interval time.Duration, maxTicks int, tick f
 				default:
 				}
 			}
-			return nil
+			return cancelResult()
 		case <-timer.C:
 		}
 	}

@@ -102,6 +102,14 @@ func addWatchToSync(root *cobra.Command) {
 	original := syncCmd.RunE
 	syncCmd.RunE = func(cmd *cobra.Command, args []string) error {
 		if !watch {
+			// CLI-06: --interval/--iterations only mean something with
+			// --watch. Silently ignoring them let a typo (e.g. --watch
+			// forgotten) run a single sync the user believed was a poll.
+			for _, name := range []string{"interval", "iterations"} {
+				if cmd.Flags().Changed(name) {
+					return usagef("[colab] --%s is only valid with --watch; a one-shot sync runs once.", name)
+				}
+			}
 			return original(cmd, args)
 		}
 		return syncWatch(cmd.Context(), interval, iterations, func() error {

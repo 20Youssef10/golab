@@ -61,6 +61,11 @@ var ErrCorruptHostKeyStore = errors.New("corrupt host-key store")
 
 const fpPrefix = "SHA256:"
 
+// hostKeyStoreReadFile reads the store file in FileHostKeyStore.read. Test
+// seam: production reads with os.ReadFile; a test substitutes it to swap the
+// file between the pre-read Lstat and the read.
+var hostKeyStoreReadFile = os.ReadFile
+
 // NormalizeHostKeyFingerprint converts a user-supplied host-key fingerprint to
 // the canonical form produced by ssh.FingerprintSHA256. Both `SHA256:<base64>`
 // and a bare `<base64>` fingerprint are accepted (prefix matching is
@@ -240,12 +245,25 @@ func (s *FileHostKeyStore) read() (map[string]string, error) {
 			return nil, err
 		}
 	}
-	b, err := os.ReadFile(s.path)
+	b, err := hostKeyStoreReadFile(s.path)
 	if errors.Is(err, os.ErrNotExist) {
 		return map[string]string{}, nil
 	}
 	if err != nil {
 		return nil, err
+	}
+	// The Lstat above only proves what the path was a moment earlier. Confirm
+	// that what was read is the same regular file, so a symlink or a
+	// substitute swapped in between the check and the read (TOCTOU) is
+	// refused rather than trusted — the same post-read check as
+	// internal/state and internal/auth. A chmod (MakePrivate above) does not
+	// change the identity SameFile compares.
+	after, err := os.Lstat(s.path)
+	if err != nil {
+		return nil, err
+	}
+	if after.Mode()&os.ModeSymlink != 0 || !after.Mode().IsRegular() || !os.SameFile(fi, after) {
+		return nil, fmt.Errorf("unsafe host-key store %s: changed during read", s.path)
 	}
 	if trimmed := strings.TrimSpace(string(b)); trimmed == "" || trimmed == "null" || trimmed == "{}" {
 		// B-02: an existing but empty/null file is corrupt, never "no pins".
@@ -270,44 +288,22 @@ func (s *FileHostKeyStore) read() (map[string]string, error) {
 	return out, nil
 }
 
+// write publishes pins with the shared atomic write (BE-40): temp file in
+// the same directory, mode 0600 before any content is written, fsync, then
+// an atomic replace that never pre-deletes the store, with a best-effort
+// parent-directory fsync. MakePrivate runs after the rename because on
+// Windows it replaces the DACL with an owner-only one; the temp file's
+// 0600 only toggles the read-only bit there.
 func (s *FileHostKeyStore) write(pins map[string]string) error {
 	b, err := json.MarshalIndent(pins, "", "  ")
 	if err != nil {
 		return err
 	}
 	b = append(b, '\n')
-	dir := filepath.Dir(s.path)
-	f, err := os.CreateTemp(dir, ".golab-known-hosts-*")
-	if err != nil {
+	if err := platform.WriteFileAtomic(s.path, b, 0o600); err != nil {
 		return err
 	}
-	tmp := f.Name()
-	defer func() { _ = os.Remove(tmp) }()
-	if err := f.Chmod(0o600); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if _, err := f.Write(b); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	if err := platform.ReplaceAtomic(tmp, s.path); err != nil {
-		return err
-	}
-	if err := platform.MakePrivate(s.path); err != nil {
-		return err
-	}
-	// Best effort via the shared parent-dir sync (some filesystems refuse
-	// to fsync a directory handle); errors do not fail the write.
-	_ = platform.SyncParentDir(dir)
-	return nil
+	return platform.MakePrivate(s.path)
 }
 
 func (s *FileHostKeyStore) KnownHost(host string) (string, bool, error) {

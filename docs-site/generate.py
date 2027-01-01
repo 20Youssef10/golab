@@ -124,9 +124,13 @@ def nav_html(nav: list[dict], current: str) -> str:
         parts.append(f'<p class="nav-group-title">{html.escape(group["title"])}</p>')
         for item in group.get("items", []):
             active = " is-active" if item["url"] == current else ""
+            # Built outside the f-string on purpose: reusing the f-string's own
+            # quote character inside its expression needs Python 3.12 (PEP 701)
+            # and is a SyntaxError on 3.11.
+            aria_current = ' aria-current="page"' if active else ""
             parts.append(
                 f'<a class="nav-item{active}" href="{html.escape(relative_url(item["url"]))}"'
-                f"{(' aria-current="page"' if active else '')}>"
+                f"{aria_current}>"
                 f"{html.escape(item['title'])}</a>"
             )
         parts.append("</div>")

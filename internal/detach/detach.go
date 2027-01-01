@@ -291,7 +291,12 @@ func BuildLauncher(r Record, script []byte, args []string, env map[string]string
 	b.WriteString("os.makedirs(_R, exist_ok=True)\n")
 	fmt.Fprintf(&b, "with open(os.path.join(_R, %s), 'w') as _f:\n", pyString(MetaFile))
 	fmt.Fprintf(&b, "    _f.write(base64.b64decode(%s).decode('utf-8'))\n", pyString(p.Meta))
-	fmt.Fprintf(&b, "with open(os.path.join(_R, %s), 'w') as _f:\n", pyString(PayloadFile))
+	// payload.b64 carries the Env map, so it is created owner-only from the
+	// first byte (mode 0600 at creation, before any content is written)
+	// rather than with the umask default of a bare open(..., 'w'); the runner
+	// unlinks it once decoded (F-09).
+	fmt.Fprintf(&b, "_fd = os.open(os.path.join(_R, %s), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)\n", pyString(PayloadFile))
+	fmt.Fprintf(&b, "with os.fdopen(_fd, 'w') as _f:\n")
 	fmt.Fprintf(&b, "    _f.write(%s)\n", pyString(base64.StdEncoding.EncodeToString(encoded)))
 	fmt.Fprintf(&b, "with open(os.path.join(_R, %s), 'w') as _f:\n", pyString(RunnerFile))
 	fmt.Fprintf(&b, "    _f.write(%s)\n", pyString(runnerSource))

@@ -20,7 +20,7 @@ import (
 // calls GET /tun/m/ccu-info; it never allocates and never computes a price.
 func NewBudgetCommand() *cobra.Command {
 	var profile, profileName string
-	var maxBalance, maxHourly float64
+	var maxBalance, minBalance, maxHourly float64
 	var enforce, asJSON bool
 	cmd := &cobra.Command{
 		Use:         "budget",
@@ -31,6 +31,14 @@ func NewBudgetCommand() *cobra.Command {
 			d := depsOf(cmd)
 			if profile == "" && strings.TrimSpace(profileName) != "" {
 				return usagef("[colab] budget: --profile-name requires --profile.")
+			}
+			// BE-45: --min-balance names the reserve floor accurately;
+			// --max-balance is its legacy alias. Conflicting values are refused.
+			if cmd.Flags().Changed("min-balance") && cmd.Flags().Changed("max-balance") && minBalance != maxBalance {
+				return usagef("[colab] budget: --min-balance (%g) and --max-balance (%g) disagree; they name the same reserve floor.", minBalance, maxBalance)
+			}
+			if cmd.Flags().Changed("min-balance") {
+				maxBalance = minBalance
 			}
 			policy := budget.Policy{
 				MaxBalance: maxBalance, MaxHourly: maxHourly, Enforce: enforce,
@@ -91,7 +99,8 @@ func NewBudgetCommand() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&profile, "profile", "", "Optional golab.yaml profile file")
 	cmd.Flags().StringVar(&profileName, "profile-name", "", "Named profile inside golab.yaml")
-	cmd.Flags().Float64Var(&maxBalance, "max-balance", 0, "Minimum compute-unit balance to keep in reserve (legacy flag name: max-balance)")
+	cmd.Flags().Float64Var(&minBalance, "min-balance", 0, "Minimum compute-unit balance to keep in reserve")
+	cmd.Flags().Float64Var(&maxBalance, "max-balance", 0, "Legacy alias of --min-balance: minimum compute-unit balance to keep in reserve")
 	cmd.Flags().Float64Var(&maxHourly, "max-hourly", 0, "Advisory maximum compute units/hour")
 	cmd.Flags().BoolVar(&enforce, "enforce", false, "Refuse an allocation when a threshold is tripped")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "Emit the decision as JSON")

@@ -171,7 +171,7 @@ flowchart LR
 
 | Item | Linux | macOS | Windows | Termux |
 |---|---|---|---|---|
-| Config dir | `$XDG_CONFIG_HOME/colab-cli` or `~/.config/colab-cli` | `~/.config/colab-cli` (**same as Python**, not `~/Library/…`) | `%APPDATA%\colab-cli` (Python used `~\.config\colab-cli`; migrate if found) | `$HOME/.config/colab-cli` |
+| Config dir | `~/.config/colab-cli` (**same as Python**; `XDG_CONFIG_HOME` is deliberately not honoured so the session store stays shared with the Python CLI) | `~/.config/colab-cli` (**same as Python**, not `~/Library/…`) | `%APPDATA%\colab-cli` (Python used `~\.config\colab-cli`; migrate if found) | `$HOME/.config/colab-cli` |
 | OAuth client file | `~/.colab-cli-oauth-config.json` | same | `%USERPROFILE%\.colab-cli-oauth-config.json` | same |
 Override: `--config` (sessions file) and `COLAB_CONFIG_DIR`.
 Compatibility promises: read/write `sessions.json` and `settings.json` with the **same schema** (extra fields allowed; Python ignores unknown keys); read `history/*.jsonl`; read the existing keyring entry (`google-colab-cli`/`oauth_token`) as a one-time import.
@@ -249,7 +249,7 @@ Rendering: `glamour` for markdown, `html-to-markdown` for `text/html`, raw passt
 ### ADR-012 · Output/exit contract & deprecations: see §7.
 
 ### ADR-013 · Test hooks
-Upstream cannot point the CLI at a fake backend. We add a **build-tag-gated** (`-tags testhooks`) override for the Colab domain and runtime URL, plus `httptest`-based fakes. Never compiled into release binaries (an env var that redirects bearer tokens to an arbitrary host would be a vulnerability). For differential tests against the Python CLI we instead use an HTTPS-intercepting proxy (doc 07 §Differential).
+Upstream cannot point the CLI at a fake backend. golab's tests inject a fake composition root (`internal/testutil/fakecolab`, `fakekernel`, `fakesshd`) through the `Deps` context instead of pointing the real CLI at another host — **no `-tags testhooks` build tag exists**; that mechanism was considered and not implemented, and nothing may redirect bearer tokens to an arbitrary host in a release binary. For differential tests against the Python CLI an HTTPS-intercepting proxy is the documented approach (doc 07 §Differential).
 
 ### ADR-014 · Release engineering
 GoReleaser; `CGO_ENABLED=0 -trimpath -buildvcs`; reproducible builds; SHA-256 checksums; **cosign keyless signatures + SBOM (syft)**; an updater that verifies checksum **and** signature against a pinned identity; channels in doc 04 §Distribution.
@@ -271,4 +271,4 @@ break `golab update --install` (see `docs/CONFORMANCE.md` §4).
 ## 10. Dependency shortlist (verify licence/maintenance at kickoff)
 
 `spf13/cobra` · `coder/websocket` · `golang.org/x/{oauth2,crypto,term,sys}` · `zalando/go-keyring` · `gofrs/flock` or `rogpeppe/go-internal/lockedfile` · `google/uuid` · `charmbracelet/glamour` · `JohannesKaufmann/html-to-markdown` · `alecthomas/chroma` · `creativeprojects/go-selfupdate` (or in-house) · `pkg/browser` (+ Termux `termux-open-url`) · `kballard/go-shellquote` (or in-house POSIX quoting) · test: `stretchr/testify` or stdlib only.
-Policy: **minimise**; each dependency needs a one-line justification in `docs/DEPENDENCIES.md`; `govulncheck` and `go mod verify` in CI.
+Policy: **minimise**; each dependency needs a one-line justification in the root `DEPENDENCIES.md`; `govulncheck` and `go mod verify` in CI.

@@ -89,6 +89,11 @@ function Save-Url {
         $handler.AllowAutoRedirect = $false
         $client = [System.Net.Http.HttpClient]::new($handler)
         $client.Timeout = [System.TimeSpan]::FromSeconds(300)
+        # HttpClient sends no User-Agent by default and GitHub's REST API
+        # rejects such requests; the latest-release document is fetched through
+        # this helper too (see PKG-01 below). curl.exe and Invoke-RestMethod
+        # sent a User-Agent implicitly, so this keeps the fallback equivalent.
+        $client.DefaultRequestHeaders.UserAgent.ParseAdd('golab-install')
         try {
             $current = $Uri
             $redirects = 0
@@ -356,7 +361,19 @@ switch -Regex ($arch) {
 }
 
 if ([string]::IsNullOrEmpty($Version)) {
-    $release = Invoke-RestMethod -Uri "https://api.github.com/repos/$owner/$repo/releases/latest" -TimeoutSec 300
+    # PKG-01: fetch the latest-release document through Save-Url, like every
+    # artifact below, so every redirect is HTTPS-pinned (curl.exe
+    # --proto-redir =https, or the HttpClient manual-redirect loop). The
+    # request is deliberately not made with Invoke-RestMethod, whose automatic
+    # redirects are not pinned the same way. Only tag_name is consumed, and the
+    # tagged assets are still checksum + cosign verified below.
+    $releaseJson = Join-Path ([System.IO.Path]::GetTempPath()) ("golab-release-" + [guid]::NewGuid().ToString('N') + ".json")
+    try {
+        Save-Url -Uri "https://api.github.com/repos/$owner/$repo/releases/latest" -Path $releaseJson
+        $release = Get-Content -LiteralPath $releaseJson -Raw -Encoding UTF8 | ConvertFrom-Json
+    } finally {
+        Remove-Item -Force -LiteralPath $releaseJson -ErrorAction SilentlyContinue
+    }
     $tag = $release.tag_name
 } else {
     $tag = "v$($Version.TrimStart('v'))"

@@ -98,6 +98,13 @@ checksum:
   algorithm: sha256
 
 release:
+  # INACTIVE BLOCK (kept for reference, not deleted): .github/workflows/
+  # release.yml runs every goreleaser invocation with --skip=publish (its
+  # build job is contents: read), so GoReleaser never creates the GitHub
+  # Release and nothing below reaches a published release. The title,
+  # prerelease flag and notes come from that workflow's
+  # `gh release create --title "$TAG" [--prerelease] --notes ... --verify-tag`
+  # step instead; change release behaviour there, not here.
   # Keep in sync with the up-to-date repo identity. internal/app pins
   # Owner/Repo to 20Youssef10/golab by default, which matches this repository;
   # update that pin and the verifier SAN if the repo is transferred/renamed.

@@ -187,3 +187,25 @@ func TestReadNameserversIPv6AndTokenising(t *testing.T) {
 		})
 	}
 }
+
+// BE-49 (regression pin): the config dir holds state shared with the Python
+// CLI (sessions.json, settings.json, the fallback token), and upstream
+// hardcodes ~/.config/colab-cli on every OS without consulting
+// XDG_CONFIG_HOME. ConfigDir must therefore ignore XDG_CONFIG_HOME too, or
+// golab and the Python CLI would look at different session stores. CacheDir
+// is golab-only and does honour XDG_CACHE_HOME; that difference is deliberate.
+func TestConfigDirIgnoresXDGConfigHome(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("APPDATA", "")
+	t.Setenv("COLAB_CONFIG_DIR", "")
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	got, err := ConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(home, ".config", configDirName); got != want {
+		t.Fatalf("ConfigDir() = %q, %v; want %q", got, err, want)
+	}
+}

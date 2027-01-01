@@ -9,7 +9,9 @@
 # DRY RUN BY DEFAULT: set APPLY=1 to actually stop old named sessions and
 # reap orphans. Parse failures, a missing python3, or a failing
 # `sessions --json` call are fail-safe: the sweeper exits non-zero and
-# mutates nothing.
+# mutates nothing. Under APPLY=1 a session whose `stop` fails is reported on
+# stderr, counted in `failed=` (never in `stopped=`), and makes the run exit
+# non-zero after its summary line; orphans are still reaped first.
 set -euo pipefail
 
 COLAB_BIN="${COLAB_BIN:-golab}"
@@ -34,9 +36,9 @@ tmp="$(mktemp)"
 trap 'rm -f "$tmp"' EXIT
 
 # Plan phase (python3 stdlib only): prints human lines to stdout and a
-# machine-readable plan file ($tmp) with STOP<TAB>name lines and an
-# ORPHANS<count> line. Any parse error exits non-zero before $tmp is
-# trusted by the action phase.
+# machine-readable plan file ($tmp) with STOP<TAB>name lines and
+# ORPHANS<TAB>count / UNKNOWN<TAB>count lines. Any parse error exits
+# non-zero before $tmp is trusted by the action phase.
 PLAN_JSON="$json" PLAN_OUT="$tmp" MAX_AGE_MIN="$max_age" python3 - <<'PY'
 import json, os, sys
 from datetime import datetime, timezone
@@ -98,12 +100,20 @@ PY
 
 orphans="$(awk -F '\t' '$1=="ORPHANS"{print $2}' "$tmp")"
 stopped=0
+failed=0
 while IFS=$'\t' read -r kind name; do
   [[ "$kind" == "STOP" ]] || continue
   if [[ "$apply" == "1" ]]; then
     echo "sweeper: unassigning '$name'"
-    "$COLAB_BIN" stop -s "$name" >/dev/null 2>&1 || echo "sweeper: stop '$name' failed" >&2
-    stopped=$((stopped + 1))
+    # Count a session as stopped only when `stop` succeeds. A failed stop is
+    # reported and counted in `failed`; it makes the apply run exit non-zero
+    # after the summary line instead of being folded into the stopped total.
+    if "$COLAB_BIN" stop -s "$name" >/dev/null 2>&1; then
+      stopped=$((stopped + 1))
+    else
+      echo "sweeper: stop '$name' failed" >&2
+      failed=$((failed + 1))
+    fi
   else
     echo "sweeper: DRY-RUN would stop '$name'"
   fi
@@ -114,7 +124,13 @@ if [[ "$apply" == "1" ]]; then
     echo "sweeper: reaping $orphans orphan(s) via reap --yes"
     "$COLAB_BIN" reap --yes >/dev/null
   fi
-  echo "sweeper: stopped=$stopped orphans=$orphans apply=$apply"
+  echo "sweeper: stopped=$stopped failed=$failed orphans=$orphans apply=$apply"
+  # A session that refused to stop is a billable leak, like an orphan: fail
+  # so the caller (and a human) notices instead of seeing exit 0.
+  if (( failed > 0 )); then
+    echo "sweeper: FAIL - $failed stop(s) failed; re-run with APPLY=1 or stop them by hand" >&2
+    exit 1
+  fi
   exit 0
 fi
 

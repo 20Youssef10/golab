@@ -134,13 +134,36 @@ func publicShape(s Shape) string {
 
 // runtimeNamePath normalises a runtime name or bare id into the Public API
 // resource path. Accepts "runtimes/r-…", "r-…" and "/v1beta/runtimes/r-…".
-func runtimeNamePath(name string) string {
+// runtimeNamePath validates a runtime name or bare id and returns its
+// Public API resource path. Accepts "runtimes/r-…", "r-…" and
+// "/v1beta/runtimes/r-…".
+//
+// The name comes from the server (directly, or persisted from an earlier
+// response), so it is untrusted path input exactly like an operation name
+// and gets the same treatment as escapeOperationName: it must be a plain
+// relative path of safe segments — no query or fragment markers, no
+// backslashes or NUL, no empty, "." or ".." segments — and additionally no
+// percent-escapes, because a "%2e%2e" or "%2f" segment is a traversal or a
+// separator once the server decodes it even though it looks literal here.
+// Anything else is rejected rather than spliced into a GET or DELETE target,
+// so a hostile or corrupt server cannot redirect the request.
+func runtimeNamePath(name string) (string, error) {
 	name = strings.TrimPrefix(strings.TrimSpace(name), "/")
 	name = strings.TrimPrefix(name, "v1beta/")
-	if strings.HasPrefix(name, "runtimes/") {
-		return "/v1beta/" + name
+	if name == "" || strings.ContainsAny(name, "?#\\%\x00") {
+		return "", fmt.Errorf("%w: invalid runtime name", ErrUnexpectedResponse)
 	}
-	return "/v1beta/runtimes/" + name
+	if !strings.HasPrefix(name, "runtimes/") {
+		name = "runtimes/" + name
+	}
+	parts := strings.Split(name, "/")
+	for i, part := range parts {
+		if part == "" || part == "." || part == ".." {
+			return "", fmt.Errorf("%w: invalid runtime name", ErrUnexpectedResponse)
+		}
+		parts[i] = url.PathEscape(part)
+	}
+	return "/v1beta/" + strings.Join(parts, "/"), nil
 }
 
 // assignPublic implements docs/public_api_migration_plan.md §5:
@@ -430,9 +453,15 @@ func (c *client) mapOperationError(ctx context.Context, req AssignRequest, st *p
 }
 
 func (c *client) getRuntimePublic(ctx context.Context, runtimeID string) (publicRuntime, error) {
-	u := c.publicURL(runtimeNamePath(runtimeID), nil)
+	// runtimeID is derived from the notebook hash, so validation cannot
+	// fail here; the check is kept so every runtime path goes through it.
+	p, err := runtimeNamePath(runtimeID)
+	if err != nil {
+		return publicRuntime{}, err
+	}
+	u := c.publicURL(p, nil)
 	var rt publicRuntime
-	err := c.doRequest(ctx, http.MethodGet, u, requestOptions{
+	err = c.doRequest(ctx, http.MethodGet, u, requestOptions{
 		parse: func(b []byte) error { return json.Unmarshal(b, &rt) },
 	})
 	return rt, err
@@ -441,6 +470,8 @@ func (c *client) getRuntimePublic(ctx context.Context, runtimeID string) (public
 // unassignPublic implements DELETE /v1beta/{name}?allowMissing=true. The
 // Public API identifies a runtime by its resource name, not the tunnel
 // endpoint, so we resolve the name first when the caller did not supply it.
+// The name is validated and escaped by runtimeNamePath before it reaches
+// the URL; an unsafe name is an error and nothing is sent.
 func (c *client) unassignPublic(ctx context.Context, endpoint, runtimeName string) error {
 	name := runtimeName
 	if name == "" {
@@ -463,6 +494,10 @@ func (c *client) unassignPublic(ctx context.Context, endpoint, runtimeName strin
 		// Not found: allowMissing=true means the runtime is already gone.
 		return nil
 	}
-	u := c.publicURL(runtimeNamePath(name), url.Values{"allowMissing": {"true"}})
+	p, err := runtimeNamePath(name)
+	if err != nil {
+		return err
+	}
+	u := c.publicURL(p, url.Values{"allowMissing": {"true"}})
 	return c.doRequest(ctx, http.MethodDelete, u, requestOptions{})
 }

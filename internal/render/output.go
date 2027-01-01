@@ -193,10 +193,17 @@ func mimeBytes(v any) ([]byte, error) {
 	case []byte:
 		return x, nil
 	case string:
-		if b, err := base64.StdEncoding.DecodeString(strings.TrimSpace(x)); err == nil {
+		trimmed := strings.TrimSpace(x)
+		if b, err := base64.StdEncoding.DecodeString(trimmed); err == nil {
 			return b, nil
 		}
-		return []byte(x), nil
+		// CODE-03: unpadded standard base64 (some kernels omit "=" padding)
+		// is still image data; anything else is NOT, and writing a text
+		// payload to an image file produced a corrupt file with exit 0.
+		if b, err := base64.RawStdEncoding.DecodeString(trimmed); err == nil {
+			return b, nil
+		}
+		return nil, fmt.Errorf("render: image payload is not valid base64")
 	default:
 		return nil, fmt.Errorf("render: unsupported image payload %T", v)
 	}

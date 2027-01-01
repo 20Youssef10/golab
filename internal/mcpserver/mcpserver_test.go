@@ -47,6 +47,9 @@ const (
 	fakeOKDoc     = `{"schema":"golab/1","events":[{"schema":"golab/1","type":"output","text":"ok from fake"}]}`
 	fakeSecretDoc = `{"schema":"golab/1","events":[{"schema":"golab/1","type":"output","text":"Authorization: Bearer abcdefghijklmnop"},{"schema":"golab/1","type":"output","text":"{\"access_token\":\"supersecret123\"}"}]}`
 	fakeFailLine  = `[colab] boom Authorization: Bearer abcdefghijklmnop {"access_token":"supersecret123"}`
+	// fakeRawJSONDoc is a native subcommand JSON document (no "events" key),
+	// the shape `golab --output json state migrate --json --dry-run` emits.
+	fakeRawJSONDoc = `{"path":"/tmp/x/sessions.json","from":0,"to":1,"sessions":0,"would_write":true,"applied":false}`
 )
 
 func runFakeGolab() {
@@ -78,6 +81,17 @@ func runFakeGolab() {
 		}
 	case "malformed":
 		fmt.Fprintln(os.Stdout, "not json at all")
+	case "passthrough":
+		// Mirrors the real CLI under `--output json` + a subcommand `--json`
+		// (internal/cli/root.go pass-through): the subcommand's own JSON
+		// document is written to stdout WITHOUT agentout framing.
+		fmt.Fprintln(os.Stdout, fakeRawJSONDoc)
+	case "passthrough-array":
+		fmt.Fprintln(os.Stdout, `["first","second"]`)
+	case "passthrough-fail":
+		fmt.Fprintln(os.Stdout, fakeRawJSONDoc)
+		fmt.Fprintln(os.Stderr, "[colab] boom")
+		os.Exit(2)
 	default:
 		fmt.Fprintln(os.Stdout, fakeOKDoc)
 	}
@@ -151,6 +165,18 @@ func textOf(t *testing.T, res *mcp.CallToolResult) string {
 		}
 	}
 	return sb.String()
+}
+
+// outputOf returns the ToolOutput.Output text of a successful result, so a
+// test can assert on the subprocess stdout itself rather than on its
+// JSON-escaped rendering inside the envelope.
+func outputOf(t *testing.T, res *mcp.CallToolResult) string {
+	t.Helper()
+	var out mcpserver.ToolOutput
+	if err := json.Unmarshal([]byte(textOf(t, res)), &out); err != nil {
+		t.Fatalf("decode ToolOutput %q: %v", textOf(t, res), err)
+	}
+	return out.Output
 }
 
 func call(t *testing.T, cs *mcp.ClientSession, name string, args map[string]any) *mcp.CallToolResult {
@@ -355,6 +381,120 @@ func TestReadOnlyCall(t *testing.T) {
 	if !strings.Contains(string(argv), "--output json sessions") {
 		t.Fatalf("argv log: %q", string(argv))
 	}
+}
+
+// MCP-01: under buffered `--output json`, a subcommand that itself emits a
+// JSON document via --json (state, ps, doctor, budget, audit, compat, reap,
+// exec, run) writes it to raw stdout with NO agentout framing. The runner
+// used to decode only {schema, events} documents and silently returned an
+// empty output for these tools. The raw document must be forwarded verbatim.
+func TestBufferedRunForwardsRawJSONPassThrough(t *testing.T) {
+	bin, log, _ := fakeGolabBin(t)
+	t.Setenv("FAKE_GOLAB_LOG", log)
+	t.Setenv("FAKE_GOLAB_MODE", "passthrough")
+	_, cs := newTestServer(t, bin)
+	res := call(t, cs, "colab_state", nil)
+	if res.IsError {
+		t.Fatalf("unexpected error: %s", textOf(t, res))
+	}
+	body := outputOf(t, res)
+	for _, want := range []string{`"would_write":true`, `"applied":false`} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("colab_state dropped the pass-through document; want %q in %q", want, body)
+		}
+	}
+	// The tool's --json flag must still reach the CLI unchanged (the fix is
+	// in the decoder, not in the argv).
+	argv, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatalf("read argv log: %v", err)
+	}
+	if !strings.Contains(string(argv), "--json") {
+		t.Fatalf("argv log lost --json: %q", string(argv))
+	}
+}
+
+// A JSON array pass-through document (no object wrapper) is forwarded too.
+func TestBufferedRunForwardsRawJSONArray(t *testing.T) {
+	bin, _, _ := fakeGolabBin(t)
+	t.Setenv("FAKE_GOLAB_MODE", "passthrough-array")
+	_, cs := newTestServer(t, bin)
+	res := call(t, cs, "colab_state", nil)
+	if res.IsError {
+		t.Fatalf("unexpected error: %s", textOf(t, res))
+	}
+	if strings.TrimSpace(outputOf(t, res)) != `["first","second"]` {
+		t.Fatalf("array pass-through dropped: %q", outputOf(t, res))
+	}
+}
+
+// A pass-through document alongside a failing exit is still a tool error
+// (the document is attached as partial output, never reported as success).
+func TestBufferedRunPassThroughStillReportsFailure(t *testing.T) {
+	bin, _, _ := fakeGolabBin(t)
+	t.Setenv("FAKE_GOLAB_MODE", "passthrough-fail")
+	_, cs := newTestServer(t, bin)
+	res := call(t, cs, "colab_state", nil)
+	if !res.IsError {
+		t.Fatalf("exit 2 reported as success: %q", textOf(t, res))
+	}
+	if !strings.Contains(textOf(t, res), "boom") {
+		t.Fatalf("stderr diagnostic lost: %q", textOf(t, res))
+	}
+}
+
+// MCP-02 / MCP-03: `golab run --detach` refuses --json and never defined
+// --ttl-action, so colab_detach previously failed with exit 2 on every call
+// (and on any call that set ttl_action). The invocation must carry neither.
+func TestDetachInvocationOmitsUnsupportedRunFlags(t *testing.T) {
+	bin, log, _ := fakeGolabBin(t)
+	t.Setenv("FAKE_GOLAB_LOG", log)
+	_, cs := newTestServer(t, bin)
+	res := call(t, cs, "colab_detach", map[string]any{
+		"script": "/tmp/sentinel.py", "ttl": "1h", "confirm": true,
+	})
+	if res.IsError {
+		t.Fatalf("colab_detach failed: %s", textOf(t, res))
+	}
+	argv, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatalf("read argv log: %v", err)
+	}
+	for _, forbidden := range []string{"--json", "--ttl-action"} {
+		if strings.Contains(string(argv), forbidden) {
+			t.Fatalf("colab_detach argv carries %q which 'golab run --detach' rejects: %q", forbidden, string(argv))
+		}
+	}
+	for _, want := range []string{"--output json run", "--detach", "--ttl=1h"} {
+		if !strings.Contains(string(argv), want) {
+			t.Fatalf("colab_detach argv lacks %q: %q", want, string(argv))
+		}
+	}
+}
+
+// The detach schema must not advertise ttl_action: a detached run's --ttl is
+// a hard remote-watchdog deadline, so there is no "warn" action to choose.
+func TestDetachSchemaHasNoTTLAction(t *testing.T) {
+	bin, _, _ := fakeGolabBin(t)
+	_, cs := newTestServer(t, bin)
+	res, err := cs.ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("ListTools: %v", err)
+	}
+	for _, tool := range res.Tools {
+		if tool.Name != "colab_detach" {
+			continue
+		}
+		schemaBytes, err := json.Marshal(tool.InputSchema)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(schemaBytes), "ttl_action") {
+			t.Fatalf("colab_detach schema still advertises ttl_action: %s", schemaBytes)
+		}
+		return
+	}
+	t.Fatal("colab_detach not listed")
 }
 
 // TestConfirmGate checks that no billable/destructive tool reaches the
@@ -1305,5 +1445,20 @@ func TestResumeDescriptionDoesNotClaimRerun(t *testing.T) {
 	}
 	if !strings.Contains(tool.Description, "without resubmitting") {
 		t.Fatalf("colab_resume description must state it does not resubmit code: %q", tool.Description)
+	}
+}
+
+// MCP-08: colab_exec with neither code nor file submitted nothing; refuse it
+// before the subprocess runs.
+func TestExecRejectsEmptyInvocation(t *testing.T) {
+	bin, log, _ := fakeGolabBin(t)
+	t.Setenv("FAKE_GOLAB_LOG", log)
+	_, cs := newTestServer(t, bin)
+	res := call(t, cs, "colab_exec", map[string]any{"confirm": true})
+	if !res.IsError || !strings.Contains(textOf(t, res), "code or file") {
+		t.Fatalf("empty exec: isError=%v text=%q", res.IsError, textOf(t, res))
+	}
+	if _, err := os.Stat(log); !os.IsNotExist(err) {
+		t.Fatal("empty exec reached the subprocess")
 	}
 }

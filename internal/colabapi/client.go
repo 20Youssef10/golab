@@ -312,6 +312,16 @@ func stripXSSI(body []byte) []byte {
 
 // makeURL builds an absolute URL. Host comparison uses host:port so a fake
 // Public API on a different local port is not mistaken for the Colab domain.
+//
+// For Colab-domain (tunnel) URLs it sets authuser=0, and only for them.
+// The tunnel endpoints (/tun/m/...) are served by the Colab web session
+// backend, which scopes every request to a numbered web-session slot;
+// authuser=0 selects the default (first) signed-in slot, and the backend
+// requires the parameter — omitting it is not a supported request. The
+// value is a backend requirement rather than a user choice, so it is not
+// configurable, and it is pinned by the captured protocol expectations.
+// Public API URLs (colaboratory.googleapis.com) are bearer-token scoped and
+// must not carry it.
 func makeURL(base *url.URL, path string, params url.Values, colab bool) *url.URL {
 	u := *base
 	prefix := strings.TrimRight(base.Path, "/")
@@ -611,14 +621,20 @@ func (c *client) listTunnel(ctx context.Context) ([]ListedAssignment, error) {
 }
 
 // public wire models (client.py::ListRuntimesResponse).
+//
+// ConnectionInfo.Token is decoded straight into a logx.Secret so the proxy
+// token is never a plain string in memory. The field keeps its wire tag:
+// logx.Secret (un)marshals the raw JSON string unchanged, as the XSRF token
+// field in CredentialsPropagation already relies on, so the wire shape is
+// unaffected and formatting a decoded runtime never prints the token.
 type publicRuntime struct {
 	Name           string `json:"name"`
 	Version        string `json:"version,omitempty"`
 	ConnectionInfo struct {
-		ExpireTime string `json:"expireTime"`
-		Endpoint   string `json:"endpoint"`
-		URL        string `json:"url"`
-		Token      string `json:"token"`
+		ExpireTime string      `json:"expireTime"`
+		Endpoint   string      `json:"endpoint"`
+		URL        string      `json:"url"`
+		Token      logx.Secret `json:"token"`
 	} `json:"connectionInfo"`
 	RuntimeSpec struct {
 		Variant     string `json:"variant"`
@@ -668,7 +684,13 @@ func mapPublicRuntime(r publicRuntime, now time.Time) ListedAssignment {
 	default:
 		acc = AccelNone
 	}
-	expiresIn := 3600
+	// Zero means the lifetime is unknown (absent, unparseable or past),
+	// matching ListedAssignment.ExpiresInSeconds: it is never fabricated
+	// into a duration, because callers persist TokenExpiresInSeconds as an
+	// absolute expiry and would otherwise trust an hour the server never
+	// stated. Zero also makes the session layer refresh the token rather
+	// than reuse one with an unstated lifetime.
+	expiresIn := 0
 	var expireTime string
 	var expiresInSeconds int64
 	if raw := strings.TrimSpace(r.ConnectionInfo.ExpireTime); raw != "" {
@@ -699,7 +721,7 @@ func mapPublicRuntime(r publicRuntime, now time.Time) ListedAssignment {
 		ExpireTime:       expireTime,
 		ExpiresInSeconds: expiresInSeconds,
 		RuntimeProxyInfo: RuntimeProxyInfo{
-			Token:                 logx.NewSecret(r.ConnectionInfo.Token),
+			Token:                 r.ConnectionInfo.Token,
 			TokenExpiresInSeconds: expiresIn,
 			URL:                   r.ConnectionInfo.URL,
 		},
@@ -810,11 +832,24 @@ func (c *client) CredentialsPropagation(ctx context.Context, endpoint string) (*
 // CheckAPIAccess probes both APIs independently, mirroring client.py's
 // check_api_access. Settings ownership stays with internal/state; callers
 // persist the returned booleans themselves.
+//
+// The signature reports per-API failures only through the booleans (err is
+// non-nil only when the context is cancelled), so a 401, a network failure
+// and an unsupported API are indistinguishable to callers. To keep that
+// information available for diagnosis, each probe's error is logged at
+// debug level. The errors are the client's own typed errors with
+// already-redacted bodies (see redactBody), so no credential is logged.
 func (c *client) CheckAPIAccess(ctx context.Context) (bool, bool, error) {
 	_, pubErr := c.listPublic(ctx)
 	_, tunErr := c.listTunnel(ctx)
 	if err := ctx.Err(); err != nil {
 		return false, false, err
+	}
+	if pubErr != nil {
+		c.logger.Debug("colab control-plane API probe failed", "api", "public", "error", logx.Redact(pubErr.Error()))
+	}
+	if tunErr != nil {
+		c.logger.Debug("colab control-plane API probe failed", "api", "tunnel", "error", logx.Redact(tunErr.Error()))
 	}
 	return pubErr == nil, tunErr == nil, nil
 }

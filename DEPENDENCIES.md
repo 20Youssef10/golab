@@ -26,7 +26,7 @@ Each direct dependency needs a one-line justification (AGENTS.md).
 | `github.com/stretchr/testify` | Test assertions (stdlib `testing` preferred where sufficient). |
 | `go.uber.org/goleak` | End-of-suite goroutine-leak gate for the websocket/goroutine-heavy packages (AUDIT-03 §4.2). |
 | `go.yaml.in/yaml/v3` | Strict `KnownFields(true)` decoding of `golab.yaml` budget profiles, replacing a hand-rolled YAML subset parser. |
-| `github.com/modelcontextprotocol/go-sdk` | Official MCP Go SDK (`mcp` package) for the typed `golab-mcp` tool/resource server over stdio and streamable HTTP; v1.9.1 (upgraded from v1.7.0 for progress notifications, prompts/resource templates and JSON-depth/exhaustion hardening). |
+| `github.com/modelcontextprotocol/go-sdk` | Official MCP Go SDK (`mcp` package) for the typed tool/resource server exposed by the `golab mcp` subcommand (the separate `golab-mcp` binary was merged into it in v0.6.0) over stdio and streamable HTTP; v1.9.1 (upgraded from v1.7.0 for progress notifications, prompts/resource templates and JSON-depth/exhaustion hardening). |
 | `github.com/Masterminds/semver/v3` | Semantic-version parsing and comparison for signed updates. |
 | `github.com/davidmz/go-pageant` | Windows PuTTY/Pageant SSH-agent client for `sshx`. |
 | `github.com/google/jsonschema-go` | JSON Schema types used to publish MCP tool input schemas. |

@@ -213,10 +213,11 @@ func (h *testHarness) addHistory(t *testing.T, name string, events ...history.Ev
 // fakeContents is a minimal Jupyter Contents API served over TLS.
 type fakeContents struct {
 	*httptest.Server
-	mu    sync.Mutex
-	files map[string][]byte
-	dirs  map[string][]string
-	puts  []string
+	mu         sync.Mutex
+	files      map[string][]byte
+	dirs       map[string][]string
+	puts       []string
+	failStatus int // when non-zero, every GET answers with this status (CLI-03)
 }
 
 type contentsPayload struct {
@@ -242,6 +243,10 @@ func (fc *fakeContents) serve(w http.ResponseWriter, r *http.Request) {
 	defer fc.mu.Unlock()
 	switch r.Method {
 	case http.MethodGet:
+		if fc.failStatus != 0 {
+			http.Error(w, "injected failure", fc.failStatus)
+			return
+		}
 		if children, ok := fc.dirs[p]; ok || p == "" {
 			entries := make([]map[string]any, 0, len(children))
 			for _, c := range children {
